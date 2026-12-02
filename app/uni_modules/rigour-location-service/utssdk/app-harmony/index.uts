@@ -1,0 +1,10 @@
+import { setFieldMode } from './FieldBackground.ets'
+import { map, mapCommon } from '@kit.MapKit'
+export function convertGpsMapPoint(latitude: number, longitude: number): LocationObject {
+  const result = map.convertCoordinateSync(mapCommon.CoordinateType.WGS84, mapCommon.CoordinateType.GCJ02, { latitude, longitude } as mapCommon.LatLng)
+  return { latitude: result.latitude, longitude: result.longitude } as LocationObject
+}
+
+export function setFieldBackgroundMode(mode: string, enable: boolean): Promise<void> {
+  return setFieldMode(mode, enable)
+}

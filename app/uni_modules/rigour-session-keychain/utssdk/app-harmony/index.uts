@@ -1,0 +1,14 @@
+import { randomToken, challenge, readPayload, writePayload, clearPayload } from './WorkbenchStore.ets'
+
+export function loginRandomToken(): string | null { return randomToken() }
+export function loginProofChallenge(verifier: string): string { return challenge(verifier) }
+
+export function readSecurePayload(scope: string, success: (value: string | null) => void, fail: (message: string) => void): void {
+  readPayload(scope).then(success).catch((_: Error) => fail('无法读取安全数据'))
+}
+export function writeSecurePayload(scope: string, value: string, success: () => void, fail: (message: string) => void): void {
+  writePayload(scope, value).then(success).catch((_: Error) => fail('无法保存安全数据'))
+}
+export function clearSecurePayload(scope: string, success: () => void, fail: (message: string) => void): void {
+  clearPayload(scope).then(success).catch((_: Error) => fail('无法清除安全数据'))
+}

@@ -1,0 +1,53 @@
+export type DeviceLocation = {
+  latitude: number,
+  longitude: number,
+  accuracy: number | null,
+  coordinateSystem: string,
+  requestedAt: number,
+  receivedAt: number
+}
+
+export function workLocationIssue(): string {
+  // #ifdef APP
+  try {
+    if (!uni.getSystemSetting().locationEnabled) return '请先打开手机的定位服务，再重试。'
+    if (uni.getAppAuthorizeSetting().locationAuthorized != 'authorized') return '请在系统设置中允许销售工作台使用位置，再重试。'
+  } catch (_) { return '暂时无法确认定位权限，请检查系统设置后重试。' }
+  // #endif
+  return ''
+}
+
+// receivedAt is callback receipt time; this API does not expose the GPS fix timestamp.
+export function requestDeviceLocation(success: (location: DeviceLocation) => void, fail: (message: string) => void, accuracyTimeoutMs: number = 12000): void {
+  // #ifdef APP
+  const requestedAt = Date.now()
+  uni.getLocation({
+    provider: 'system',
+    type: 'wgs84',
+    geocode: false,
+    isHighAccuracy: true,
+    highAccuracyExpireTime: accuracyTimeoutMs,
+    success: (result) => {
+      if (!Number.isFinite(result.latitude) || !Number.isFinite(result.longitude) || Math.abs(result.latitude) > 90 || Math.abs(result.longitude) > 180) {
+        fail('定位服务返回了无效坐标，请重新定位。')
+        return
+      }
+      success({
+        latitude: result.latitude,
+        longitude: result.longitude,
+        accuracy: result.horizontalAccuracy > 0 ? result.horizontalAccuracy : Number.isFinite(result.accuracy) && result.accuracy > 0 ? result.accuracy : null,
+        coordinateSystem: 'WGS84',
+        requestedAt: requestedAt,
+        receivedAt: Date.now()
+      } as DeviceLocation)
+    },
+    fail: (error) => {
+      const issue = workLocationIssue()
+      fail(issue.length > 0 ? issue : '定位失败（' + error.errCode.toString() + '）：' + error.errMsg)
+    }
+  })
+  // #endif
+  // #ifndef APP
+  fail('浏览器预览不执行原生定位，请安装三端测试包验证。')
+  // #endif
+}

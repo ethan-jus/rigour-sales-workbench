@@ -1,0 +1,239 @@
+{
+  "pages": [
+    {
+      "path": "pages/login/login",
+      "style": {
+        "navigationBarTitleText": ""
+      }
+    },
+    {
+      "path": "pages/home/home",
+      "style": {
+        "navigationBarTitleText": "工作台",
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/customers/customers",
+      "style": {
+        "navigationBarTitleText": "客户",
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/visits/visits",
+      "style": {
+        "navigationBarTitleText": "拜访",
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/visit-history/visit-history",
+      "style": {
+        "navigationBarTitleText": "拜访记录"
+      }
+    },
+    {
+      "path": "pages/orders/orders",
+      "style": {
+        "navigationBarTitleText": "订单"
+      }
+    },
+    {
+      "path": "pages/fieldwork/fieldwork",
+      "style": {
+        "navigationBarTitleText": "外勤记录"
+      }
+    },
+    {
+      "path": "pages/my-followups/my-followups",
+      "style": { "navigationBarTitleText": "我的跟进" }
+    },
+    {
+      "path": "pages/pay-statement/pay-statement",
+      "style": { "navigationBarTitleText": "我的薪酬" }
+    },
+    {
+      "path": "pages/profile/profile",
+      "style": {
+        "navigationBarTitleText": "我的",
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/workbench-details/workbench-details",
+      "style": {
+        "navigationBarTitleText": "我的业绩"
+      }
+    },
+    {
+      "path": "pages/commerce/commerce",
+      "style": {
+        "navigationBarTitleText": "业务详情"
+      }
+    },
+    {
+      "path": "pages/work/work",
+      "style": {
+        "navigationBarTitleText": "设置"
+      }
+    },
+    {
+      "path": "pages/device-check/device-check",
+      "style": {
+        "navigationBarTitleText": "定位与录音检查"
+      }
+    },
+    {
+      "path": "pages/crm/crm",
+      "style": {
+        "navigationBarTitleText": "CRM 客户"
+      }
+    },
+    {
+      "path": "pages/crm-visit/crm-visit",
+      "style": {
+        "navigationBarTitleText": "拜访中"
+      }
+    },
+    {
+      "path": "pages/customer-list/customer-list",
+      "style": {
+        "navigationBarTitleText": "客户列表"
+      }
+    },
+    {
+      "path": "pages/store-development/store-development",
+      "style": {
+        "navigationBarTitleText": "开发门店"
+      }
+    },
+    {
+      "path": "pages/store-lead/store-lead",
+      "style": {
+        "navigationBarTitleText": "手动提报"
+      }
+    },
+    {
+      "path": "pages/store-leads/store-leads",
+      "style": {
+        "navigationBarTitleText": "我的提报"
+      }
+    },
+    {
+      "path": "pages/customer-detail/customer-detail",
+      "style": {
+        "navigationBarTitleText": "客户详情"
+      }
+    },
+    {
+      "path": "pages/customer-contacts/customer-contacts",
+      "style": {
+        "navigationBarTitleText": "联系人"
+      }
+    },
+    {
+      "path": "pages/ordering-customers/ordering-customers",
+      "style": {
+        "navigationBarTitleText": "订货客户"
+      }
+    },
+    {
+      "path": "pages/fieldwork-statement/fieldwork-statement",
+      "style": {
+        "navigationBarTitleText": "补充说明"
+      }
+    },
+    {
+      "path": "pages/visit-evidence/visit-evidence",
+      "style": {
+        "navigationBarTitleText": "录音与原文"
+      }
+    },
+    {
+      "path": "pages/visit-uploads/visit-uploads",
+      "style": {
+        "navigationBarTitleText": "材料同步"
+      }
+    },
+    {
+      "path": "pages/voice-profile/voice-profile",
+      "style": {
+        "navigationBarTitleText": "声音登记"
+      }
+    },
+    {
+      "path": "pages/visit-appeal/visit-appeal",
+      "style": {
+        "navigationBarTitleText": "填写申诉"
+      }
+    },
+    {
+      "path": "pages/visit-verification/visit-verification",
+      "style": {
+        "navigationBarTitleText": "拜访核验"
+      }
+    },
+    {
+      "path": "pages/profile-help/profile-help",
+      "style": {
+        "navigationBarTitleText": "使用帮助"
+      }
+    },
+    {
+      "path": "pages/wecom/wecom",
+      "style": {
+        "navigationBarTitleText": "我的企微客户"
+      }
+    },
+    {
+      "path": "pages/customer-location/customer-location",
+      "style": {
+        "navigationBarTitleText": "门店位置"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarBackgroundColor": "#ffffff",
+    "backgroundColor": "#ffffff"
+  },
+  "tabBar": {
+    "color": "#8b8d8e",
+    "selectedColor": "#d35a2e",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/home/home",
+        "text": "工作台",
+        "iconPath": "static/tabs/home.png",
+        "selectedIconPath": "static/tabs/home-active.png"
+      },
+      {
+        "pagePath": "pages/customers/customers",
+        "text": "客户",
+        "iconPath": "static/tabs/customer.png",
+        "selectedIconPath": "static/tabs/customer-active.png"
+      },
+      {
+        "pagePath": "pages/visits/visits",
+        "text": "拜访",
+        "iconPath": "static/tabs/visit.png",
+        "selectedIconPath": "static/tabs/visit-active.png"
+      },
+      {
+        "pagePath": "pages/orders/orders",
+        "text": "订单",
+        "iconPath": "static/tabs/order.png",
+        "selectedIconPath": "static/tabs/order-active.png"
+      },
+      {
+        "pagePath": "pages/profile/profile",
+        "text": "我的",
+        "iconPath": "static/tabs/profile.png",
+        "selectedIconPath": "static/tabs/profile-active.png"
+      }
+    ]
+  }
+}

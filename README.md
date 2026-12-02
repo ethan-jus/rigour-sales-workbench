@@ -1,6 +1,10 @@
 # rigour-sales-workbench
 
-瑞盖优选供应链 · 飞书销售 H5 工作台
+瑞盖优选供应链 · 销售工作台 App / H5
+
+> **原生 App 页面实施（2026-10-14）**：Android、iOS 和纯 HarmonyOS 的 uni-app x 工程位于 [`app/`](app/README.md)，用 HBuilderX 打开。已按确认设计实施五个主导航、业务页面和本机草稿；业务接入与验收边界见 [`docs/app-v1-native-ui.md`](docs/app-v1-native-ui.md)，移动登录见 [`docs/app-v1-auth-integration.md`](docs/app-v1-auth-integration.md)。下文的 Vue/Capacitor 是保留的旧实现，不代表当前原生 App 已完成全部业务。未部署或停用临时打卡系统。
+
+本应用是销售人员唯一移动执行端：自研签到/签退、工作期间定位、CRM客户门店选择、现场拜访、录音和本人申诉。Portal中的“销售管理/销售管控台”负责后台管理，不在PC端复制现场作业。
 
 ## 技术栈
 
@@ -8,27 +12,44 @@
 - Vant 4（移动端 UI）
 - Pinia（状态管理）
 - Vue Router
+- Capacitor（iOS/Android 原生容器）
 - Vitest + happy-dom
 
-## 飞书兼容设计
+## 运行入口与能力适配
 
-- 启动时检测运行容器（飞书/Lark/浏览器）、客户端版本、JSAPI 可用性
-- 飞书内使用 `requestAccess` callback API 免登，errno 103 自动降级 `requestAuthCode`
-- 前端只获取一次性授权码 code，由后端 `/auth/feishu/exchange` 交换 token
-- App Secret 永远不进前端
-- 普通浏览器使用 Mock Adapter（`VITE_FEISHU_MOCK=true`），不依赖飞书客户端
-- 生产非飞书环境由 `unsupportedAdapter` 阻断，禁止静默回落 mock
-- **页面层不得导入飞书 JSAPI 包或访问全局 `tt`**，所有调用只能经过 `Feishu Adapter`
-- 客户端 API 位于 `window.tt` 顶层；录音使用 `tt.getRecorderManager()`，单次最长 10 分钟
+- Capacitor iOS/Android 工作台通过平台 OIDC 登录，uni-app x 作业 App 使用平台账号登录
+- App 通过 `WorkbenchCapabilities` 统一定位、拍照、录音；页面不得直接耦合 Capacitor 插件
+- H5 生产登录使用平台 OIDC 和 PKCE。原生 uni-app x 使用平台账号登录。
+- H5 层通过 `getWorkbenchCapabilities()` 获取设备能力。仅开发构建允许显式启用浏览器 Mock。
+- 客户端 API 位于 `window.tt` 顶层；录音使用 `tt.getRecorderManager()`，单段10分钟自动切片续录，总时长不限
+- 临时音频通过 `tt.getFileSystemManager().readFile()` 读取，再用同源 HTTPS multipart 上传
 - 定位使用 `tt.getLocation()`，参数为 `gcj02 + best + timeout/cacheTimeout`；PC 不支持，20 分钟采样只是 H5 前台尽力执行，不保证后台持续定位
 - JSSDK 使用官方 `h5-js-sdk-1.5.44.js`，通过 `window.h5sdk.config({ ..., onSuccess, onFail })` 鉴权；失败时启动流程立即阻断
 - 页面使用 Hash Router，路由切换只改变 fragment，不破坏按无 fragment URL 计算的 JSSDK 签名
+
+## App 与内部协作
+
+- App 打包走 Capacitor，共享 Vue3/Vant 业务页面；当前 iOS Bundle ID 和 Android applicationId 均为 `com.rigour.workbench`，App 名称为“瑞盖销售工作台”
+- Capacitor 工作台通过系统浏览器执行 OIDC Authorization Code + PKCE；不把 client secret 放入前端
+- 原生 App 通过 Keychain/Android Keystore 插件保存 token；Web/测试环境保留 localStorage 兼容
+- 原生 App 启动时默认强制获取一次当前位置；如果系统定位关闭、用户拒绝授权或当前定位不可用，启动流程阻断
+- 进行中工作日会恢复原生定位会话，采样周期优先采用 Sales Work 后端下发的 `fieldPolicy.locationIntervalMinutes`
+- 当前 Capacitor Geolocation 只覆盖前台/应用活跃期稳定采样；真正后台持续轨迹需 Android Foreground Service 与 iOS Background Modes/Always 授权单独实现和真机验收
+- 原生录音使用 `@independo/capacitor-voice-recorder`，支持 Capacitor 8 的 iOS Swift Package Manager 和 Android
+- iOS 屏幕共享仍需 ReplayKit Broadcast Extension，Android 屏幕共享仍需 MediaProjection 原生桥接；这部分不属于纯 Vue 代码能力
+
+## 角色与后台配置
+
+- App 不在前端硬编码“销售角色名”，而是登录后读取 IAM `/me` 的 SCDP 角色和功能权限
+- `src/features/catalog.ts` 根据 IAM 返回的 API `permission_code` 映射前端功能开关；移动端本地路由不作为 Web 菜单 `routeKey`
+- 拥有销售权限的用户看到首页、外勤考勤、客户门店、拜访打卡、工作记录等能力
+- 后续新增移动端功能时，在 IAM 配置对应 API 资源与权限，并在前端 Feature Catalog 增加映射；Web 菜单的 `routeKey` 仍由 Web 导航权限链管理
 
 ## 目录结构
 
 ```
 src/
-├── adapters/feishu/   # 飞书适配层（real + mock + unsupported + jsbridge）
+├── adapters/workbench/ # App/开发 Mock 运行能力选择与定位拍照录音适配层
 ├── api/               # API 客户端 + 生成目录
 ├── bootstrap/         # 应用启动引导
 ├── layouts/           # 布局组件
@@ -40,16 +61,22 @@ src/
 └── __tests__/         # 单元测试
 ```
 
+当前页面骨架包括今日工作台、外勤考勤、客户门店、四阶段拜访执行、录音证据、轨迹/拜访/证据记录、配送跟进、当前规则、补卡申诉、隐私授权和个人中心。生产环境未接入Sales Work命令接口前，签到页不会生成本地伪考勤；浏览器Mock只用于验证移动端交互。
+
 ## 环境变量
 
 | 变量 | 说明 | 默认值 |
 |---|---|---|
 | VITE_API_BASE_URL | API 前缀 | /api/v1 |
+| VITE_API_TARGET | Vite开发代理使用的Gateway地址；换服务器时在`.env.local`覆盖 | http://localhost:26880 |
 | VITE_ENABLE_MOCK | 启用全局 Mock | true |
 | VITE_DEFAULT_TENANT_ID | 默认租户 | demo |
 | VITE_APP_ENV | 运行环境 | local |
-| VITE_FEISHU_APP_ID | 飞书应用 ID | (空) |
-| VITE_FEISHU_MOCK | 飞书 Mock 模式 | true |
+| VITE_OIDC_ISSUER | OIDC Issuer；App 模式必填 | (空) |
+| VITE_OIDC_CLIENT_ID | OIDC 公共客户端 ID；App 模式必填 | (空) |
+| VITE_OIDC_REDIRECT_URI | OIDC 回调地址；原生 App 应配置自定义 scheme/deep link | 当前页面地址 |
+| VITE_OIDC_SCOPE | OIDC scope | openid profile |
+| VITE_REQUIRE_LOCATION_ON_BOOT | 启动时是否强制获取定位；App 生产应为 true | true |
 
 仓库保留 `.env`、`.env.development`、`.env.production` 作为 Vite 模式默认值，并提供
 `.env.example` 作为配置模板。这些文件只能包含非敏感开关、路径和空 App ID；所有 `VITE_*`
@@ -60,17 +87,34 @@ src/
 
 ```bash
 pnpm install          # 安装依赖
-pnpm dev              # 启动开发服务器
+pnpm dev              # 启动开发服务器；日志会列出localhost和当前网卡lanUrls
 pnpm build            # 类型检查 + 生产构建
 pnpm lint             # ESLint 检查（无 --fix）
 pnpm format           # Prettier 格式化
 pnpm typecheck        # TypeScript 类型检查
 pnpm test             # 运行测试
+pnpm cap:sync         # 构建Web产物并同步到已生成的iOS/Android工程
+pnpm cap:add:ios      # 生成iOS工程（确认签名和Bundle ID后执行）
+pnpm cap:add:android  # 生成Android工程（确认包名和签名后执行）
+pnpm cap:open:ios     # 用 Xcode 打开 iOS 工程
+pnpm cap:open:android # 用 Android Studio 打开 Android 工程
+pnpm android:apk:debug # 构建 Android debug APK，需本机已安装 Android SDK
 ```
+
+Android APK 构建要求本机配置 `ANDROID_HOME`，或在未提交的 `android/local.properties`
+写入 `sdk.dir=/你的/Android/sdk`。iOS 上架前还需要 Apple Developer Team、签名证书、
+Provisioning Profile、APNs 能力和 App Store Connect 应用记录。
 
 ## 约束
 
 - 不复制订单、库存、考勤、薪酬等业务状态机，只消费 Platform API
+- H5打卡和拜访事实由Sales Work主写；CRM主写客户门店，HR主写正式考勤结果
+- App 打开时可以为准入控制强制获取一次当前位置；持续轨迹只在 Sales Work 确认签到后开始、签退后停止
 - 页面只管理展示状态和用户输入，业务判定由所属后端领域服务完成
-- 所有飞书能力只能通过 `getFeishuAdapter()` → `IFeishuAdapter` 调用
+- 设备能力通过 `getWorkbenchCapabilities()` 调用
+- 所有 App 原生能力只能通过 `getWorkbenchCapabilities()` → `WorkbenchCapabilities` 调用
 - 密钥、App Secret 等不得进入 `VITE_*` 或提交到 Git
+
+## 当前功能范围
+
+2026-09-16 暂停内部聊天与会议，移除相应入口、页面和 API 调用。历史链接返回个人中心；销售外勤、拜访和考勤功能保留。

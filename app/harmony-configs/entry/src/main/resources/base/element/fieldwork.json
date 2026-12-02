@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "field_location",
+      "value": "工作签到及到店拜访时核验位置"
+    },
+    {
+      "name": "background_field_location",
+      "value": "签到后记录外勤轨迹，签退后停止"
+    },
+    {
+      "name": "visit_microphone",
+      "value": "经同意登记声音，或在拜访期间录音"
+    }
+  ]
+}

@@ -1,12 +1,26 @@
 # Dependencies and build outputs
 node_modules/
 dist/
+android/.gradle/
+android/**/build/
+android/local.properties
+ios/App/DerivedData/
+ios/App/build/
 coverage/
 .nyc_output/
 reports/
 outputs/
 playwright-report/
 test-results/
+app/unpackage/
+app/.hbuilderx/
+# Local Android SDK key (copy docs/AndroidManifest.example.xml when setting up).
+app/AndroidManifest.xml
+*.p12
+*.mobileprovision
+*.keystore
+*.jks
+*.p7b
 
 # Vite and tool caches
 .cache/

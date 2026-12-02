@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 jobs:
   check:
@@ -32,6 +32,9 @@ jobs:
 
       - name: Type check
         run: pnpm typecheck
+
+      - name: Native app contracts
+        run: pnpm app:v1:test
 
       - name: Test
         run: pnpm test

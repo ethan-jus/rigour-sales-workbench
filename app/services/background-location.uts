@@ -1,0 +1,120 @@
+// #ifdef APP-HARMONY
+import { setFieldBackgroundMode } from '../uni_modules/rigour-location-service'
+// #endif
+// #ifdef APP-IOS
+import { startFieldLocation, stopFieldLocation } from '../uni_modules/rigour-location-service'
+// #endif
+// #ifdef APP-ANDROID
+import { setNativeFieldMotion, setNativeLocationIdle, startNativeLocation, stopNativeLocation } from './native-location.uts'
+// #endif
+
+export type BackgroundPoint = { longitude: number, latitude: number, accuracy: number, observedAt: number, gps: boolean, motion: number }
+type LocationConsumer = { point: (value: BackgroundPoint) => void, error: (message: string) => void }
+// Fieldwork and auto-departure share one system location subscription.
+const consumers = new Map<string, LocationConsumer>()
+let lastGpsAt = 0
+let lastGpsAccuracy = 0
+let active = false
+let starting: Promise<void> | null = null
+let listener: number | null = null
+let errorListener: number | null = null
+// #ifdef APP-ANDROID
+let fieldworkIdle = false
+let quickWake = false
+function updateLocationCadence(): void {
+  setNativeLocationIdle(fieldworkIdle && consumers.size == 1 && consumers.has('fieldwork'), quickWake)
+}
+// #endif
+export function setFieldworkLocationIdle(idle: boolean, confirmedTrack: boolean = false): void {
+  // #ifdef APP-ANDROID
+  fieldworkIdle = idle
+  quickWake = confirmedTrack
+  updateLocationCadence()
+  // #endif
+}
+function subscribers(): LocationConsumer[] {
+  const result: LocationConsumer[] = []
+  consumers.forEach((value: LocationConsumer, _key: string) => { result.push(value) })
+  return result
+}
+function stopIfUnused(): void {
+  if (consumers.size > 0 || starting != null) return
+  // #ifndef APP-ANDROID || APP-IOS
+  if (listener != null) uni.offLocationChange(listener!)
+  if (errorListener != null) uni.offLocationChangeError(errorListener!)
+  listener = null; errorListener = null
+  if (active) uni.stopLocationUpdate({})
+  // #endif
+  // #ifdef APP-ANDROID
+  stopNativeLocation()
+  // #endif
+  // #ifdef APP-IOS
+  stopFieldLocation()
+  // #endif
+  // #ifdef APP-HARMONY
+  if (active) setFieldBackgroundMode('location', false).catch((_) => console.warn('系统后台定位任务未能结束'))
+  // #endif
+  active = false; lastGpsAt = 0; lastGpsAccuracy = 0
+}
+export function releaseBackgroundLocation(key: string): void {
+  consumers.delete(key)
+  // #ifdef APP-ANDROID
+  if (key == 'fieldwork') { fieldworkIdle = false; setNativeFieldMotion(false) }
+  if (consumers.size > 0) updateLocationCadence()
+  // #endif
+  stopIfUnused()
+}
+export function acquireBackgroundLocation(key: string, point: (value: BackgroundPoint) => void, error: (message: string) => void, monitorMotion: boolean = false): Promise<void> {
+  consumers.set(key, { point, error } as LocationConsumer)
+  // #ifdef APP-ANDROID
+  if (key == 'fieldwork') setNativeFieldMotion(monitorMotion)
+  // #endif
+  if (active) {
+    // #ifdef APP-ANDROID
+    updateLocationCadence()
+    // #endif
+    return Promise.resolve()
+  }
+  if (starting != null) return starting!
+  const request = new Promise<void>((resolve, reject) => {
+    // #ifdef APP-ANDROID
+    try {
+      startNativeLocation((longitude: number, latitude: number, accuracy: number, observedAt: number, gps: boolean, motion: number) => {
+        if (gps) { lastGpsAt = observedAt; lastGpsAccuracy = accuracy }
+        else if (lastGpsAt > 0 && observedAt - lastGpsAt < 30000 && lastGpsAccuracy <= accuracy) return
+        const value = { longitude, latitude, accuracy, observedAt, gps, motion } as BackgroundPoint
+        subscribers().forEach((consumer: LocationConsumer) => consumer.point(value))
+      })
+      active = true; resolve()
+    } catch (failure) { reject(failure) }
+    // #endif
+    // #ifdef APP-IOS
+    startFieldLocation((longitude, latitude, accuracy, observedAt) => {
+      const value = { longitude, latitude, accuracy, observedAt, gps: false, motion: -1 } as BackgroundPoint
+      subscribers().forEach((consumer: LocationConsumer) => consumer.point(value))
+    }, () => { active = true; resolve() }, (message: string) => {
+      if (active) subscribers().forEach((consumer: LocationConsumer) => consumer.error(message))
+      else reject(new Error(message))
+    })
+    // #endif
+    // #ifndef APP-ANDROID || APP-IOS
+    listener = uni.onLocationChange((location: OnLocationChangeResult) => {
+      const accuracy = location.horizontalAccuracy > 0 ? location.horizontalAccuracy : location.accuracy
+      const value = { longitude: location.longitude, latitude: location.latitude, accuracy: accuracy, observedAt: Date.now(), gps: false, motion: -1 } as BackgroundPoint
+      subscribers().forEach((consumer: LocationConsumer) => consumer.point(value))
+    })
+    errorListener = uni.onLocationChangeError((failure: IGetLocationFail) => { subscribers().forEach((consumer: LocationConsumer) => consumer.error(failure.errMsg)) })
+    // #ifdef APP-HARMONY
+    uni.startLocationUpdate({ provider: 'system', type: 'wgs84', success: (_) => {
+      setFieldBackgroundMode('location', true).then(() => { active = true; resolve() }).catch((_) => {
+        uni.stopLocationUpdate({}); reject(new Error('无法启动后台定位，请检查系统定位权限后重试'))
+      })
+    }, fail: (failure) => reject(new Error(failure.errMsg)) })
+    // #endif
+    // #ifndef APP-HARMONY
+    uni.startLocationUpdateBackground({ provider: 'system', type: 'wgs84', success: (_) => { active = true; resolve() }, fail: (failure) => reject(new Error(failure.errMsg)) })
+    // #endif
+    // #endif
+  }).finally(() => { starting = null; stopIfUnused() })
+  starting = request; return request
+}

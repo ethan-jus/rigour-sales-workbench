@@ -1,4 +1,10 @@
 import type { ApiResponse } from '@/types';
+import {
+  clearLegacyAuthToken,
+  getAuthToken,
+  getCachedAuthToken,
+  setLegacyAuthToken,
+} from '@/auth/token-storage';
 
 /**
  * HTTP 客户端核心模块。
@@ -9,16 +15,26 @@ import type { ApiResponse } from '@/types';
  * - Token 通过 localStorage 管理，免登后由 authStore 写入，登出时清除
  *
  * 边界：
- * - X-Tenant-Id 目前取 VITE_DEFAULT_TENANT_ID 环境变量，后续应从 authStore.tenantId 动态获取
+ * - X-Tenant-Id 优先从当前登录会话动态获取，未登录时才使用开发环境默认值
  * - X-Request-Id 由前端生成，用于调用链追踪；Gateway 有校验/补全权
  * - 不实现刷新 Token 逻辑，Token 过期由后端 401 触发，前端展示登录过期提示
  *
  * 风险：
  * - 非 Mock 模式下，Token 必须由后端 /auth/login 返回，此处仅从 localStorage 读取
- * - 未实现请求重试、超时、并发去重，后续可引入拦截器链
+ * - 写请求不自动重试；超时后由页面保留幂等键语义并提示用户主动重试
  */
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 const DEFAULT_TENANT_ID = import.meta.env.VITE_DEFAULT_TENANT_ID || 'demo';
+const configuredTimeoutMs = Number(import.meta.env.VITE_API_TIMEOUT_MS || 15_000);
+const REQUEST_TIMEOUT_MS = Number.isFinite(configuredTimeoutMs)
+  && configuredTimeoutMs >= 1_000
+  && configuredTimeoutMs <= 60_000
+  ? configuredTimeoutMs
+  : 15_000;
+
+function currentTenantId(): string {
+  return localStorage.getItem('auth_tenant_id') || DEFAULT_TENANT_ID;
+}
 
 function generateRequestId(): string {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -29,25 +45,38 @@ function generateRequestId(): string {
   return `${Date.now().toString(36)}-${result}`;
 }
 
-function buildHeaders(overrides?: Record<string, string>): Record<string, string> {
+function buildBaseHeaders(overrides?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'Accept-Language': 'zh-CN',
-    'X-Tenant-Id': DEFAULT_TENANT_ID,
+    'X-Tenant-Id': currentTenantId(),
     'X-Request-Id': generateRequestId(),
   };
-
-  // Token 从 localStorage 读取（免登后由 authStore 或 apiClient.setToken 写入）
-  const token = localStorage.getItem('auth_token');
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
 
   if (overrides) {
     Object.assign(headers, overrides);
   }
 
   return headers;
+}
+
+async function buildHeaders(overrides?: Record<string, string>): Promise<Record<string, string>> {
+  const headers = buildBaseHeaders(overrides);
+  const token = await getAuthToken();
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  return headers;
+}
+
+/**
+ * multipart 上传所需的完整请求地址与鉴权头。
+ * 与 buildHeaders 保持一致，但不含 JSON Content-Type（由浏览器/客户端按 multipart 自动生成）。
+ */
+export function buildUploadRequest(path: string): { url: string; headers: Record<string, string> } {
+  const headers = buildBaseHeaders();
+  const token = getCachedAuthToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  delete headers['Content-Type'];
+  return { url: new URL(`${BASE_URL}${path}`, window.location.origin).toString(), headers };
 }
 
 async function handleResponse<T>(response: Response): Promise<ApiResponse<T>> {
@@ -67,6 +96,21 @@ async function handleResponse<T>(response: Response): Promise<ApiResponse<T>> {
     );
   }
   return response.json();
+}
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') {
+      throw new ApiError('REQUEST_TIMEOUT', `请求超过 ${Math.round(REQUEST_TIMEOUT_MS / 1_000)} 秒，请重试`);
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 }
 
 /**
@@ -92,35 +136,35 @@ export const apiClient = {
     if (params) {
       Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
     }
-    const response = await fetch(url.toString(), {
+    const response = await fetchWithTimeout(url.toString(), {
       method: 'GET',
-      headers: buildHeaders(),
+      headers: await buildHeaders(),
     });
     return handleResponse<T>(response);
   },
 
   async post<T>(path: string, data?: unknown): Promise<ApiResponse<T>> {
-    const response = await fetch(`${BASE_URL}${path}`, {
+    const response = await fetchWithTimeout(`${BASE_URL}${path}`, {
       method: 'POST',
-      headers: buildHeaders(),
+      headers: await buildHeaders(),
       body: data ? JSON.stringify(data) : undefined,
     });
     return handleResponse<T>(response);
   },
 
   async put<T>(path: string, data?: unknown): Promise<ApiResponse<T>> {
-    const response = await fetch(`${BASE_URL}${path}`, {
+    const response = await fetchWithTimeout(`${BASE_URL}${path}`, {
       method: 'PUT',
-      headers: buildHeaders(),
+      headers: await buildHeaders(),
       body: data ? JSON.stringify(data) : undefined,
     });
     return handleResponse<T>(response);
   },
 
   async delete<T>(path: string): Promise<ApiResponse<T>> {
-    const response = await fetch(`${BASE_URL}${path}`, {
+    const response = await fetchWithTimeout(`${BASE_URL}${path}`, {
       method: 'DELETE',
-      headers: buildHeaders(),
+      headers: await buildHeaders(),
     });
     return handleResponse<T>(response);
   },
@@ -130,13 +174,13 @@ export const apiClient = {
    * 写入 localStorage，后续请求自动带 Authorization 头。
    */
   setToken(token: string): void {
-    localStorage.setItem('auth_token', token);
+    setLegacyAuthToken(token);
   },
 
   /**
    * 清除认证 Token（登出时调用）。
    */
   clearToken(): void {
-    localStorage.removeItem('auth_token');
+    clearLegacyAuthToken();
   },
 };

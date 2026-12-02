@@ -1,17 +1,19 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
+import { useAuthStore } from '@/stores/auth';
 
 const router = useRouter();
 const route = useRoute();
+const authStore = useAuthStore();
 
-const tabs = [
-  { to: '/home', icon: 'home-o', label: '工作台' },
-  { to: '/attendance', icon: 'clock-o', label: '考勤' },
-  { to: '/visit', icon: 'friends-o', label: '拜访' },
-  { to: '/track', icon: 'location-o', label: '轨迹' },
-  { to: '/delivery', icon: 'logistics', label: '配送' },
+const tabs = computed(() => [
+  ...(authStore.isSalesUser ? [{ to: '/home', icon: 'home-o', label: '工作台' }] : []),
+  ...(authStore.hasFeature('sales.attendance') ? [{ to: '/attendance', icon: 'clock-o', label: '考勤' }] : []),
+  ...(authStore.hasFeature('sales.visit') ? [{ to: '/visit', icon: 'friends-o', label: '拜访' }] : []),
+  ...(authStore.hasFeature('sales.track') ? [{ to: '/track', icon: 'location-o', label: '轨迹' }] : []),
   { to: '/profile', icon: 'user-o', label: '个人' },
-] as const;
+]);
 
 function onTabChange(path: string) {
   router.push(path);
@@ -46,13 +48,25 @@ function onTabChange(path: string) {
 .app-layout {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  max-width: 540px;
   min-height: 100vh;
+  margin: 0 auto;
   background: var(--van-background-2);
+  box-shadow: 0 0 40px rgba(18, 33, 61, 0.08);
 }
 
 .app-content {
   flex: 1;
   padding-bottom: 50px; /* tabbar height */
   overflow-y: auto;
+}
+
+.app-layout :deep(.van-tabbar) {
+  right: auto;
+  left: 50%;
+  width: 100%;
+  max-width: 540px;
+  transform: translateX(-50%);
 }
 </style>

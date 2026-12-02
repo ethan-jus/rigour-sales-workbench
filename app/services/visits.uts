@@ -1,0 +1,8 @@
+import { session } from './session.uts'
+
+function ownerKey(): string { return session.authenticated && session.tenantId.length > 0 && session.userId.length > 0 ? session.tenantId + ':' + session.userId : '' }
+export function visitReadKey(): string { return session.authenticated ? ownerKey() + ':' + session.revision.toString() + ':' + session.permissions.join(',') : '' }
+export function visitClock(ms: number): string { const s = Math.floor(ms / 1000); return Math.floor(s / 60).toString().padStart(2, '0') + ':' + (s % 60).toString().padStart(2, '0') }
+export function visitTime(ms: number): string { const d = new Date(ms + 8 * 60 * 60 * 1000); return d.getUTCFullYear().toString() + '-' + (d.getUTCMonth() + 1).toString().padStart(2, '0') + '-' + d.getUTCDate().toString().padStart(2, '0') + ' ' + d.getUTCHours().toString().padStart(2, '0') + ':' + d.getUTCMinutes().toString().padStart(2, '0') }
+export function visitToday(): string { return visitTime(Date.now()).substring(0, 10) }
+export function apiVisitTime(value: string): string { const ms = Date.parse(value); return Number.isFinite(ms) ? visitTime(ms) : '时间未提供' }

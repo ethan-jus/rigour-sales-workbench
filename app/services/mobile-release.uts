@@ -1,0 +1,45 @@
+import { crmCall, crmObject, crmMessage, crmOwner } from './crm.uts'
+import { workbenchPlatform } from './config.uts'
+// #ifdef APP
+import { openSchema } from '../uni_modules/uts-openSchema'
+// #endif
+
+let checking = false
+let checkedAt = 0
+let checkedOwner = ''
+let prompted = ''
+export async function checkMobileRelease(manual: boolean = false): Promise<void> {
+  const owner = crmOwner()
+  const platform = workbenchPlatform()
+  if (owner.length == 0 || platform.length == 0 || checking) return
+  if (!manual && checkedOwner == owner && Date.now() - checkedAt < 60000) return
+  checking = true
+  try {
+    const release = crmObject(await crmCall('/sales/me/mobile-release/' + platform))
+    if (owner != crmOwner()) return
+    const installed = parseInt(uni.getAppBaseInfo().appVersionCode ?? '', 10)
+    const latest = release.getNumber('latestBuild')
+    const minimum = release.getNumber('minimumBuild')
+    if (installed < 1 || !Number.isFinite(installed) || latest == null || minimum == null) throw new Error('暂时无法核对安装版本')
+    checkedOwner = owner; checkedAt = Date.now()
+    if (installed >= latest!) {
+      if (manual) uni.showToast({ title: '当前版本可继续使用', icon: 'none' })
+      return
+    }
+    const required = installed < minimum!
+    const url = release.getString('installUrl') ?? ''
+    if (!url.startsWith('https://')) throw new Error('更新入口暂不可用')
+    const key = owner + ':' + latest!.toString() + ':' + minimum!.toString()
+    if (!manual && prompted == key) return
+    prompted = key
+    const notes = release.getString('notes') ?? ''
+    const description = required ? '新签到和新拜访需要更新，已有拜访可继续完成。' : '有新版本可用，建议更新。'
+    uni.showModal({ title: required ? '需要更新销售工作台' : '更新销售工作台', content: description + (notes.length > 0 ? '\n' + notes : ''), confirmText: '去更新', cancelText: required ? '继续收尾' : '稍后', success: (answer) => {
+      // #ifdef APP
+      if (answer.confirm && owner == crmOwner()) openSchema(url)
+      // #endif
+    } })
+  } catch (e) {
+    if (manual && owner == crmOwner()) uni.showToast({ title: crmMessage(e), icon: 'none' })
+  } finally { checking = false }
+}

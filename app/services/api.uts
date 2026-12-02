@@ -1,0 +1,110 @@
+import { workLocationIssue } from './location.uts'
+import { session } from './session.uts'
+import { ensureAccessToken, invalidateCompanySession } from './auth.uts'
+import { appEnvironment, environmentReady, workbenchPlatform } from './config.uts'
+import { invalidateHomeCache } from './home-cache.uts'
+import { parseApiJson, rawJsonDataType } from './json.uts'
+
+export function apiErrorMessage(code: string, status: number): string {
+  if (status == 401) return '登录已失效，请重新登录公司账号。'
+  if (status == 403) {
+    if (code == 'SALES_IDENTITY_UNBOUND') return '当前账号缺少有效的公司员工信息，暂时无法识别销售身份。'
+    if (code == 'SALES_PROFILE_INACTIVE') return '当前销售身份尚未生效，请联系管理员检查员工和销售档案。'
+    return '暂无此功能或数据的权限，请联系管理员。'
+  }
+  if (status == 409) {
+    if (code == 'SALES_VOICE_PROFILE_REQUIRED') return '开始拜访前请先登记本人声音'
+    if (code == 'LOCATION_ACCURACY_INSUFFICIENT') return '当前定位精度不满足拜访规则，请到开阔处重新定位。'
+    if (code == 'SALES_VISIT_OUTSIDE_RADIUS') return '当前位置不在门店允许的范围内，请重新定位离店。'
+    if (code == 'CRM_STORE_VISIT_OUTSIDE_RADIUS') return '请到店后再开始拜访'
+    if (code == 'SALES_EMPLOYEE_BINDING_CONFLICT') return '公司员工信息与已有销售档案不一致，请联系管理员核对。'
+    if (code == 'SALES_POLICY_NOT_FOUND') return '尚未配置生效的销售外勤规则，请联系管理员。'
+    if (code == 'SALES_VISIT_POLICY_NOT_FOUND') return '尚未配置生效的拜访规则，请联系管理员。'
+    if (code == 'SALES_WORK_DAY_ALREADY_ACTIVE') return '当前已上班签到，请刷新工作日状态。'
+    if (code == 'CONFLICT') return '记录状态已变化或不满足操作条件，请刷新后核实归属、版本和工作日。'
+  }
+  if (status == 400 && code == 'VALIDATION_FAILED') return '填写内容不符合要求，请检查必填项和电话格式。'
+  if (status == 404 && code == 'SALES_WORK_DAY_NOT_FOUND') return '当天尚未上班签到。'
+  if (status == 404 && code == 'SALES_VISIT_NOT_FOUND') return '拜访记录不存在或已不可查看，请返回记录列表。'
+  if (status >= 200 && status < 300) return '业务处理未完成，请稍后重试。'
+  return '服务暂时不可用（' + status.toString() + '），请稍后重试。'
+}
+
+// These two server contracts contain intentional business feedback; framework/unknown errors use local text.
+export function apiResponseErrorMessage(code: string, status: number, response: UTSJSONObject | null): string {
+  if ((code == 'VALIDATION_FAILED' && (status == 400 || status == 422)) || (code == 'CONFLICT' && status == 409)) {
+    const message = response?.getString('message')?.trim() ?? ''
+    if (message.length > 0 && message.length <= 200 && !message.includes('\n')) return message
+  }
+  return apiErrorMessage(code, status)
+}
+
+export function requestApi(path: string, method: string, body: UTSJSONObject | null, success: (data: UTSJSONObject) => void, fail: (message: string) => void): void {
+  if (!environmentReady()) {
+    fail('公司服务尚未配置，请联系管理员完成接入。')
+    return
+  }
+  if (!path.startsWith('/') || path.startsWith('//')) { fail('请求路径无效。'); return }
+  const revision = session.revision
+  sendAuthenticatedRequest(path, method, body, revision, false, false, success, fail)
+}
+
+function sendAuthenticatedRequest(path: string, method: string, body: UTSJSONObject | null, revision: number, retried: boolean, forceRefresh: boolean, success: (data: UTSJSONObject) => void, fail: (message: string) => void): void {
+  ensureAccessToken(forceRefresh, (token) => {
+  if (session.revision != revision) { fail('账号已变更，请重新加载。'); return }
+  const tokenVersion = session.tokenVersion
+  const headers: UTSJSONObject = { 'Authorization': 'Bearer ' + token, 'Accept-Language': 'zh-CN', 'Content-Type': 'application/json' }
+  const visitEntry = path == '/sales/work/store-visits' || path == '/sales/me/visits'
+  if (method == 'POST' && (visitEntry || path == '/sales/work-days/check-in' || (path.startsWith('/sales/work-days/') && path.endsWith('/resume')))) {
+    const platform = workbenchPlatform()
+    if (platform.length > 0) {
+      const issue = workLocationIssue()
+      if (issue.length > 0) { fail(issue); return }
+      if (visitEntry && uni.getAppAuthorizeSetting().microphoneAuthorized != 'authorized') {
+        fail('请在系统设置中允许销售工作台使用麦克风，再开始拜访。'); return
+      }
+      headers['X-Workbench-Platform'] = platform
+      headers['X-Workbench-Build'] = uni.getAppBaseInfo().appVersionCode ?? ''
+    }
+  }
+  const startedAt = Date.now()
+  uni.request<string>({
+    url: appEnvironment.gatewayOrigin + '/api/v1' + path,
+    method: method as RequestMethod,
+    data: body,
+    header: headers,
+    dataType: rawJsonDataType(),
+    timeout: 20000,
+    success: (response) => {
+      if (session.revision != revision) { fail('账号已变更，请重新加载。'); return }
+      if (response.statusCode == 401) {
+        if (retried) {
+          if (session.tokenVersion == tokenVersion) invalidateCompanySession(apiErrorMessage('', 401))
+          fail(apiErrorMessage('', 401))
+          return
+        }
+        // An older in-flight request may return 401 after another request renewed the token.
+        sendAuthenticatedRequest(path, method, body, revision, true, session.tokenVersion == tokenVersion, success, fail)
+        return
+      }
+      const receivedAt = Date.now()
+      const responseText = response.data
+      const result = responseText == null ? null : parseApiJson(responseText)
+      if (appEnvironment.environment == 'development') console.log('[DEV API] ' + method + ' ' + path.split('?')[0] + ' networkMs=' + (receivedAt - startedAt).toString() + ' parseMs=' + (Date.now() - receivedAt).toString() + ' chars=' + (responseText?.length ?? 0).toString())
+      const code = result?.getString('code') ?? ''
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        fail(apiResponseErrorMessage(code, response.statusCode, result))
+        return
+      }
+      if (result == null) { fail('服务未返回有效数据，请重试。'); return }
+      if (code.length > 0 && code != 'OK') { fail(apiResponseErrorMessage(code, response.statusCode, result)); return }
+      if (method != 'GET' && method != 'HEAD') invalidateHomeCache()
+      success(result)
+    },
+    fail: (error) => {
+      if (session.revision != revision) { fail('账号已变更，请重新加载。'); return }
+      fail((error.errMsg ?? '').toLowerCase().includes('timeout') ? '服务连接超时，请稍后重试。' : '网络连接失败，请检查移动数据或 Wi-Fi 后重试。')
+    }
+  })
+  }, fail)
+}
