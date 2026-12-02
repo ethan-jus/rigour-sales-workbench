@@ -3,7 +3,10 @@ import { session } from './session.uts'
 // #ifdef APP-IOS
 import { readProtectedFieldValue as readSecurePayload, writeProtectedFieldValue as writeSecurePayload, clearProtectedFieldValue as clearSecurePayload } from '../uni_modules/rigour-session-keychain'
 // #endif
-// #ifndef APP-IOS
+// #ifdef APP-HARMONY
+import { readSecurePayload, writeSecurePayload, clearSecurePayload } from '../uni_modules/rigour-session-keychain'
+// #endif
+// #ifndef APP-IOS || APP-HARMONY
 import { secureStorageSupported, readSecurePayload, writeSecurePayload, clearSecurePayload } from './secure-storage.uts'
 // #endif
 
@@ -15,10 +18,10 @@ export function fieldStorageScope(): string {
     + '|' + appEnvironment.issuer + '|' + appEnvironment.clientId + '|' + session.tenantId + '|' + session.userId
 }
 export function fieldStorageDurable(): boolean {
-  // #ifdef APP-IOS
+  // #ifdef APP-IOS || APP-HARMONY
   return true
   // #endif
-  // #ifndef APP-IOS
+  // #ifndef APP-IOS || APP-HARMONY
   return secureStorageSupported()
   // #endif
 }

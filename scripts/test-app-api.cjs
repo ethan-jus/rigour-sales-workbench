@@ -45,14 +45,19 @@ function apiFixture() {
     if (force || holdTokens || session.expiresAt <= 130000) pendingTokens.push({ success, fail })
     else success(session.accessToken)
   }
-  const modules = { './home-cache.uts': {invalidateHomeCache: () => invalidations++}, './session.uts': { session }, './auth.uts': { ensureAccessToken, invalidateCompanySession }, './config.uts': config, './json.uts': json }
+  const device = { enabled: true, authorization: 'authorized', microphone: 'authorized' }
+  const location = moduleFixture('location.uts', { uni: {
+    getSystemSetting: () => ({ locationEnabled: device.enabled }),
+    getAppAuthorizeSetting: () => ({ locationAuthorized: device.authorization }),
+  } })
+  const modules = { './location.uts': location, './home-cache.uts': {invalidateHomeCache: () => invalidations++}, './session.uts': { session }, './auth.uts': { ensureAccessToken, invalidateCompanySession }, './config.uts': config, './json.uts': json }
   const api = moduleFixture('api.uts', {
     require: name => modules[name],
     Date: { now: () => 100000 },
-    uni: { request: request => requests.push(request) },
+    uni: { request: request => requests.push(request), getAppAuthorizeSetting: () => ({microphoneAuthorized: device.microphone}), getAppBaseInfo: () => ({ appVersionCode: '225' }) },
   })
   return {
-    invalidations: () => invalidations, api, session, config, requests, errors, successes, tokenCalls, pendingTokens,
+    device, invalidations: () => invalidations, api, session, config, requests, errors, successes, tokenCalls, pendingTokens,
     holdTokens: value => { holdTokens = value },
     rotate: (token = 'renewed-access') => {
       session.accessToken = token; session.expiresAt = 300000; session.tokenVersion++
@@ -356,5 +361,69 @@ test('intentional validation and conflict messages reach form fields, while mism
   }
   for (const [status,code,message] of [[500,'VALIDATION_FAILED','private details'],[400,'CONFLICT','private details'],[409,'CONFLICT','bad\ntrace'],[400,'BAD_REQUEST','private details']]) {
     const f=apiFixture();f.request();f.requests[0].success({statusCode:status,data:JSON.stringify({code,message})});assert.notEqual(f.errors[0],message)
+  }
+})
+
+test('release prompts use the installed native build, require the minimum, and open only for the same account', async () => {
+  const prompts = [], opened = [], toasts = []
+  let owner = 'employee-A', minimum = 224, installed = '225'
+  const url = 'https://example.org/workbench'
+  const modules = {
+    './crm.uts': { crmOwner: () => owner, crmObject: value => value, crmMessage: err => err.message,
+      crmCall: async path => { assert.equal(path, '/sales/me/mobile-release/ios'); return new Obj({ latestBuild: 226, minimumBuild: minimum, installUrl: url }) } },
+    './config.uts': { workbenchPlatform: () => 'ios' },
+    '../uni_modules/uts-openSchema': { openSchema: value => opened.push(value) },
+  }
+  const api = moduleFixture('mobile-release.uts', { require: name => modules[name], uni: {
+    getAppBaseInfo: () => ({ appVersionCode: installed }), showModal: modal => prompts.push(modal), showToast: toast => toasts.push(toast.title),
+  } })
+  await api.checkMobileRelease()
+  assert.equal(prompts[0].title, '更新销售工作台')
+  await api.checkMobileRelease()
+  assert.equal(prompts.length, 1)
+  minimum = 226
+  await api.checkMobileRelease(true)
+  assert.equal(prompts[1].title, '需要更新销售工作台')
+  prompts[1].success({ confirm: true })
+  owner = 'employee-B'
+  prompts[0].success({ confirm: true })
+  assert.deepEqual(opened, [url])
+  installed = '226'
+  await api.checkMobileRelease(true)
+  assert.deepEqual(toasts, ['当前版本可继续使用'])
+})
+
+test('work starts recheck location even with saved coordinates and after a token refresh', () => {
+  for (const platform of ['android', 'ios', 'harmony']) {
+    const f = apiFixture()
+    f.config.workbenchPlatform = () => platform
+    const submit = path => f.api.requestApi(path, 'POST', new Obj({location: {latitude: 30, longitude: 120}}), () => {}, error => f.errors.push(error))
+    f.device.authorization = 'denied'
+    for (const path of ['/sales/work-days/check-in', '/sales/work-days/day/resume', '/sales/work/store-visits', '/sales/me/visits']) submit(path)
+    assert.equal(f.errors.length, 4)
+    assert.match(f.errors[0], /允许销售工作台使用位置/)
+    assert.equal(f.requests.length, 0)
+    f.device.authorization = 'authorized'
+    f.device.enabled = false
+    submit('/sales/work-days/check-in')
+    assert.match(f.errors.at(-1), /打开手机的定位服务/)
+    f.device.enabled = true
+    f.device.microphone = 'denied'
+    submit('/sales/me/visits')
+    submit('/sales/work/store-visits')
+    assert.equal(f.requests.length, 0)
+    assert.match(f.errors.at(-1), /麦克风/)
+    submit('/sales/work-days/check-in')
+    assert.equal(f.requests.pop().header['X-Workbench-Build'], '225')
+    f.device.microphone = 'authorized'
+    submit('/sales/work/store-visits')
+    assert.equal(f.requests[0].header['X-Workbench-Platform'], platform)
+    assert.equal(f.requests[0].header['X-Workbench-Build'], '225')
+    f.requests[0].success({statusCode: 401, data: '{}'})
+    f.device.authorization = 'denied'
+    f.rotate()
+    assert.equal(f.requests.length, 1)
+    submit('/sales/me/visits/visit/complete')
+    assert.equal(f.requests.length, 2)
   }
 })

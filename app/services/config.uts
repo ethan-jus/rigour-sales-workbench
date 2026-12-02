@@ -38,3 +38,18 @@ export function environmentReady(): boolean {
     && appEnvironment.gatewayOrigin == 'http://localhost:26880' && appEnvironment.issuer == 'http://localhost:26881'
     && appEnvironment.redirectUri == 'uniappx://rigour-sales/auth/callback'
 }
+
+export function workbenchPlatform(): string {
+  // #ifdef APP-ANDROID
+  return 'android'
+  // #endif
+  // #ifdef APP-IOS
+  return 'ios'
+  // #endif
+  // #ifdef APP-HARMONY
+  return 'harmony'
+  // #endif
+  // #ifndef APP
+  return ''
+  // #endif
+}

@@ -7,6 +7,16 @@ export type DeviceLocation = {
   receivedAt: number
 }
 
+export function workLocationIssue(): string {
+  // #ifdef APP
+  try {
+    if (!uni.getSystemSetting().locationEnabled) return '请先打开手机的定位服务，再重试。'
+    if (uni.getAppAuthorizeSetting().locationAuthorized != 'authorized') return '请在系统设置中允许销售工作台使用位置，再重试。'
+  } catch (_) { return '暂时无法确认定位权限，请检查系统设置后重试。' }
+  // #endif
+  return ''
+}
+
 // receivedAt is callback receipt time; this API does not expose the GPS fix timestamp.
 export function requestDeviceLocation(success: (location: DeviceLocation) => void, fail: (message: string) => void, accuracyTimeoutMs: number = 12000): void {
   // #ifdef APP
@@ -31,7 +41,10 @@ export function requestDeviceLocation(success: (location: DeviceLocation) => voi
         receivedAt: Date.now()
       } as DeviceLocation)
     },
-    fail: (error) => fail('定位失败（' + error.errCode.toString() + '）：' + error.errMsg)
+    fail: (error) => {
+      const issue = workLocationIssue()
+      fail(issue.length > 0 ? issue : '定位失败（' + error.errCode.toString() + '）：' + error.errMsg)
+    }
   })
   // #endif
   // #ifndef APP

@@ -1,3 +1,6 @@
+// #ifdef APP-HARMONY
+import { setFieldBackgroundMode } from '../uni_modules/rigour-location-service'
+// #endif
 // #ifdef APP-IOS
 import { startFieldLocation, stopFieldLocation } from '../uni_modules/rigour-location-service'
 // #endif
@@ -47,6 +50,9 @@ function stopIfUnused(): void {
   // #endif
   // #ifdef APP-IOS
   stopFieldLocation()
+  // #endif
+  // #ifdef APP-HARMONY
+  if (active) setFieldBackgroundMode('location', false).catch((_) => console.warn('系统后台定位任务未能结束'))
   // #endif
   active = false; lastGpsAt = 0; lastGpsAccuracy = 0
 }
@@ -98,7 +104,16 @@ export function acquireBackgroundLocation(key: string, point: (value: Background
       subscribers().forEach((consumer: LocationConsumer) => consumer.point(value))
     })
     errorListener = uni.onLocationChangeError((failure: IGetLocationFail) => { subscribers().forEach((consumer: LocationConsumer) => consumer.error(failure.errMsg)) })
+    // #ifdef APP-HARMONY
+    uni.startLocationUpdate({ provider: 'system', type: 'wgs84', success: (_) => {
+      setFieldBackgroundMode('location', true).then(() => { active = true; resolve() }).catch((_) => {
+        uni.stopLocationUpdate({}); reject(new Error('无法启动后台定位，请检查系统定位权限后重试'))
+      })
+    }, fail: (failure) => reject(new Error(failure.errMsg)) })
+    // #endif
+    // #ifndef APP-HARMONY
     uni.startLocationUpdateBackground({ provider: 'system', type: 'wgs84', success: (_) => { active = true; resolve() }, fail: (failure) => reject(new Error(failure.errMsg)) })
+    // #endif
     // #endif
   }).finally(() => { starting = null; stopIfUnused() })
   starting = request; return request

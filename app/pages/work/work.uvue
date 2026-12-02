@@ -12,6 +12,7 @@
     <template v-else-if="view == 'about'">
       <view class="about-brand"><image class="about-logo" src="/static/brand/icon-192.png" /><text class="me-title">销售工作台</text><text class="me-note">瑞盖优选 · 销售作业应用</text></view>
       <view class="me-row"><text class="me-label sw-grow">安装版本</text><text class="me-note">{{ appVersion }}</text></view>
+      <button class="me-secondary" @click="checkVersion">检查更新</button>
       <text class="me-note me-spacer">用于客户拜访、外勤记录与业务协作。账号及业务权限由所属公司管理。</text>
     </template>
     <template v-else>
@@ -30,6 +31,8 @@ import { logoutCompany } from '../../services/auth.uts'
 import { crmRecording } from '../../services/crm-media.uts'
 import { salesProfile, syncSalesProfile } from '../../services/sales-profile.uts'
 import { loadDrafts } from '../../services/commerce.uts'
+import { checkMobileRelease } from '../../services/mobile-release.uts'
+function checkVersion(): void { checkMobileRelease(true) }
 const view = ref('account'); const appVersion = ref('—')
 const canReadSalesProfile = computed((): boolean => hasPermission('sales:context:read'))
 function retryProfile(): void { syncSalesProfile() }

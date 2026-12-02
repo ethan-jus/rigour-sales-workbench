@@ -7,14 +7,15 @@ import { restoreCompanySession } from './services/auth.uts'
 import { startFieldTracking, resumeFieldTracking } from './services/field-tracking.uts'
 import { startSalesProfileSync } from './services/sales-profile.uts'
 import { startVisitPolicyPreload, resumeVisitPolicyPreload, pauseVisitPolicyPreload } from './services/visit-policy.uts'
+import { checkMobileRelease } from './services/mobile-release.uts'
 import { session } from './services/session.uts'
 watch((): boolean => session.authenticated, (authenticated: boolean, previous: boolean) => {
-  if (authenticated && !previous) resumeFieldTracking()
+  if (authenticated && !previous) { resumeFieldTracking(); checkMobileRelease() }
   if (!authenticated && previous) uni.reLaunch({ url: '/pages/login/login' })
 })
 onLaunch(() => { startCrmUploadQueue(); startCrmDeparture(); startSalesProfileSync(); startVisitPolicyPreload(); startFieldTracking(); uni.onNetworkStatusChange((network) => { if (network.isConnected) restoreCompanySession() }); restoreCompanySession() })
 onHide(() => { pauseVisitPolicyPreload() })
-onShow(() => { restoreCompanySession(); resumeVisitPolicyPreload(); resumeCrmUploadQueue(); resumeCrmDeparture(); resumeFieldTracking() })
+onShow(() => { restoreCompanySession(); checkMobileRelease(); resumeVisitPolicyPreload(); resumeCrmUploadQueue(); resumeCrmDeparture(); resumeFieldTracking() })
 // #endif
 // #ifdef WEB
 onLaunch(() => {})

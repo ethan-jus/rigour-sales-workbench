@@ -1,12 +1,21 @@
+// #ifdef APP-HARMONY
+import { setFieldBackgroundMode } from '../uni_modules/rigour-location-service'
+// #endif
 // #ifdef APP-ANDROID
 import { startVisitRecordingService, stopVisitRecordingService } from '../uni_modules/rigour-recording-service'
 // #endif
-export function retainVisitRecording(): void {
+export function retainVisitRecording(failed: () => void): void {
+  // #ifdef APP-HARMONY
+  setFieldBackgroundMode('audioRecording', true).catch((_) => failed())
+  // #endif
   // #ifdef APP-ANDROID
   startVisitRecordingService()
   // #endif
 }
 export function releaseVisitRecording(): void {
+  // #ifdef APP-HARMONY
+  setFieldBackgroundMode('audioRecording', false).catch((_) => console.warn('系统后台录音任务未能结束'))
+  // #endif
   // #ifdef APP-ANDROID
   stopVisitRecordingService()
   // #endif

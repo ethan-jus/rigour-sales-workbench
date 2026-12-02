@@ -9,7 +9,7 @@ import MessageDigest from 'java.security.MessageDigest'
 import Base64 from 'android.util.Base64'
 import Charsets from 'kotlin.text.Charsets'
 // #endif
-// #ifdef APP-IOS
+// #ifdef APP-IOS || APP-HARMONY
 import { loginRandomToken, loginProofChallenge } from '../uni_modules/rigour-session-keychain'
 // #endif
 
@@ -105,13 +105,13 @@ function proofKey(): ProofKey | null {
   const digest = MessageDigest.getInstance('SHA-256').digest(verifier.toByteArray(Charsets.US_ASCII))
   return { verifier, state, challenge: Base64.encodeToString(digest, flags) }
   // #endif
-  // #ifdef APP-IOS
+  // #ifdef APP-IOS || APP-HARMONY
   const verifier = loginRandomToken()
   const state = loginRandomToken()
   if (verifier == null || state == null) return null
   return { verifier: verifier!, state: state!, challenge: loginProofChallenge(verifier!) } as ProofKey
   // #endif
-  // #ifndef APP-ANDROID || APP-IOS
+  // #ifndef APP-ANDROID || APP-IOS || APP-HARMONY
   return null
   // #endif
 }

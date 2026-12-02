@@ -158,7 +158,7 @@ test('cold public list starts while area metadata and GPS are pending', async ()
  assert.equal(f.requests.length,1);assert.equal(f.view.province.value,'');assert.equal(f.view.cursor.value,'next')
 })
 
-function visitEntryFixture() {
+function visitEntryFixture(microphoneGranted = true) {
   const session = reactive({ authenticated: true, revision: 1 })
   const owner = () => 'tenant:user:' + session.revision
   const hooks = {}, modals = [], navigations = [], starts = [], checks = [], locationCalls = []
@@ -172,7 +172,7 @@ function visitEntryFixture() {
   let start = () => Promise.resolve({ storeId: '100', visitId: 'visit', captureId: 'capture' })
   const modules = {
     '../../services/wecom.uts': { wecomSummary: async () => ({active: '—'}), wecomStoreCount: async () => '—' },
-    '../../services/api.uts': { apiErrorMessage: () => '请到店后再开始拜访' },
+    '../../services/api.uts': { apiErrorMessage: code => code === 'CRM_STORE_VISIT_OUTSIDE_RADIUS' ? '请到店后再开始拜访' : '开始拜访前请先登记本人声音' },
     '../../services/config.uts': { appEnvironment: { environment: 'test' } },
     '../../services/session.uts': { hasPermission: () => true },
     '../../services/visit-return.uts': { signInForStore: (...args) => returns.push(args) },
@@ -182,7 +182,10 @@ function visitEntryFixture() {
       crmDetail: async()=>({pool:'PRIVATE',ownershipId:'owned',ownerEmployeeId:'employee',name:'Store',holdReason:'',deadline:'',claimBlocked:''}),
       crmContacts: async()=>[],crmVisitRecords:async()=>records,crmTime:x=>x,crmStorePhase:()=>'',crmVisitStatus:x=>x,crmVisitReason:x=>x },
     '../../services/customer-workbench.uts': {}, '../../services/workbench.uts': {},
-    '../../services/visit-policy.uts': { currentVisitEntryPolicy: () => policyLoad(), validateLocationAccuracy: (a,m) => { if(a > m) throw new Error('定位误差超过范围') }, requestVisitMicrophone: async () => checks.push('microphone') },
+    '../../services/visit-policy.uts': { currentVisitEntryPolicy: () => policyLoad(), validateLocationAccuracy: (a,m) => { if(a > m) throw new Error('定位误差超过范围') }, requestVisitMicrophone: async () => {
+      checks.push('microphone')
+      if (!microphoneGranted) throw new Error('开始拜访需要麦克风权限')
+    } },
     '../../services/customer-nearby.uts': { customerNearbyOriginSnapshot: () => origin, customerNearbyVisitLocation: () => prepared,
       customerNearbyLocation: (...args) => { locationCalls.push(args); return locate() }, nearbyDistance: (a,b,c,d) => Math.hypot(a-c,b-d)*100000 }
   }
@@ -190,7 +193,7 @@ function visitEntryFixture() {
   const exports = '\nexports.view={busy,loading,visitPhase,entryOrigin,detail,activeVisit,resumeVisit,visits,error}; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; entryOrigin.value=origin;detail.value={longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
   const ctx = { exports:{}, require:n=>modules[n], origin, policy, ref, computed, watch, Error, setInterval:()=>1,clearInterval:()=>{},
     onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,
-    uni:{showModal:o=>modals.push(o),navigateTo:o=>navigations.push(o)} }
+    uni:{getAppAuthorizeSetting:()=>({locationAuthorized:"authorized"}),showModal:o=>modals.push(o),navigateTo:o=>navigations.push(o)} }
   vm.runInNewContext(ts.transpileModule(source+exports,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
   ctx.exports.ready()
   return {...ctx.exports,session,hooks,modals,navigations,starts,checks,locationCalls,policy,returns,setDay:d=>day=d,
@@ -244,7 +247,7 @@ test('arrival retry continues normal checks with the fresh location only after r
   f.setLocate(async()=>{const point=f.view.entryOrigin.value;point.gcjLongitude=120.015;f.setPrepared(fresh);return point})
   const pending=f.visit();await flush();f.modals[0].success({cancel:true,confirm:false});await flush()
   assert.equal(f.locationCalls.length,1);assert.equal(f.starts.length,1);assert.equal(f.starts[0][2],fresh)
-  assert.deepEqual(f.checks,['attendance','attendance']);assert.equal(f.navigations.length,1)
+  assert.deepEqual(f.checks,['attendance','attendance','microphone']);assert.equal(f.navigations.length,1)
   f.navigations[0].success({});await pending;assert.equal(f.view.busy.value,false)
 })
 test('leaving during arrival refresh cancels continuation and refresh failure gets one ordinary error prompt',async()=>{
@@ -316,3 +319,15 @@ test('late Sales capture state cannot restore a resume action after leaving cust
   f.hooks.hide();resolve({getString:()=> 'CHECKED_IN'});await load;
   assert.equal(f.view.activeVisit.value,false);assert.equal(f.view.resumeVisit.value,null);
 });
+
+test('denying the microphone blocks visit entry even when automatic recording is disabled', async () => {
+  const f = visitEntryFixture(false)
+  const pending = f.visit()
+  await flush()
+  assert.equal(f.policy.captureRules.automaticRecording, false)
+  assert.match(f.modals[0].content, /麦克风/)
+  assert.equal(f.starts.length, 0)
+  assert.equal(f.navigations.length, 0)
+  f.modals[0].success({ confirm: true })
+  await pending
+})

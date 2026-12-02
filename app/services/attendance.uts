@@ -120,7 +120,7 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null)
       const punchPoint = await crmLocation(null, 5000); assertOwner(owner)
       const command = { idempotencyKey: crmId(), clientOccurredAt: new Date(Date.now() + attendance.serverOffset).toISOString(), location: punchPoint } as UTSJSONObject
       if (!checkOut) command['clientInstanceId'] = installInstanceId()
-      // #ifdef APP-ANDROID
+      // #ifdef APP
       if (!checkOut) command['confirmedTrack'] = true
       // #endif
       if (resuming) command['reason'] = resumeReason!.trim()

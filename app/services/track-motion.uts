@@ -23,7 +23,7 @@ function separation(a: RouteFix, b: RouteFix): number {
 }
 
 export function isRouteVertexSource(source: string): boolean {
-  return source == 'APP_GPS' || source == 'APP_IOS_LOCATION'
+  return source == 'APP_GPS' || source == 'APP_IOS_LOCATION' || source == 'APP_HARMONY_LOCATION'
 }
 
 export class TrackMotion {

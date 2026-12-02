@@ -1,7 +1,12 @@
 <template>
   <view class="route-map">
+    <!-- #ifdef APP -->
     <!-- #ifdef APP-ANDROID || APP-IOS -->
     <amap v-if="consented" :id="mapId" class="route-native" :latitude="initialCenter.latitude" :longitude="initialCenter.longitude" :scale="initialScale" :markers="amapMarkers" :polylines="amapLines" :include-points="initialBounds" :show-location="showCurrent && locationAllowed" :show-scale="true" :enable-poi="true" :enable-rotate="false" @markertap="selectMarker" />
+    <!-- #endif -->
+    <!-- #ifdef APP-HARMONY -->
+    <map v-if="consented" :id="mapId" class="route-native" :latitude="initialCenter.latitude" :longitude="initialCenter.longitude" :scale="initialScale" :markers="amapMarkers" :polyline="amapLines" :include-points="initialBounds" :show-location="showCurrent && locationAllowed" :show-scale="true" :enable-poi="true" :enable-rotate="false" @markertap="selectMarker" />
+    <!-- #endif -->
     <view v-if="consented" class="route-controls">
       <view class="route-control" :aria-label="fullscreen ? '退出全屏' : '全屏查看地图'" @click="toggleFullscreen">
         <view class="route-control-face" hover-class="route-control-pressed">
@@ -21,12 +26,12 @@
     </view>
     <view v-else class="route-consent">
       <text class="route-title">查看轨迹地图</text>
-      <text class="route-copy">高德地图 SDK 会处理设备、网络及地图位置信息，用于地图展示与安全保障。</text>
-      <text class="route-policy" @click="openPrivacy">高德 SDK 隐私政策</text>
+      <text class="route-copy">{{ providerName }} SDK 会处理设备、网络及地图位置信息，用于地图展示与安全保障。</text>
+      <text class="route-policy" @click="openPrivacy">{{ providerName }} SDK 隐私政策</text>
       <button class="route-enable" @click="agree">同意并查看</button>
     </view>
     <!-- #endif -->
-    <!-- #ifndef APP-ANDROID || APP-IOS -->
+    <!-- #ifndef APP -->
     <view class="route-consent"><text class="route-copy">此版本暂不支持地图，作业记录可在下方查看</text></view>
     <!-- #endif -->
   </view>
@@ -44,16 +49,33 @@ import { openMapPrivacy } from '../../uni_modules/uni-map-amap'
 // #endif
 // #ifdef APP-ANDROID || APP-IOS
 import { createAmapContext, convertGpsMapPoint } from '../../uni_modules/uni-map-amap'
-import { AmapMarker, AmapMapMarkerLabel, AmapAnchor, AmapLocationObject, Polyline as AmapPolyline, MapContextIncludePointsOptions, MapContextMoveToLocationOptions, MapContextFail } from '../../uni_modules/uni-map-amap/utssdk/interface.uts'
+import { AmapContext, AmapMarker, AmapMapMarkerLabel, AmapAnchor, AmapLocationObject, Polyline as AmapPolyline, MapContextIncludePointsOptions, MapContextMoveToLocationOptions, MapContextFail } from '../../uni_modules/uni-map-amap/utssdk/interface.uts'
 import { UniMapMarkerTapEvent as AmapMarkerTapEvent } from '../../uni_modules/uni-map-amap/components/amap/global.uts'
 // #endif
 type RouteMapProps = { owner: string, points: FieldPoint[], lines: FieldLine[], localLines: FieldLine[], localTail: FieldPoint | null, focus: FieldPoint | null, showCurrent: boolean, markers: FieldMarker[], fullscreen: boolean }
 const props = defineProps<RouteMapProps>()
 const emit = defineEmits<{ (event: 'select', markerId: number): void; (event: 'fullscreen'): void; (event: 'clear-selection'): void }>()
 function toggleFullscreen(): void { emit('fullscreen') }
-// #ifdef APP-ANDROID || APP-IOS
-const consented = ref(false)
 const mapId = 'fieldwork-route-map'
+// #ifdef APP-HARMONY
+import { convertGpsMapPoint } from '../../uni_modules/rigour-location-service'
+import { openSchema } from '../../uni_modules/uts-openSchema'
+type AmapMarker = Marker
+type AmapPolyline = Polyline
+type AmapLocationObject = LocationObject
+type AmapMarkerTapEvent = UniMapMarkerTapEvent
+type AmapAnchor = Anchor
+type AmapMapMarkerLabel = MapMarkerLabel
+const providerName = '腾讯地图'
+const mapComponent = getCurrentInstance()!.proxy!
+function routeMapContext(): MapContext | null { return uni.createMapContext(mapId, mapComponent) }
+// #endif
+// #ifdef APP-ANDROID || APP-IOS
+const providerName = '高德地图'
+function routeMapContext(): AmapContext | null { return createAmapContext(mapId, null) }
+// #endif
+// #ifdef APP
+const consented = ref(false)
 const converted = new Map<number, FieldPoint>()
 const initialCenter = ref<AmapLocationObject>({ latitude: 35, longitude: 104 } as AmapLocationObject)
 const initialScale = ref(17)
@@ -61,6 +83,9 @@ const initialBounds = ref<AmapLocationObject[] | null>(null)
 const locationAllowed = ref(false)
 function openPrivacy(): void {
   try {
+    // #ifdef APP-HARMONY
+    openSchema('https://lbs.qq.com/userAgreements/agreements/privacy')
+    // #endif
     // #ifdef APP-IOS
     openMapPrivacy()
     // #endif
@@ -119,7 +144,14 @@ function prepareInitialView(): void {
   initialScale.value = bounds.length == 0 && focus == null ? 4 : 17
   initialBounds.value = focus == null && bounds.length == 2 ? bounds : null
 }
-function consentKey(): string { return 'rigour.amap.consent.v1|' + props.owner }
+function consentKey(): string {
+  // #ifdef APP-HARMONY
+  return 'rigour.tencent-map.consent.v1|' + props.owner
+  // #endif
+  // #ifndef APP-HARMONY
+  return 'rigour.amap.consent.v1|' + props.owner
+  // #endif
+}
 function readConsent(): void {
   converted.clear()
   consented.value = false
@@ -140,7 +172,7 @@ function refreshLocationPermission(): void {
 function fitOverview(): void {
   const bounds = overviewBounds()
   if (bounds.length == 0) return
-  const map = createAmapContext(mapId, null)
+  const map = routeMapContext()
   if (map == null) { uni.showToast({ title: '地图加载中，请稍后重试', icon: 'none' }); return }
   const options = { points: bounds, success: (_: any) => { emit('clear-selection') } } as MapContextIncludePointsOptions
   map.includePoints(options)
@@ -148,7 +180,7 @@ function fitOverview(): void {
 function moveToCurrent(): void {
   refreshLocationPermission()
   if (!locationAllowed.value) { uni.showToast({ title: '请在系统设置中允许定位', icon: 'none' }); return }
-  const map = createAmapContext(mapId, null)
+  const map = routeMapContext()
   if (map == null) { uni.showToast({ title: '地图加载中，请稍后重试', icon: 'none' }); return }
   const options = {
     success: (_: any) => { emit('clear-selection') },
@@ -178,7 +210,7 @@ const amapMarkers = computed((): AmapMarker[] => props.markers.map((marker: Fiel
   const icon = fieldMarkerIcon(marker, mirror)
   return { id: marker.id, latitude: marker.latitude, longitude: marker.longitude, iconPath: icon.path, width: icon.width, height: icon.height, anchor: { x: icon.anchorX, y: icon.anchorY } as AmapAnchor } as AmapMarker
   // #endif
-  // #ifdef APP-IOS
+  // #ifdef APP-IOS || APP-HARMONY
   if (marker.kind == 'visit') {
     const label = { content: marker.sequences.join('·'), color: '#ffffff', fontSize: 12, bgColor: '#e96326', borderRadius: 8, padding: 3, x: 12, y: 0 } as AmapMapMarkerLabel
     return { id: marker.id, latitude: marker.latitude, longitude: marker.longitude, iconPath: '/static/fieldwork/visit.png', width: 24, height: 24, anchor: { x: 0.5, y: 0.5 } as AmapAnchor, label } as AmapMarker
@@ -194,7 +226,7 @@ watch((): FieldPoint | null => props.focus, (point: FieldPoint | null, previous:
   if (!consented.value || point == null) return
   if (previous != null && point.latitude == previous.latitude && point.longitude == previous.longitude) return
   const options = { latitude: point.latitude, longitude: point.longitude } as MapContextMoveToLocationOptions
-  createAmapContext(mapId, null)?.moveToLocation(options)
+  routeMapContext()?.moveToLocation(options)
 })
 // #endif
 </script>

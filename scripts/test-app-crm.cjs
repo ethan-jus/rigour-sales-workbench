@@ -155,6 +155,7 @@ test('lost ownership or denied history never creates a new capture', async () =>
 function mediaFixture(storage = new Map()) {
   const uploads = [], commands = [], copies = [], session = { authenticated: true, tenantId: 'tenant', userId: 'one', revision: 1, permissions: [] }
   let onChange, loadClips, uploadFails = false, locationFails = false, cameras = 0, cameraRequest = null, ruleCalls = 0, locationCalls = 0
+  const failingUploadFiles = new Set()
   const intervals = new Map(), delayed = [], starts = [], protection = []; let nextTimer = 0
   let recentPoint = null
   const validator = fixture(); validator.session.userId = 'one'
@@ -193,10 +194,10 @@ function mediaFixture(storage = new Map()) {
     chooseImage: request => { cameras++; cameraRequest = request; assert.deepEqual(plain(request.sourceType), ['camera']) },
     getImageInfo: request => request.success({ type: 'jpeg' }),
     getFileSystemManager: () => ({ access: request => request.success(), copyFile: request => { copies.push(request); request.success() } }),
-    uploadFile: request => { uploads.push(request); if (uploadFails) request.fail({}); else request.success({ statusCode: 200, data: '{"code":"OK"}' }) },
+    uploadFile: request => { uploads.push(request); if (uploadFails || failingUploadFiles.has(path.basename(request.filePath))) request.fail({}); else request.success({ statusCode: 200, data: '{"code":"OK"}' }) },
   } }
   vm.runInNewContext(compiled, ctx)
-  return { media: ctx.exports, storage, uploads, commands, copies, session, clip, starts, delayed, protection, tick: () => { for (const { fn, delay } of [...intervals.values()]) if (delay === 100) fn() },
+  return { media: ctx.exports, storage, uploads, commands, copies, session, clip, starts, delayed, protection, failingUploadFiles, tick: () => { for (const { fn, delay } of [...intervals.values()]) if (delay === 100) fn() },
     recentLocation: value => { recentPoint = value == null ? null : object(value) },
     failedUpload: value => { uploadFails = value }, failedLocation: () => { locationFails = true }, cameras: () => cameras, ruleCalls: () => ruleCalls, locationCalls: () => locationCalls, camera: () => cameraRequest,
     saveRecording: () => { state = { ...state, phase: 'saved', savedPath: '/files/clip-one.aac' }; onChange(state) },
@@ -225,6 +226,30 @@ test('audio upload retry keeps the clip id and local original; short audio sends
   const short = mediaFixture(); short.media.crmStartRecording('capture'); short.saveRecording(); short.finishIndex([{ ...short.clip, activeDurationEstimateMs: 5000 }]); await short.media.crmUpload('capture', 30)
   assert.equal(short.uploads.length, 0); assert.equal(short.commands[0].body.reason, 'TOO_SHORT')
   assert.equal(short.media.crmMedia('capture').recordings.length, 1)
+})
+test('a failed photo and recording do not block the next original recording', async () => {
+  const f = mediaFixture()
+  f.storage.set('rigour.crm.media.v1.tenant%3Aone.capture', JSON.stringify({
+    photos: [{ id: 'photo', fileName: 'photo.jpg', capturedAt: '', longitude: 120, latitude: 30, accuracyMeters: 10, uploaded: false }],
+    recordings: [
+      { clip: f.clip, uploaded: false },
+      { clip: { ...f.clip, id: 'clip-two', fileName: 'clip-two.m4a' }, uploaded: false },
+    ],
+  }))
+  f.failingUploadFiles.add('photo.jpg')
+  f.failingUploadFiles.add(f.clip.fileName)
+  await assert.rejects(f.media.crmUpload('capture'), /本机文件已保留/)
+  const partial = f.media.crmMedia('capture')
+  assert.equal(partial.photos[0].uploaded, false)
+  assert.equal(partial.recordings[0].uploaded, false)
+  assert.equal(partial.recordings[0].clip.fileName, f.clip.fileName)
+  assert.equal(partial.recordings[1].uploaded, true)
+  assert.deepEqual(f.uploads.map(request => path.basename(request.filePath)), [f.clip.fileName, 'clip-two.m4a', 'photo.jpg'])
+  f.failingUploadFiles.clear()
+  await f.media.crmUpload('capture')
+  assert.equal(f.uploads.filter(request => request.formData.clientClipId === 'clip-two').length, 1)
+  assert.equal(f.media.crmMedia('capture').recordings[0].uploaded, true)
+  assert.equal(f.media.crmMedia('capture').photos[0].uploaded, true)
 })
 test('camera opens immediately without waiting for rules or GPS; failed location never becomes evidence', async () => {
   const f = mediaFixture(); f.failedLocation()

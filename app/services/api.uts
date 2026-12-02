@@ -1,6 +1,7 @@
+import { workLocationIssue } from './location.uts'
 import { session } from './session.uts'
 import { ensureAccessToken, invalidateCompanySession } from './auth.uts'
-import { appEnvironment, environmentReady } from './config.uts'
+import { appEnvironment, environmentReady, workbenchPlatform } from './config.uts'
 import { invalidateHomeCache } from './home-cache.uts'
 import { parseApiJson, rawJsonDataType } from './json.uts'
 
@@ -12,6 +13,7 @@ export function apiErrorMessage(code: string, status: number): string {
     return '暂无此功能或数据的权限，请联系管理员。'
   }
   if (status == 409) {
+    if (code == 'SALES_VOICE_PROFILE_REQUIRED') return '开始拜访前请先登记本人声音'
     if (code == 'LOCATION_ACCURACY_INSUFFICIENT') return '当前定位精度不满足拜访规则，请到开阔处重新定位。'
     if (code == 'SALES_VISIT_OUTSIDE_RADIUS') return '当前位置不在门店允许的范围内，请重新定位离店。'
     if (code == 'CRM_STORE_VISIT_OUTSIDE_RADIUS') return '请到店后再开始拜访'
@@ -52,6 +54,19 @@ function sendAuthenticatedRequest(path: string, method: string, body: UTSJSONObj
   if (session.revision != revision) { fail('账号已变更，请重新加载。'); return }
   const tokenVersion = session.tokenVersion
   const headers: UTSJSONObject = { 'Authorization': 'Bearer ' + token, 'Accept-Language': 'zh-CN', 'Content-Type': 'application/json' }
+  const visitEntry = path == '/sales/work/store-visits' || path == '/sales/me/visits'
+  if (method == 'POST' && (visitEntry || path == '/sales/work-days/check-in' || (path.startsWith('/sales/work-days/') && path.endsWith('/resume')))) {
+    const platform = workbenchPlatform()
+    if (platform.length > 0) {
+      const issue = workLocationIssue()
+      if (issue.length > 0) { fail(issue); return }
+      if (visitEntry && uni.getAppAuthorizeSetting().microphoneAuthorized != 'authorized') {
+        fail('请在系统设置中允许销售工作台使用麦克风，再开始拜访。'); return
+      }
+      headers['X-Workbench-Platform'] = platform
+      headers['X-Workbench-Build'] = uni.getAppBaseInfo().appVersionCode ?? ''
+    }
+  }
   const startedAt = Date.now()
   uni.request<string>({
     url: appEnvironment.gatewayOrigin + '/api/v1' + path,

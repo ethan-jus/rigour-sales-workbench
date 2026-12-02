@@ -14,6 +14,7 @@
       <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button class="sw-text-button" :disabled="loading" @click="reload">重试</button></view><text v-if="loading" class="c-muted c-section">加载中…</text>
     </view></scroll-view>
     <view v-if="own || publicStore" class="c-detail-footer">
+    <text v-if="own && canVisit && !activeVisit && !needsAttendance" class="c-muted">开始拜访需要定位和麦克风权限。录音前请告知在场人员并取得同意。</text>
     <view v-if="own && needsAttendance" class="c-intake-attendance"><text class="c-muted sw-grow">{{ attendance.day == null ? '签到后即可开始拜访' : '当天作业已结束，恢复后可继续拜访' }}</text></view><view class="c-bottom"><view v-if="own && canVisit" class="c-bottom-control"><image v-if="visitPhase.length == 0" class="c-bottom-icon" src="/static/home/visit.svg" @click="visit" /><button :class="busy || loading ? 'c-bottom-button c-visit-disabled' : 'c-bottom-button'" :loading="visitPhase.length > 0" :disabled="busy || loading || (workBlocked && !activeVisit)" @click="visit">{{ visitPhase.length > 0 ? visitPhase : activeVisit ? '继续拜访' : needsAttendance ? attendanceLabel : '开始拜访' }}</button></view><view v-if="own && canProducts" class="c-bottom-control c-bottom-gap"><image class="c-bottom-icon" src="/static/customers/bag-orange.svg" /><button class="c-bottom-button c-bottom-secondary" :disabled="busy || loading || workBlocked" @click="startOrder">下单</button></view><button v-if="publicStore && canClaim" class="c-bottom-button c-bottom-claim" :disabled="busy || loading || blocked.length > 0" @click="claim">{{ blocked.length > 0 ? '暂不可认领' : '认领' }}</button></view></view>
   </view>
 </template>
@@ -72,7 +73,10 @@ function prepareEntry(): void {
   getEntryPolicy().catch((_) => {})
   const account = crmOwner(); const version = entryGeneration
   refreshAttendance().then((day) => { if (visible && account == crmOwner() && version == entryGeneration) needsAttendance.value = day == null || day.status != 'ACTIVE' }).catch((_) => {})
-  updateEntryLocation().catch((_) => {})
+  // Opening a customer record must never trigger a location permission prompt.
+  // #ifdef APP
+  if (uni.getAppAuthorizeSetting().locationAuthorized == 'authorized') updateEntryLocation().catch((_) => {})
+  // #endif
 }
 type StoreProgressRow = { code: string, name: string, progress: string, cooperated: boolean }
 const businessTypeLabel = ref(''); const businessProgress = ref<StoreProgressRow[]>([])
@@ -173,6 +177,9 @@ async function visit(): Promise<void> {
           const policy = await getEntryPolicy(); if (!current()) return
           const rules = policy.captureRules; maximumAccuracy = rules.maximumLocationAccuracyMeters
           prepared = customerNearbyVisitLocation()
+          // #ifdef APP
+          if (uni.getAppAuthorizeSetting().locationAuthorized != 'authorized') prepared = null
+          // #endif
           if (refreshLocation || prepared == null) { located = true; visitPhase.value = refreshLocation ? '更新位置…' : '获取位置…'; await updateEntryLocation(true); if (!current()) return; prepared = customerNearbyVisitLocation() }
           if (prepared == null) throw new Error('暂时无法获取位置，请稍后重试')
           validateLocationAccuracy(prepared.location.getNumber('accuracyMeters'), rules.maximumLocationAccuracyMeters)
@@ -181,7 +188,8 @@ async function visit(): Promise<void> {
           if (distance == null) throw new Error('门店定位待核实，请先补全门店定位')
           // Leave a conservative margin at the boundary; the server remains authoritative.
           if (distance! > policy.radiusMeters + 1) throw new Error(apiErrorMessage('CRM_STORE_VISIT_OUTSIDE_RADIUS', 409))
-          if (rules.automaticRecording) { visitPhase.value = '检查录音权限…'; await requestVisitMicrophone(); if (!current()) return }
+          visitPhase.value = '检查麦克风权限…'
+          await requestVisitMicrophone(); if (!current()) return
         }
         const result = activeVisit.value && resumeVisit.value != null ? resumeVisit.value! : await crmStartVisit(id.value, maximumAccuracy, prepared, (stage: string) => { if (current()) visitPhase.value = stage }, current, workDayId, visitPlanId.value)
         if (!current()) return
@@ -192,6 +200,11 @@ async function visit(): Promise<void> {
       } catch (e) {
         if (!current()) return
         const message = crmMessage(e); visitPhase.value = ''
+        if (message == apiErrorMessage('SALES_VOICE_PROFILE_REQUIRED', 409)) {
+          const enroll = await new Promise<boolean>((resolve) => { uni.showModal({ title: '本次拜访需要声音登记', content: '登记用于在拜访录音中识别本人。登记后可返回本店继续；无法录入请联系管理员人工核验。', confirmText: '去登记', cancelText: '稍后', success: (r) => resolve(r.confirm), fail: (_) => resolve(false) }) })
+          if (enroll && current()) uni.navigateTo({ url: '/pages/voice-profile/voice-profile?from=visit' })
+          return
+        }
         const outside = message == apiErrorMessage('CRM_STORE_VISIT_OUTSIDE_RADIUS', 409)
         if (outside && appEnvironment.environment == 'development') console.log('[DEV VISIT ENTRY] outsidePromptMs=' + (Date.now() - attemptStartedAt).toString() + ' located=' + located.toString())
         const retry = await new Promise<boolean>((resolve) => { uni.showModal({ title: '拜访提示', content: message, cancelText: '已到店', confirmText: '知道了', showCancel: outside, success: (r) => resolve(outside && r.cancel), fail: (_) => resolve(false) }) })

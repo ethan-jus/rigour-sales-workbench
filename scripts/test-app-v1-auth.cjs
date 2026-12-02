@@ -155,6 +155,7 @@ check('native lifecycle restores the company session on launch', () => {
   runModule(nativeScript, {
     require: name => ({
       './services/auth.uts': { restoreCompanySession: () => calls.push('restore') },
+      './services/mobile-release.uts': { checkMobileRelease: () => {} },
       './services/sales-profile.uts': { startSalesProfileSync: () => calls.push('watch-sales-identity') },
       vue: { watch: (_getter, callback) => { hooks.authChanged = callback } },
       './services/session.uts': { session: { authenticated: false } },

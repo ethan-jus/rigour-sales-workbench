@@ -1,8 +1,8 @@
 import { appEnvironment } from './config.uts'
-// #ifdef APP-IOS
+// #ifdef APP-IOS || APP-HARMONY
 import { readSecurePayload, writeSecurePayload, clearSecurePayload } from '../uni_modules/rigour-session-keychain'
 // #endif
-// #ifndef APP-IOS
+// #ifndef APP-IOS || APP-HARMONY
 import { secureStorageSupported, readSecurePayload, writeSecurePayload, clearSecurePayload } from './secure-storage.uts'
 // #endif
 
@@ -19,10 +19,10 @@ function validSession(value: StoredSession, issuer: string, clientId: string): b
     && value.userId.length > 0 && value.tenantId.length > 0
 }
 export function secureSessionSupported(): boolean {
-  // #ifdef APP-IOS
+  // #ifdef APP-IOS || APP-HARMONY
   return true
   // #endif
-  // #ifndef APP-IOS
+  // #ifndef APP-IOS || APP-HARMONY
   return secureStorageSupported()
   // #endif
 }

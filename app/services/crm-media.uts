@@ -105,31 +105,40 @@ export async function crmUploadPhotos(capture: string): Promise<void> {
   const operation = uploadPhotos(capture); photoUploads.set(id, operation)
   try { await operation } finally { photoUploads.delete(id) }
 }
+async function uploadRecording(capture: string, audio: CrmAudio, minimumClipSeconds: number, owner: string, revision: string): Promise<void> {
+  const clip = audio.clip
+  const source = audio.captureSource ?? 'APP_RECORDER'
+  if (audio.discarded == true) {
+    await discardConfirmedShortFile(clip)
+  } else if (clip.activeDurationEstimateMs < minimumClipSeconds * 1000) {
+    await crmCall('/sales/me/visits/' + capture + '/recordings/discarded-clips', 'POST', { clientClipId: clip.id, durationMs: clip.activeDurationEstimateMs, recordedFrom: new Date(clip.createdAt).toISOString(), recordedTo: new Date(clip.savedAt).toISOString(), reason: 'TOO_SHORT' } as UTSJSONObject)
+  } else {
+    const disposition = await upload('/sales/me/visits/' + capture + '/recordings/clips', savedClipPath(clip), { clientClipId: clip.id, captureSource: source, recordedFrom: new Date(clip.createdAt).toISOString(), recordedTo: new Date(clip.savedAt).toISOString() } as UTSJSONObject)
+    if (disposition == 'DISCARDED_NOT_STORED' && clip.shortDiscardEnabled == true) {
+      const latest = readMedia(owner, capture); const saved = latest.recordings.find((r: CrmAudio): boolean => r.clip.id == clip.id)
+      if (saved != null) { saved.discarded = true; saveMedia(owner, capture, latest) }
+      await discardConfirmedShortFile(clip)
+    }
+  }
+  if (revision != crmOwner()) throw new Error('账号已变更')
+  const latest = readMedia(owner, capture); const saved = latest.recordings.find((r: CrmAudio): boolean => r.clip.id == clip.id); if (saved != null) { saved.uploaded = true; saved.clip.fileName = clip.fileName }; saveMedia(owner, capture, latest)
+}
 async function uploadMedia(capture: string, minimumClipSeconds: number): Promise<void> {
   const owner = crmMediaOwner(); const revision = crmOwner()
-  await crmUploadPhotos(capture)
-  if (revision != crmOwner()) throw new Error('账号已变更')
   const media = readMedia(owner, capture)
+  let recordingError: Error | null = null
   for (let i = 0; i < media.recordings.length; i++) {
-    const audio = media.recordings[i]; const clip = audio.clip
+    const audio = media.recordings[i]
     if (audio.uploaded || audio.captureSource == 'FILE_IMPORT') continue
-    const source = audio.captureSource ?? 'APP_RECORDER'
-    if (audio.discarded == true) {
-      await discardConfirmedShortFile(clip)
-
-    } else if (clip.activeDurationEstimateMs < minimumClipSeconds * 1000) {
-      await crmCall('/sales/me/visits/' + capture + '/recordings/discarded-clips', 'POST', { clientClipId: clip.id, durationMs: clip.activeDurationEstimateMs, recordedFrom: new Date(clip.createdAt).toISOString(), recordedTo: new Date(clip.savedAt).toISOString(), reason: 'TOO_SHORT' } as UTSJSONObject)
-    } else {
-      const disposition = await upload('/sales/me/visits/' + capture + '/recordings/clips', savedClipPath(clip), { clientClipId: clip.id, captureSource: source, recordedFrom: new Date(clip.createdAt).toISOString(), recordedTo: new Date(clip.savedAt).toISOString() } as UTSJSONObject)
-      if (disposition == 'DISCARDED_NOT_STORED' && clip.shortDiscardEnabled == true) {
-        const latest = readMedia(owner, capture); const saved = latest.recordings.find((r: CrmAudio): boolean => r.clip.id == clip.id)
-        if (saved != null) { saved.discarded = true; saveMedia(owner, capture, latest) }
-        await discardConfirmedShortFile(clip)
-      }
-    }
     if (revision != crmOwner()) throw new Error('账号已变更')
-    const latest = readMedia(owner, capture); const saved = latest.recordings.find((r: CrmAudio): boolean => r.clip.id == clip.id); if (saved != null) { saved.uploaded = true; saved.clip.fileName = clip.fileName }; saveMedia(owner, capture, latest)
+    try { await uploadRecording(capture, audio, minimumClipSeconds, owner, revision) }
+    catch (e) {
+      if (recordingError == null) recordingError = e instanceof Error ? e : new Error('录音上传未完成，请重试')
+    }
   }
+  if (revision != crmOwner()) throw new Error('账号已变更')
+  await crmUploadPhotos(capture)
+  if (recordingError != null) throw recordingError
 }
 export async function crmUpload(capture: string, minimumClipSeconds: number = 30): Promise<void> {
   const owner = crmMediaOwner()
@@ -181,8 +190,14 @@ function endingKey(owner: string, capture: string): string { return 'rigour.crm.
 export function crmEndingVisit(capture: string): boolean { return uni.getStorageSync(endingKey(crmMediaOwner(), capture)) == '1' }
 function updateRecorder(state: CaptureState): void {
   if (state.phase == 'recording') {
-    try { retainVisitRecording() }
-    catch (_) { automaticCapture = ''; automaticOwner = ''; recorder?.stop(); crmRecorder.message = '后台录音服务未能启动，请返回前台重试'; return }
+    const capture = crmRecorder.captureId
+    const owner = crmRecorder.owner
+    const failed = (): void => {
+      if (capture != crmRecorder.captureId || owner != crmRecorder.owner) return
+      automaticCapture = ''; automaticOwner = ''; recorder?.stop()
+      crmRecorder.message = '后台录音服务未能启动，请检查麦克风权限后重试'
+    }
+    try { retainVisitRecording(failed) } catch (_) { failed(); return }
   }
   if (state.phase == 'error' || state.phase == 'save-error' || ((state.phase == 'saved' || state.phase == 'discarded') && automaticCapture.length == 0)) releaseVisitRecording()
   crmRecorder.phase = state.phase; crmRecorder.message = state.phase == 'saved' ? '录音已保存到本机' : state.message; crmRecorder.durationMs = state.activeDurationEstimateMs; crmRecorder.unindexedDurationMs = indexed ? 0 : state.activeDurationEstimateMs

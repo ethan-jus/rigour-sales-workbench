@@ -173,6 +173,7 @@ test('hidden account changes clear fieldwork without fetching and logout clears 
 })
 function routeMapFixture(t, options = {}) {
   const source = fs.readFileSync('app/components/field-route-map/field-route-map.uvue', 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
+    .replace(/\/\/ #ifdef APP-HARMONY\n[\s\S]*?\/\/ #endif/g, '')
   const props = reactive({ owner: 'owner', showCurrent: true, focus: null, markers: [], lines: [], localLines: [], localTail: null, points: [], ...options })
   const actions = []
   let granted = true
@@ -243,8 +244,8 @@ test('recenter uses the map’s current location and requests no permission auto
   await nextTick()
   assert.equal(f.view.locationAllowed.value, false)
 })
-test('iOS empty dates show a basemap only with track access and a successful read', async t => {
-  const f = pageFixture(t, undefined, 'ios')
+test('empty dates show a basemap only with track access and a successful read on native platforms', async t => {
+  const f = pageFixture(t)
   assert.equal(f.view.mapAvailable.value, false)
   f.session.permissions.push('sales:track:own:read')
   await nextTick()

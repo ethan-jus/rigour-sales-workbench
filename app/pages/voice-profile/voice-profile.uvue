@@ -3,7 +3,7 @@
     <template v-if="!editing">
       <view class="voice-status"><image class="voice-symbol" src="/static/profile/mic.svg" /><text class="me-title">{{ loading ? '读取登记状态…' : profile?.registered == true ? '声音已登记' : profile == null ? '暂时无法读取' : '尚未登记声音' }}</text><text class="me-note">{{ profile?.employeeName ?? '' }}</text></view>
       <text class="me-note">登记后，公司拜访录音中识别到你的声音时，会显示你的姓名。</text>
-      <view class="me-panel"><text class="me-label">仅用于本公司拜访录音身份识别</text><text class="me-note me-spacer">由本人在安静环境中录制20–30秒。你可以随时重新登记或删除。</text></view>
+      <view class="me-panel"><text class="me-label">仅用于本公司拜访录音身份识别</text><text class="me-note me-spacer">请在安静处录制本人声音 20–30 秒。公司保存声音特征用于拜访录音身份识别，删除登记后停止使用该特征。无法录入可联系管理员人工核验。</text></view>
       <button v-if="profile != null" class="me-primary" :disabled="loading || busy" @click="begin">{{ profile!.registered ? '重新登记声音' : '开始声音登记' }}</button>
       <button v-if="profile?.registered == true" class="sw-text-button me-spacer" :disabled="busy" @click="remove">删除声音登记</button>
       <button v-if="profile == null && !loading" class="me-secondary" @click="load">重新加载</button>
@@ -28,6 +28,8 @@ import { createCaptureSession, CaptureSession, CaptureState, CaptureBinding } fr
 import { crmOwner, crmMessage } from '../../services/crm.uts'
 import { crmRecording } from '../../services/crm-media.uts'
 import { readVoiceProfile, registerVoiceProfile, deleteVoiceProfile, VoiceProfile } from '../../services/voice-profile.uts'
+let fromVisit = false
+onLoad((options) => { fromVisit = options?.getString('from') == 'visit' })
 const editing = ref(false)
 const profile = ref<VoiceProfile | null>(null)
 const loading = ref(false); const busy = ref(false); const consent = ref(false); const error = ref('')
@@ -69,7 +71,7 @@ function stop(): void { capture?.stop() }
 async function submit(): Promise<void> {
   if (busy.value || profile.value == null || sample.value.length == 0 || !consent.value) return
   busy.value = true; error.value = ''
-  try { const result = await registerVoiceProfile(sample.value, profile.value!.revision, owner); if (visible && owner == crmOwner()) { profile.value = result; resetSample(); completed.value = true; editing.value = false; consent.value = false } }
+  try { const result = await registerVoiceProfile(sample.value, profile.value!.revision, owner); if (visible && owner == crmOwner()) { profile.value = result; resetSample(); completed.value = true; editing.value = false; consent.value = false; if (fromVisit && result.registered) uni.navigateBack({}) } }
   catch (e) { if (visible) error.value = crmMessage(e) } finally { busy.value = false }
 }
 function remove(): void {

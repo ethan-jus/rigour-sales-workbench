@@ -252,7 +252,7 @@ export async function crmStartVisit(storeId: string, maximumAccuracy: number | n
     return { visitId: result.getString('visitId') ?? '', captureId: result.getString('captureId') ?? '', storeId: storeId, ownershipId: store.ownershipId } as CrmVisit
   } catch (e) {
     // This specific rejection guarantees CRM created no visit; the next attempt needs a fresh fix.
-    if (crmMessage(e) == apiErrorMessage('CRM_STORE_VISIT_OUTSIDE_RADIUS', 409) || crmMessage(e) == apiErrorMessage('LOCATION_ACCURACY_INSUFFICIENT', 409)) uni.removeStorageSync(requestKey)
+    if (crmMessage(e) == apiErrorMessage('SALES_VOICE_PROFILE_REQUIRED', 409) || crmMessage(e) == apiErrorMessage('CRM_STORE_VISIT_OUTSIDE_RADIUS', 409) || crmMessage(e) == apiErrorMessage('LOCATION_ACCURACY_INSUFFICIENT', 409)) uni.removeStorageSync(requestKey)
     throw e
   }
 }

@@ -9,7 +9,7 @@
           <field-route-map v-if="mapAvailable && !mapFullscreen" :key="mapOwner + date + (hasMapPoints ? '-route' : '-empty')" :owner="mapOwner" :markers="markers" :lines="lines" :points="mapPoints" :local-lines="preview.lines" :local-tail="preview.tail" :focus="selectedPoint" :show-current="showCurrentLocation" :fullscreen="false" @select="selectMarker" @clear-selection="clearSelection" @fullscreen="toggleMapFullscreen" />
           <view v-else class="field-map-empty"><text class="field-caption">{{ emptyMapLabel }}</text></view>
         </view>
-        <!-- #ifdef APP-IOS -->
+        <!-- #ifdef APP -->
         <text v-if="mapAvailable && !hasMapPoints && routeNotice.length == 0" class="field-caption field-route-note">{{ emptyMapLabel }}</text>
         <!-- #endif -->
         <text v-if="routeNotice.length > 0" class="field-caption field-route-note">{{ routeNotice }}</text>
@@ -90,10 +90,10 @@ const distanceUnit = computed((): string => useMeters.value ? 'm' : 'km')
 const distanceAvailable = computed((): boolean => track.value?.available == true || preview.value.distanceMeters > 0)
 const hasMapPoints = computed((): boolean => mapPoints.value.length > 0 || preview.value.tail != null)
 const mapAvailable = computed((): boolean => {
-  // #ifdef APP-IOS
+  // #ifdef APP
   return hasPermission('sales:track:own:read') && (hasMapPoints.value || (!loading.value && error.value.length == 0))
   // #endif
-  // #ifndef APP-IOS
+  // #ifndef APP
   return hasMapPoints.value
   // #endif
 })
