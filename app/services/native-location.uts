@@ -29,6 +29,7 @@ function observedMotion(location: Location, age: number): number {
 class NativeLocationListener extends LocationListener {
   callback: NativeFixCallback
   enabled: boolean = true
+  subscribedAt = SystemClock.elapsedRealtimeNanos().toDouble()
   lastGpsFix: number = 0
   lastNetworkFix: number = 0
   constructor(callback: NativeFixCallback) { super(); this.callback = callback }
@@ -41,7 +42,7 @@ class NativeLocationListener extends LocationListener {
     const age = (SystemClock.elapsedRealtimeNanos().toDouble() - fix) / 1000000
     const gps = location.getProvider() == LocationManager.GPS_PROVIDER
     const lastFix = gps ? this.lastGpsFix : this.lastNetworkFix
-    if (!this.enabled || fix <= lastFix || age < 0 || age > 60000 || !location.hasAccuracy() || location.isFromMockProvider()) return
+    if (!this.enabled || fix < this.subscribedAt || fix <= lastFix || age < 0 || (!gps && age > 60000) || !location.hasAccuracy() || location.isFromMockProvider()) return
     const accuracy = location.getAccuracy().toDouble()
     if (!Number.isFinite(accuracy) || accuracy <= 0) return
     if (gps) this.lastGpsFix = fix

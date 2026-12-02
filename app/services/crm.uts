@@ -129,6 +129,8 @@ export function crmVisitStatus(value: string): string {
   if (value == 'INSUFFICIENT') return '证据不足'
   if (value == 'ERROR') return '处理异常'
   if (value == 'APPEALED') return '申诉处理中'
+  if (value == 'VISITED') return '拜访'
+  if (value == 'COMMUNICATED') return '沟通'
   if (value == 'EFFECTIVE') return '有效拜访'
   if (value == 'INVALID') return '未通过核验'
   if (value == 'VOID') return '已撤销有效认定'
@@ -173,6 +175,24 @@ export function crmTime(value: string): string {
     const d = new Date(time + 8 * 3600000)
     return (d.getUTCMonth() + 1).toString().padStart(2, '0') + '-' + d.getUTCDate().toString().padStart(2, '0') + ' ' + d.getUTCHours().toString().padStart(2, '0') + ':' + d.getUTCMinutes().toString().padStart(2, '0')
   } catch (e) { return '暂无' }
+}
+export function crmClaimMessage(reason: string, cooldown: string): string {
+  if (reason.length == 0) return ''
+  if (reason == '本人冷却中') {
+    let available = ''
+    try {
+      const time = cooldown.trim().length == 0 ? 0 : Date.parse(cooldown)
+      if (Number.isFinite(time) && time > 0) {
+        // Round up to a whole second so the displayed time never precedes the server deadline.
+        const d = new Date(Math.ceil(time / 1000) * 1000 + 8 * 3600000)
+        available = d.getUTCFullYear().toString() + '-' + (d.getUTCMonth() + 1).toString().padStart(2, '0') + '-' + d.getUTCDate().toString().padStart(2, '0') + ' ' + d.getUTCHours().toString().padStart(2, '0') + ':' + d.getUTCMinutes().toString().padStart(2, '0') + ':' + d.getUTCSeconds().toString().padStart(2, '0')
+      }
+    } catch (e) { available = '' }
+    return '本人认领冷却中' + (available.length > 0 ? '\n可再次认领：' + available + '（北京时间）\n到期后请刷新；门店仍在公海且状态正常时可认领。' : '\n暂未取得冷却结束时间，请刷新重试或联系管理员。')
+  }
+  if (reason == '门店资料待完善') return reason + '\n请联系管理员补全门店定位和所属区县后再认领。'
+  if (reason == '账号尚未关联有效员工') return reason + '\n请联系管理员核对账号与在职员工的关联。'
+  return reason
 }
 export function crmMessage(error: any): string { return error instanceof Error ? error.message : '操作未完成，请刷新重试' }
 

@@ -178,7 +178,7 @@ function loginPageFixture(initial = {}) {
   const hooks = {}, watches = [], navigations = []
   let loginCount = 0, logoutCount = 0
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/login/login.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-  const page = runModule(source + '\nexports.view = { launching, logoutPending, errorText, passwordVisible, username, password }; exports.signIn = signIn; exports.home = home; exports.retryLogout = retryLogout;', {
+  const page = runModule(source + '\nexports.view = { launching, logoutPending, errorText, passwordVisible, username, password }; exports.signIn = signIn; exports.home = home; exports.retryLogout = retryLogout; exports.remember = { rememberLogin, busy, toggleRememberLogin };', {
     require: name => ({
       '../../services/session.uts': { session },
       '../../services/auth.uts': { beginCompanyLogin: (_username, _password, success) => { loginCount++; session.authenticated = true; success() }, cancelCompanyLogin: () => {}, logoutCompany: () => { logoutCount++ } },
@@ -810,4 +810,41 @@ check('logout invalidates a delayed network preflight before renewal can send', 
   f.api.restoreCompanySession(); f.performSecure('read'); f.api.logoutCompany(); f.performSecure('clear')
   f.networkChecks[0].success({ networkType: 'wifi' })
   assert.equal(f.requests.length, 0); assert.equal(f.persisted, null); assert.equal(f.session.authenticated, false)
+})
+
+check('temporary profile failure after token rotation retains the new credential for retry', () => {
+  for (const failure of ['network', '503', '429']) {
+    const f = fixture(); f.login(); f.advance(900000)
+    const errors = [], tokens = []
+    f.api.ensureAccessToken(false, t => tokens.push(t), e => errors.push(e)); f.performSecure('clear')
+    f.exchange({ access_token: 'next-access', refresh_token: 'next-refresh' })
+    if (failure === 'network') f.last('/api/v1/me').fail({ errMsg: 'timeout' })
+    else f.respond(f.last('/api/v1/me'), { code: 'TEMPORARY' }, Number(failure))
+    assert.equal(f.session.authenticated, true, 'temporary profile error must not log out a working user')
+    f.performSecure('write')
+    assert.equal(f.persisted.refreshToken, 'next-refresh')
+    assert.equal(tokens.length, 0); assert.equal(errors.length, 1)
+    assert.equal(f.session.refreshing, false)
+    f.api.ensureAccessToken(false, () => {}, assert.fail); f.performSecure('clear')
+    assert.equal(new URLSearchParams(f.last('/oauth2/token').data).get('refresh_token'), 'next-refresh')
+  }
+})
+
+check('cold-start profile outage retains rotated credentials and resumes without a password', () => {
+  const f = fixture(); f.persisted = f.saved(); f.api.restoreCompanySession()
+  f.performSecure('read'); f.performSecure('clear'); f.exchange({ refresh_token: 'cold-next' })
+  f.last('/api/v1/me').fail({ errMsg: 'timeout' }); f.performSecure('write')
+  assert.equal(f.session.authenticated, false); assert.equal(f.session.restoring, false)
+  assert.equal(f.persisted.refreshToken, 'cold-next')
+  f.api.restoreCompanySession(); f.performSecure('read'); f.performSecure('clear')
+  assert.equal(new URLSearchParams(f.last('/oauth2/token').data).get('refresh_token'), 'cold-next')
+})
+
+check('keep-signed-in text toggles once and cannot change during login or restoration', () => {
+  const f = loginPageFixture(); const r = f.page.remember
+  assert.equal(r.rememberLogin.value, true)
+  r.toggleRememberLogin(); assert.equal(r.rememberLogin.value, false)
+  r.busy.value = true; r.toggleRememberLogin(); assert.equal(r.rememberLogin.value, false)
+  r.busy.value = false; f.session.restoring = true; r.toggleRememberLogin(); assert.equal(r.rememberLogin.value, false)
+  f.session.restoring = false; r.toggleRememberLogin(); assert.equal(r.rememberLogin.value, true)
 })

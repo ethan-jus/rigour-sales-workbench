@@ -22,7 +22,7 @@ function selectAppBranch(source, app) {
   }).join('\n')
 }
 
-function loadService(name, app, uni, clock = Date) {
+function loadService(name, app, uni, clock = Date, background = { recentBackgroundLocation: () => null }) {
   const source = selectAppBranch(fs.readFileSync(path.join(appRoot, 'services', name), 'utf8'), app)
   const result = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -30,7 +30,7 @@ function loadService(name, app, uni, clock = Date) {
   })
   assert.deepEqual(result.diagnostics, [], 'UTS-compatible TypeScript syntax check')
   const module = { exports: {} }
-  new Function('exports', 'module', 'uni', 'Date', result.outputText)(module.exports, module, uni, clock)
+  new Function('exports', 'module', 'uni', 'Date', 'require', result.outputText)(module.exports, module, uni, clock, () => background)
   return module.exports
 }
 
@@ -111,6 +111,19 @@ test('Web preview never calls native APIs or reports a successful recording', ()
   assert.match(error, /浏览器/)
 })
 
+test('missing location callback times out and a late fix cannot complete the expired request', context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] })
+  let request, successes = 0
+  const failures = []
+  const service = loadService('location.uts', true, { getLocation: value => { request = value } })
+  service.requestDeviceLocation(() => successes++, message => failures.push(message), 3000)
+  context.mock.timers.tick(15000)
+  request.success({latitude:31,longitude:121,accuracy:5})
+  assert.equal(successes,0)
+  assert.equal(failures.length,1)
+  assert.match(failures[0],/定位超时/)
+})
+
 test('location requests WGS84 and distinguishes callback receipt from missing accuracy', () => {
   let request
   let now = 1000
@@ -125,6 +138,7 @@ test('location requests WGS84 and distinguishes callback receipt from missing ac
   assert.equal(result.accuracy, null)
   assert.equal(result.requestedAt, 1000)
   assert.equal(result.receivedAt, 4000)
+  service.requestDeviceLocation((value) => { result = value }, assert.fail)
   request.success({ latitude: 31, longitude: 121, accuracy: 0, horizontalAccuracy: 8 })
   assert.equal(result.accuracy, 8)
   let invalid = ''
@@ -310,4 +324,19 @@ test('a late enrollment Stop after leaving deletes audio without creating visit 
   const h=harness(),sample=h.service.createCaptureSession(()=>{},null,30000,0,false)
   sample.start();h.event('Start');sample.dispose();h.event('Stop',{tempFilePath:'/tmp/late-voice.aac'})
   await flushCallbacks();assert.deepEqual(h.unlinks,['/tmp/late-voice.aac']);assert.equal(h.copies.length,0);assert.equal(h.writes.length,0)
+})
+
+
+test('fresh shared iOS location avoids a second timeout-prone request without refreshing its age', () => {
+  let point
+  const uni = { getLocation: () => assert.fail('unnecessary one-shot GPS'), getSystemSetting: () => ({locationEnabled:true}), getAppAuthorizeSetting: () => ({locationAuthorized:'authorized'}) }
+  const service = loadService('location.uts', true, uni, {now:()=>20000}, {recentBackgroundLocation:()=>({longitude:116,latitude:40,accuracy:8,observedAt:9000})})
+  service.requestDeviceLocation(value=>point=value, assert.fail)
+  assert.equal(point.requestedAt,9000); assert.equal(point.receivedAt,20000); assert.equal(point.accuracy,8)
+})
+test('revoked location permission cannot reuse a cached native point', () => {
+  let requested=false
+  const uni={getLocation: options=>{requested=true;options.fail({errCode:1505600,errMsg:'timeout'})},getSystemSetting:()=>({locationEnabled:true}),getAppAuthorizeSetting:()=>({locationAuthorized:'denied'})}
+  const service=loadService('location.uts',true,uni,Date,{recentBackgroundLocation:()=>({longitude:116,latitude:40,accuracy:8,observedAt:Date.now()})})
+  service.requestDeviceLocation(assert.fail,message=>assert.match(message,/允许/));assert.equal(requested,true)
 })

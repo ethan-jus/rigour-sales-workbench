@@ -194,7 +194,7 @@ function mediaFixture(storage = new Map()) {
     chooseImage: request => { cameras++; cameraRequest = request; assert.deepEqual(plain(request.sourceType), ['camera']) },
     getImageInfo: request => request.success({ type: 'jpeg' }),
     getFileSystemManager: () => ({ access: request => request.success(), copyFile: request => { copies.push(request); request.success() } }),
-    uploadFile: request => { uploads.push(request); if (uploadFails || failingUploadFiles.has(path.basename(request.filePath))) request.fail({}); else request.success({ statusCode: 200, data: '{"code":"OK"}' }) },
+    uploadFile: request => { uploads.push(request); if (uploadFails || failingUploadFiles.has(path.basename(request.filePath))) request.fail({}); else request.success({ statusCode: 200, data: JSON.stringify({code:'OK',data:{durationMs:59800,durationEstimated:false,uploadStatus:'STORED'}}) }) },
   } }
   vm.runInNewContext(compiled, ctx)
   return { media: ctx.exports, storage, uploads, commands, copies, session, clip, starts, delayed, protection, failingUploadFiles, tick: () => { for (const { fn, delay } of [...intervals.values()]) if (delay === 100) fn() },
@@ -223,6 +223,7 @@ test('audio upload retry keeps the clip id and local original; short audio sends
   f.failedUpload(false); await f.media.crmUpload('capture', 30)
   assert.equal(f.uploads[0].formData.clientClipId, f.uploads[1].formData.clientClipId)
   assert.equal(f.media.crmMedia('capture').recordings[0].clip.fileName, 'clip-one.aac')
+  assert.equal(f.media.crmMedia('capture').recordings[0].verifiedDurationMs,59800)
   const short = mediaFixture(); short.media.crmStartRecording('capture'); short.saveRecording(); short.finishIndex([{ ...short.clip, activeDurationEstimateMs: 5000 }]); await short.media.crmUpload('capture', 30)
   assert.equal(short.uploads.length, 0); assert.equal(short.commands[0].body.reason, 'TOO_SHORT')
   assert.equal(short.media.crmMedia('capture').recordings.length, 1)

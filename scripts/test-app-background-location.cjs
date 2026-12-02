@@ -38,7 +38,7 @@ function nativeFixture(){
 test('network evidence rejects stale, duplicate, mock and accuracy-less fixes',()=>{const f=nativeFixture();let count=0;f.api.startNativeLocation(()=>count++);const listener=f.listener();listener.onLocationChanged(f.point(60001));listener.onLocationChanged(f.point(0,true));listener.onLocationChanged(f.point(0,false,0));assert.equal(count,0);listener.onLocationChanged(f.point());listener.onLocationChanged(f.point());assert.equal(count,1);f.advance(10000);listener.onLocationChanged(f.point());assert.equal(count,2)})
 test('queued native callbacks cannot leak into a stopped or restarted subscription',()=>{const f=nativeFixture();let count=0;f.api.startNativeLocation(()=>count++);const old=f.listener();f.api.stopNativeLocation();old.onLocationChanged(f.point());assert.equal(count,0);f.api.startNativeLocation(()=>count++);old.onLocationChanged(f.point());f.listener().onLocationChanged(f.point());assert.equal(count,1);assert.equal(f.removed(),1)})
 
-test('Android batch callback delivers fresh fixes through the same validation',()=>{const f=nativeFixture();let count=0;f.api.startNativeLocation(()=>count++);f.listener().onBatchLocationChanged([f.point(70000),f.point(1000),f.point()]);assert.equal(count,2)})
+test('Android batch callback delivers fresh fixes through the same validation',()=>{const f=nativeFixture();let count=0;f.api.startNativeLocation(()=>count++);f.advance(2000);f.listener().onBatchLocationChanged([f.point(70000),f.point(1000),f.point()]);assert.equal(count,2)})
 
 test('fresh precise GPS suppresses coarse network jumps but network resumes when GPS goes silent',async()=>{const f=fixture(),points=[];const p=f.api.acquireBackgroundLocation('work',x=>points.push(x),()=>{});f.start();await p;f.point();f.networkPoint();assert.deepEqual(points.map(x=>x.accuracy),[8]);f.advance(30001);f.networkPoint();assert.deepEqual(points.map(x=>x.accuracy),[8,40])})
 
@@ -73,4 +73,20 @@ test('fresh accelerometer evidence complements GPS speed; older fixes never borr
  f.advance(5000); f.setMotion(1)
  f.listener().onLocationChanged(f.point(0,false,9,'gps',0.2,0.2))
  assert.deepEqual(motions,[0,-1,1,0])
+})
+
+test('delayed GPS batch keeps original work-session fixes and excludes pre-subscription samples',()=>{
+ const f=nativeFixture(), times=[];f.api.startNativeLocation((_x,_y,_a,t)=>times.push(t))
+ f.advance(180000)
+ const fixes=[181000,150000,145000].map(age=>f.point(age,false,5,'gps'))
+ f.listener().onBatchLocationChanged(fixes)
+ assert.deepEqual(times,fixes.slice(1).map(p=>p.getTime()))
+})
+
+test('shared location expires by sampling time and clears when tracking stops', async()=>{
+ const f=fixture();await f.api.acquireBackgroundLocation('work',()=>{},()=>{});f.point()
+ assert.equal(f.api.recentBackgroundLocation().observedAt,100000)
+ f.advance(15000);assert.ok(f.api.recentBackgroundLocation());f.advance(1);assert.equal(f.api.recentBackgroundLocation(),null)
+ f.point();assert.ok(f.api.recentBackgroundLocation());f.api.releaseBackgroundLocation('work');assert.equal(f.api.recentBackgroundLocation(),null)
+ await f.api.acquireBackgroundLocation('work',()=>{},()=>{});assert.equal(f.api.recentBackgroundLocation(),null)
 })

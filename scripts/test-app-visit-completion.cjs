@@ -57,3 +57,13 @@ test('photo button reports pending work, blocks duplicate taps and recovers afte
  f.delayTakePhoto(async()=>{});await f.a.takePhoto();assert.deepEqual(f.events,['camera','camera'])
  assert.equal(f.a.error.value,'');assert.equal(f.a.photoCaptureActive.value,false)
 })
+test('photo sync failure unlocks the current visit and allows a successful retry',async()=>{
+ const f=fixture();f.delayPhotos(async()=>{throw Error('照片上传中断')})
+ await f.a.completeVisit()
+ assert.equal(f.a.busy.value,false);assert.equal(f.a.error.value,'照片上传中断')
+ assert.equal(f.a.status.value,'CHECKED_IN');assert.equal(f.calls.length,0)
+ f.delayPhotos(async()=>{})
+ const retry=f.a.completeVisit();await flush()
+ assert.equal(f.calls.length,1);f.calls[0].resolve({});await retry
+ assert.equal(f.a.submitted.value,true)
+})

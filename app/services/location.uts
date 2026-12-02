@@ -1,3 +1,5 @@
+import { recentBackgroundLocation } from './background-location.uts'
+
 export type DeviceLocation = {
   latitude: number,
   longitude: number,
@@ -17,10 +19,23 @@ export function workLocationIssue(): string {
   return ''
 }
 
-// receivedAt is callback receipt time; this API does not expose the GPS fix timestamp.
+// requestedAt is the freshness baseline: native sample time for shared fixes,
+// request start for uni.getLocation, which does not expose the fix timestamp.
 export function requestDeviceLocation(success: (location: DeviceLocation) => void, fail: (message: string) => void, accuracyTimeoutMs: number = 12000): void {
   // #ifdef APP
+  const shared = recentBackgroundLocation()
+  if (shared != null && workLocationIssue().length == 0) {
+    success({ latitude: shared!.latitude, longitude: shared!.longitude, accuracy: shared!.accuracy,
+      coordinateSystem: 'WGS84', requestedAt: shared!.observedAt, receivedAt: Date.now() } as DeviceLocation)
+    return
+  }
   const requestedAt = Date.now()
+  let settled = false
+  const timeout = setTimeout(() => {
+    if (settled) return
+    settled = true
+    fail('定位超时，室内信号可能较弱，请到门口或开阔处重试。')
+  }, accuracyTimeoutMs + 12000)
   uni.getLocation({
     provider: 'system',
     type: 'wgs84',
@@ -28,6 +43,9 @@ export function requestDeviceLocation(success: (location: DeviceLocation) => voi
     isHighAccuracy: true,
     highAccuracyExpireTime: accuracyTimeoutMs,
     success: (result) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
       if (!Number.isFinite(result.latitude) || !Number.isFinite(result.longitude) || Math.abs(result.latitude) > 90 || Math.abs(result.longitude) > 180) {
         fail('定位服务返回了无效坐标，请重新定位。')
         return
@@ -42,8 +60,11 @@ export function requestDeviceLocation(success: (location: DeviceLocation) => voi
       } as DeviceLocation)
     },
     fail: (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
       const issue = workLocationIssue()
-      fail(issue.length > 0 ? issue : '定位失败（' + error.errCode.toString() + '）：' + error.errMsg)
+      fail(issue.length > 0 ? issue : error.errCode == 1505600 || error.errMsg.toLowerCase().includes('timeout') ? '定位超时，室内信号可能较弱，请到门口或开阔处重试。' : '定位失败（' + error.errCode.toString() + '）：' + error.errMsg)
     }
   })
   // #endif

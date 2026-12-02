@@ -1,5 +1,18 @@
 # G0 验证记录
 
+## 2026-12-02：iOS 本地编译工具链修复
+
+本轮仅开发与编译验证，按用户要求留待后续统一发布；未上传 TestFlight/App Store，未替换下载包，未改发布版本号。
+
+- 环境：HBuilderX **5.26.2026091802 / VDOM** 保持不变，Xcode 27.2，CocoaPods 1.17.0（Homebrew 安装；自带独立 Ruby，未改 macOS 系统 Ruby）。
+- 原生插件链接根因：HBuilderX 自动向 Xcode 27 传入 `-ld64`，完整日志为 `ld: library 'd64' not found`。兼容修复仅在 Xcode 27 及以上取消该旧参数；旧 Xcode 保留原行为。参考 [Apple Xcode 27 链接器变更](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes)。
+- 地图依赖根因：生成的 Pods 工程保留 iOS 9 最低版本，而当前 SDK 最低支持 iOS 15。生成的 `post_install` 现在将依赖最低版本提高至对应插件声明的版本；不会降低依赖自身更高的要求。本项目地图插件原已声明 iOS 15，未升级地图 SDK。
+- 可复用修复：`python3 scripts/prepare-ios-toolchain.py`。脚本仅支持已核验的 HBuilderX 版本，先验证两处插件内容，再备份和修改；重复执行不重复修改。原文件位于 `~/.cache/rigour-app-toolchain/hbuilderx-5.26-xcode27-backups/`，需要回退时将对应备份恢复至 HBuilderX 的 `plugins/uts-development-ios/dependences/buildFramework/` 原路径。重装 HBuilderX 后需重新核对并执行；升级工具时不要盲目沿用此补丁。
+- 验证：`python3 scripts/test-prepare-ios-toolchain.py` 两项测试通过，覆盖幂等、换行保留和未知版本内容拒绝修改；`pnpm app:g0:check:ios` 于北京时间 **16:36:49** 正常退出（0），钥匙串、定位、录音、打开链接、高德地图原生插件及页面均通过本地模拟器目标编译。完整日志：`outputs/ios-toolchain-20261202/ios-compile-passed.log`。
+- 验证边界：本轮未做 iPhone 真机运行、地图/定位/录音验收，也未生成或发布正式 IPA。模拟器编译通过不代表这些运行能力已验收。
+
+以下保留 G0 阶段历史记录。
+
 日期：2026-10-13，工具链跟进于 2026-10-14。分支：`codex/sales-app-three-platform-g0`。本轮仅本地开发，未部署、未改变临时打卡、未调用业务生产接口。
 
 ## 当前结果

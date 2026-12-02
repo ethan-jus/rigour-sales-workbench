@@ -46,7 +46,7 @@ function apiFixture() {
     else success(session.accessToken)
   }
   const device = { enabled: true, authorization: 'authorized', microphone: 'authorized' }
-  const location = moduleFixture('location.uts', { uni: {
+  const location = moduleFixture('location.uts', { require: () => ({recentBackgroundLocation:()=>null}), uni: {
     getSystemSetting: () => ({ locationEnabled: device.enabled }),
     getAppAuthorizeSetting: () => ({ locationAuthorized: device.authorization }),
   } })

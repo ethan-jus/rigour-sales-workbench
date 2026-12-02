@@ -11,7 +11,7 @@ import { visitCaptureRules } from './visit-policy.uts'
 import { createCaptureSession, loadSavedClips, savedClipPath, CaptureSession, CaptureState, SavedClip, CaptureBinding } from './capture.uts'
 
 export type CrmPhoto = { id: string, fileName: string, capturedAt: string, longitude: number, latitude: number, accuracyMeters: number, uploaded: boolean, captureSource?: string }
-export type CrmAudio = { clip: SavedClip, uploaded: boolean, captureSource?: string, discarded?: boolean }
+export type CrmAudio = { clip: SavedClip, uploaded: boolean, captureSource?: string, discarded?: boolean, verifiedDurationMs?: number }
 export type CrmMedia = { photos: CrmPhoto[], recordings: CrmAudio[] }
 type Recorder = { captureId: string, owner: string, phase: string, message: string, durationMs: number, unindexedDurationMs: number, mediaRevision: number }
 type UploadState = { busy: boolean, pending: number, message: string }
@@ -52,17 +52,17 @@ export function crmPhotoPath(photo: CrmPhoto): string {
   // #endif
 }
 
-function upload(path: string, file: string, form: UTSJSONObject, retry: boolean = false): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
+function upload(path: string, file: string, form: UTSJSONObject, retry: boolean = false): Promise<UTSJSONObject> {
+  return new Promise<UTSJSONObject>((resolve, reject) => {
     const revision = crmOwner()
       ensureAccessToken(retry, (token) => {
         if (revision != crmOwner()) { reject(new Error('账号已变更')); return }
         uni.uploadFile({ url: appEnvironment.gatewayOrigin + '/api/v1' + path, filePath: file, name: 'file', header: { 'Authorization': 'Bearer ' + token } as UTSJSONObject, formData: form, timeout: 120000,
           success: (result) => {
             if (revision != crmOwner()) { reject(new Error('账号已变更')); return }
-            if (result.statusCode == 401 && !retry) { upload(path, file, form, true).then((status: string) => resolve(status)).catch((e) => reject(e)); return }
+            if (result.statusCode == 401 && !retry) { upload(path, file, form, true).then((receipt: UTSJSONObject) => resolve(receipt)).catch((e) => reject(e)); return }
             const body = parseApiJson(result.data)
-            if (result.statusCode >= 200 && result.statusCode < 300 && body?.getString('code') == 'OK') { resolve(body?.getJSON('data')?.getString('uploadStatus') ?? ''); return }
+            if (result.statusCode >= 200 && result.statusCode < 300 && body?.getString('code') == 'OK') { resolve(body?.getJSON('data') ?? {} as UTSJSONObject); return }
             reject(new Error(body?.getString('message') ?? '材料上传失败，已保留本机文件，可重试'))
           }, fail: (_) => reject(new Error('材料上传中断，本机文件已保留，请重试')) })
       }, (message) => reject(new Error(message)))
@@ -108,20 +108,32 @@ export async function crmUploadPhotos(capture: string): Promise<void> {
 async function uploadRecording(capture: string, audio: CrmAudio, minimumClipSeconds: number, owner: string, revision: string): Promise<void> {
   const clip = audio.clip
   const source = audio.captureSource ?? 'APP_RECORDER'
+  let verifiedDuration = 0
+  let durationKnown = true
   if (audio.discarded == true) {
     await discardConfirmedShortFile(clip)
   } else if (clip.activeDurationEstimateMs < minimumClipSeconds * 1000) {
     await crmCall('/sales/me/visits/' + capture + '/recordings/discarded-clips', 'POST', { clientClipId: clip.id, durationMs: clip.activeDurationEstimateMs, recordedFrom: new Date(clip.createdAt).toISOString(), recordedTo: new Date(clip.savedAt).toISOString(), reason: 'TOO_SHORT' } as UTSJSONObject)
   } else {
-    const disposition = await upload('/sales/me/visits/' + capture + '/recordings/clips', savedClipPath(clip), { clientClipId: clip.id, captureSource: source, recordedFrom: new Date(clip.createdAt).toISOString(), recordedTo: new Date(clip.savedAt).toISOString() } as UTSJSONObject)
-    if (disposition == 'DISCARDED_NOT_STORED' && clip.shortDiscardEnabled == true) {
+    const receipt = await upload('/sales/me/visits/' + capture + '/recordings/clips', savedClipPath(clip), { clientClipId: clip.id, captureSource: source, recordedFrom: new Date(clip.createdAt).toISOString(), recordedTo: new Date(clip.savedAt).toISOString() } as UTSJSONObject)
+    const discarded = receipt.getString('uploadStatus') == 'DISCARDED_NOT_STORED'
+    const measured = receipt.getNumber('durationMs')
+    durationKnown = discarded || (measured != null && receipt.getBoolean('durationEstimated') == false)
+    if (!discarded && durationKnown) verifiedDuration = measured!
+    if (discarded && clip.shortDiscardEnabled == true) {
       const latest = readMedia(owner, capture); const saved = latest.recordings.find((r: CrmAudio): boolean => r.clip.id == clip.id)
       if (saved != null) { saved.discarded = true; saveMedia(owner, capture, latest) }
       await discardConfirmedShortFile(clip)
     }
   }
   if (revision != crmOwner()) throw new Error('账号已变更')
-  const latest = readMedia(owner, capture); const saved = latest.recordings.find((r: CrmAudio): boolean => r.clip.id == clip.id); if (saved != null) { saved.uploaded = true; saved.clip.fileName = clip.fileName }; saveMedia(owner, capture, latest)
+  const latest = readMedia(owner, capture); const saved = latest.recordings.find((r: CrmAudio): boolean => r.clip.id == clip.id); if (saved != null) {
+    saved.uploaded = true
+    saved.clip.fileName = clip.fileName
+    if (durationKnown) saved.verifiedDurationMs = verifiedDuration
+  }
+  saveMedia(owner, capture, latest)
+  crmRecorder.mediaRevision++
 }
 async function uploadMedia(capture: string, minimumClipSeconds: number): Promise<void> {
   const owner = crmMediaOwner(); const revision = crmOwner()
@@ -262,7 +274,8 @@ export async function crmFinishRecording(capture: string): Promise<void> {
   uni.setStorageSync(endingKey(owner, capture), '1')
   automaticCapture = ''; automaticOwner = ''
   if (crmRecorder.captureId != capture || crmRecorder.owner != owner || recorder == null) return
-  if (crmRecorder.phase == 'save-error') throw new Error('请先重试保存录音，原文件不会删除')
+  if (crmRecorder.phase == 'save-error') recorder!.retrySave()
+  if (!indexed && (crmRecorder.phase == 'saved' || crmRecorder.phase == 'discarded')) updateRecorder(recorder!.snapshot())
   if ((crmRecorder.phase == 'saved' || crmRecorder.phase == 'discarded') && indexed) { releaseVisitRecording(); return }
   recorder!.stop()
   const started = Date.now()

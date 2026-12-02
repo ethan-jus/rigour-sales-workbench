@@ -116,12 +116,15 @@ function proofKey(): ProofKey | null {
   // #endif
 }
 
-function verifyAndPublish(tokens: TokenPair, expected: StoredSession | null, current: number, success: () => void, fail: (message: string) => void): void {
+function verifyAndPublish(tokens: TokenPair, expected: StoredSession | null, current: number, success: () => void, fail: (message: string) => void, temporaryFailure: (() => void) | null = null): void {
   uni.request<string>({
     url: appEnvironment.gatewayOrigin + '/api/v1/me', method: 'GET', timeout: 20000, dataType: rawJsonDataType(),
     header: { 'Authorization': 'Bearer ' + tokens.accessToken, 'Accept-Language': 'zh-CN' },
     success: (response) => {
       if (generation != current) return
+      if (temporaryFailure != null && (response.statusCode == 429 || response.statusCode >= 500)) {
+        temporaryFailure!(); return
+      }
       const body = response.data == null ? null : parseApiJson(response.data!)
       if (response.statusCode != 200 || body == null) { fail('公司账号校验失败，请重新登录。'); return }
       const profile = body.getJSON('data') ?? body
@@ -165,7 +168,11 @@ function verifyAndPublish(tokens: TokenPair, expected: StoredSession | null, cur
         writeSecureSession(stored, publish, (_) => { if (generation == current) fail('无法安全保存登录凭据，本次登录未完成。') })
       } else publish()
     },
-    fail: (_) => { if (generation == current) fail('无法校验公司账号，请检查网络后重新登录。') }
+    fail: (_) => {
+      if (generation != current) return
+      if (temporaryFailure != null) temporaryFailure!()
+      else fail('无法校验公司账号，请检查网络后重新登录。')
+    }
   })
 }
 
@@ -267,11 +274,29 @@ function exchangeRefreshToken(saved: StoredSession, current: number): void {
         if (response.statusCode != 200 || tokens == null || tokens.refreshToken == saved.refreshToken) {
           failRefresh('登录已失效，请重新登录公司账号。'); return
         }
+        // Rotation has succeeded: an unavailable profile endpoint must not erase
+        // the new credential or retry the consumed one. Identity failures still sign out.
+        const retryProfileLater = (): void => {
+          const retained: StoredSession = { refreshToken: tokens!.refreshToken, issuer: saved.issuer,
+            clientId: saved.clientId, userId: saved.userId, tenantId: saved.tenantId }
+          const deferred = (): void => {
+            if (generation != current) return
+            refreshToken = tokens!.refreshToken
+            refreshInFlight = false; session.refreshing = false; session.restoring = false
+            if (!session.authenticated) {
+              restoreStarted = false
+              session.loginError = '账号服务暂时不可用，联网后自动恢复登录。'
+            }
+            finishWaiters('账号服务暂时不可用，请稍后重试。')
+          }
+          if (keepSignedIn) writeSecureSession(retained, deferred, (_) => { failRefresh('无法安全保存续期凭据，请重新登录。') })
+          else deferred()
+        }
         verifyAndPublish(tokens!, saved, current, () => {
           refreshInFlight = false
           session.refreshing = false
           finishWaiters('')
-        }, failRefresh)
+        }, failRefresh, retryProfileLater)
       },
       fail: (_) => { failRefresh('登录续期未完成，请重新登录，避免重复使用旧凭据。') }
     })

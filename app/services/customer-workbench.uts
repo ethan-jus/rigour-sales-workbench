@@ -1,4 +1,4 @@
-import { crmCall, crmObject, crmDisplayRead, crmValidateCount, crmValidatePage, crmTime, crmVisitStatus, crmStorePhase, CrmStore } from './crm.uts'
+import { crmCall, crmObject, crmDisplayRead, crmValidateCount, crmValidatePage, crmTime, crmClaimMessage, crmVisitStatus, crmStorePhase, CrmStore } from './crm.uts'
 import { readCustomerSnapshot } from './customer-cache.uts'
 import { workbenchMoney, requestWorkbench } from './workbench.uts'
 
@@ -25,7 +25,7 @@ export function customerStoreRow(s: CrmStore): CustomerRow {
   const submitted = s.lastSubmittedVisit.length > 0
   const status = crmVisitStatus(s.lastSubmittedVisitStatus)
   const visitText = submitted ? '最近拜访 ' + customerDate(s.lastSubmittedVisit) + ' · ' + status : s.lastVisit.length > 0 ? '有效拜访 ' + customerDate(s.lastVisit) : '尚未拜访'
-  return { distanceText: '距离未知', nearLongitude: s.longitude, nearLatitude: s.latitude, nearCoordinateSystem: s.coordinateSystem, id: s.id, name: s.name, address: s.displayAddress, relation: privateStore ? 'MINE' : 'PUBLIC', tag: privateStore ? phase : '', meta: privateStore ? visitText : (s.businessStatus == 'OPEN' ? '正常营业' : '经营待核实'), deadline: privateStore ? (s.holdReason.length > 0 ? '保护保留' : '保护至' + customerDate(s.deadline)) : '', blocked: privateStore ? '' : s.claimBlocked == '本人冷却中' && s.cooldown.length > 0 ? crmTime(s.cooldown) + '可认领' : s.claimBlocked, claimLabel: s.claimBlocked == '本人冷却中' ? '冷却中' : s.claimBlocked.length > 0 ? '不可认领' : '认领', revision: s.revision, source: privateStore ? 'MINE' : 'PUBLIC' } as CustomerRow
+  return { distanceText: '距离未知', nearLongitude: s.longitude, nearLatitude: s.latitude, nearCoordinateSystem: s.coordinateSystem, id: s.id, name: s.name, address: s.displayAddress, relation: privateStore ? 'MINE' : 'PUBLIC', tag: privateStore ? phase : '', meta: privateStore ? visitText : (s.businessStatus == 'OPEN' ? '正常营业' : '经营待核实'), deadline: privateStore ? (s.holdReason.length > 0 ? '保护保留' : '保护至' + customerDate(s.deadline)) : '', blocked: privateStore ? '' : crmClaimMessage(s.claimBlocked, s.cooldown), claimLabel: s.claimBlocked == '本人冷却中' ? '冷却中' : s.claimBlocked.length > 0 ? '不可认领' : '认领', revision: s.revision, source: privateStore ? 'MINE' : 'PUBLIC' } as CustomerRow
 }
 export function customerHistoryRow(row: UTSJSONObject): CustomerRow {
   const relation = row.getString('relation') ?? ''

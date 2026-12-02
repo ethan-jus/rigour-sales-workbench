@@ -36,14 +36,15 @@ test('switching contact outcome excludes hidden selections and follow-up fields 
 })
 test('recording clock continues through five-minute rollover, upload, resume and restart',()=>{
  const clip={id:'first',durationMs:300000}
- assert.equal(recording.visitRecordingTotal([],[],299000),299000)
- assert.equal(recording.visitRecordingTotal([clip],[],0),300000)
- assert.equal(recording.visitRecordingTotal([clip],[clip],17000),317000)
- assert.equal(recording.visitRecordingTotal([clip,clip],[clip],17000),317000)
- assert.equal(recording.visitRecordingTotal([],[clip],0),300000)
- assert.equal(recording.visitRecordingTotal([clip,{id:'short-tail',durationMs:12000}],[],0),312000)
+ assert.equal(recording.pendingVisitRecordingTime([],[],299000),299000)
+ assert.equal(recording.pendingVisitRecordingTime([clip],[],0),300000)
+ assert.equal(recording.pendingVisitRecordingTime([clip],[clip],17000),17000)
+ assert.equal(recording.pendingVisitRecordingTime([clip,clip],[clip],17000),17000)
+ assert.equal(recording.pendingVisitRecordingTime([],[clip],0),0)
+ assert.equal(recording.pendingVisitRecordingTime([clip,{id:'short-tail',durationMs:12000}],[],0),312000)
+ assert.equal(recording.pendingVisitRecordingTime([{id:'a',durationMs:602000}],[{id:'a',durationMs:598000}],0),0)
  // Interruptions contribute no wall-clock time; only recorded samples are accumulated.
- assert.equal(recording.visitRecordingTotal([clip],[],17000),317000)
+ assert.equal(recording.pendingVisitRecordingTime([clip],[],17000),317000)
 })
 test('inline receptionist creation stays in place, preserves draft, selects result and prevents duplicate requests',async()=>{
  const storage=new Map(), requests=[];let finish

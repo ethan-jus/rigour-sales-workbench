@@ -88,7 +88,7 @@ function beginLocation(): void {
   // #ifdef APP
   started = true
   const capture = target!.captureId; const account = owner
-  acquireBackgroundLocation('departure', (point: BackgroundPoint) => { acceptLocation(point.longitude, point.latitude, point.accuracy) }, (message: string) => { outsideSince = 0; crmDeparture.message = '离店监测定位失败：' + message }).then(() => {
+  acquireBackgroundLocation('departure', (point: BackgroundPoint) => { if (Date.now() - point.observedAt <= 30000) acceptLocation(point.longitude, point.latitude, point.accuracy) }, (message: string) => { outsideSince = 0; crmDeparture.message = '离店监测定位失败：' + message }).then(() => {
     if (started && target?.captureId == capture && owner == account) crmDeparture.message = '离店监测已开启，定位不可用时不会自动结束'
   }).catch((error) => { if (target?.captureId == capture && owner == account) { stopLocation(); crmDeparture.message = '离店监测未启动：' + (error == null ? '系统定位不可用' : crmMessage(error!)) + '；请恢复定位或手动完成拜访' } })
   // #endif

@@ -59,7 +59,7 @@ function selectPeriod(value: string): void { period.value = value; dateMenu.valu
 function chooseMonth(e: UniPickerChangeEvent): void { month.value = e.detail.value as string; selectPeriod('custom') }
 function chooseDay(e: UniPickerChangeEvent): void { selectedDay.value = e.detail.value as string; selectPeriod('day') }
 function metric(value: string): void { kind.value = value; state.value = 'ALL'; reload() }
-function chooseFilter(): void { uni.showActionSheet({ itemList: ['全部状态','进行中','待提交','核验中','证据不足','处理异常','申诉中','有效','未通过','已撤销','已取消'], success: (r) => { const values = ['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','INVALID','VOID','CANCELLED']; state.value = values[r.tapIndex]; kind.value = 'all'; reload() } }) }
+function chooseFilter(): void { uni.showActionSheet({ itemList: ['全部状态','进行中','待提交','核验中','证据不足','处理异常','申诉中','拜访','沟通','有效','未通过','已撤销','已取消'], success: (r) => { const values = ['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','VISITED','COMMUNICATED','EFFECTIVE','INVALID','VOID','CANCELLED']; state.value = values[r.tapIndex]; kind.value = 'all'; reload() } }) }
 function search(): void { clearTimeout(searchTimer); reload() }
 function searchChanged(): void { clearTimeout(searchTimer); searchTimer = setTimeout(() => { reload() }, 350) }
 function openRecord(row: VisitBoardRow): void { openVisitBoardRow(row) }
@@ -73,7 +73,7 @@ onLoad((query) => {
     else if (from == previousMonth.from && to == previousMonth.to) period.value = 'lastMonth'
   }
   if (['all','effective','first'].includes(selectedKind)) kind.value = selectedKind
-  if (['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','INVALID','VOID','CANCELLED'].includes(selectedState)) state.value = selectedState
+  if (['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','VISITED','COMMUNICATED','EFFECTIVE','INVALID','VOID','CANCELLED'].includes(selectedState)) state.value = selectedState
 })
 onShow(() => { visible = true; today.value = visitToday(); reload() })
 onHide(() => { visible = false; clearTimeout(searchTimer) })

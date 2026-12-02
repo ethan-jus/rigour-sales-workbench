@@ -12,6 +12,7 @@ export type BackgroundPoint = { longitude: number, latitude: number, accuracy: n
 type LocationConsumer = { point: (value: BackgroundPoint) => void, error: (message: string) => void }
 // Fieldwork and auto-departure share one system location subscription.
 const consumers = new Map<string, LocationConsumer>()
+let latestPoint: BackgroundPoint | null = null
 let lastGpsAt = 0
 let lastGpsAccuracy = 0
 let active = false
@@ -54,7 +55,17 @@ function stopIfUnused(): void {
   // #ifdef APP-HARMONY
   if (active) setFieldBackgroundMode('location', false).catch((_) => console.warn('系统后台定位任务未能结束'))
   // #endif
-  active = false; lastGpsAt = 0; lastGpsAccuracy = 0
+  active = false; latestPoint = null; lastGpsAt = 0; lastGpsAccuracy = 0
+}
+function rememberPoint(point: BackgroundPoint): void {
+  if (consumers.size == 0 || !Number.isFinite(point.longitude) || !Number.isFinite(point.latitude) || Math.abs(point.longitude) > 180 || Math.abs(point.latitude) > 90 || !Number.isFinite(point.accuracy) || point.accuracy <= 0 || !Number.isFinite(point.observedAt) || point.observedAt > Date.now()) return
+  if (latestPoint == null || point.observedAt >= latestPoint!.observedAt) latestPoint = point
+}
+// Keep the native sampling timestamp; late batches must never become a fresh fix.
+export function recentBackgroundLocation(): BackgroundPoint | null {
+  const point = latestPoint
+  if (!active || consumers.size == 0 || point == null || Date.now() < point!.observedAt || Date.now() - point!.observedAt > 15000) return null
+  return point
 }
 export function releaseBackgroundLocation(key: string): void {
   consumers.delete(key)
@@ -83,6 +94,7 @@ export function acquireBackgroundLocation(key: string, point: (value: Background
         if (gps) { lastGpsAt = observedAt; lastGpsAccuracy = accuracy }
         else if (lastGpsAt > 0 && observedAt - lastGpsAt < 30000 && lastGpsAccuracy <= accuracy) return
         const value = { longitude, latitude, accuracy, observedAt, gps, motion } as BackgroundPoint
+        rememberPoint(value)
         subscribers().forEach((consumer: LocationConsumer) => consumer.point(value))
       })
       active = true; resolve()
@@ -91,8 +103,10 @@ export function acquireBackgroundLocation(key: string, point: (value: Background
     // #ifdef APP-IOS
     startFieldLocation((longitude, latitude, accuracy, observedAt) => {
       const value = { longitude, latitude, accuracy, observedAt, gps: false, motion: -1 } as BackgroundPoint
+      rememberPoint(value)
       subscribers().forEach((consumer: LocationConsumer) => consumer.point(value))
     }, () => { active = true; resolve() }, (message: string) => {
+      latestPoint = null
       if (active) subscribers().forEach((consumer: LocationConsumer) => consumer.error(message))
       else reject(new Error(message))
     })
@@ -101,9 +115,10 @@ export function acquireBackgroundLocation(key: string, point: (value: Background
     listener = uni.onLocationChange((location: OnLocationChangeResult) => {
       const accuracy = location.horizontalAccuracy > 0 ? location.horizontalAccuracy : location.accuracy
       const value = { longitude: location.longitude, latitude: location.latitude, accuracy: accuracy, observedAt: Date.now(), gps: false, motion: -1 } as BackgroundPoint
+      rememberPoint(value)
       subscribers().forEach((consumer: LocationConsumer) => consumer.point(value))
     })
-    errorListener = uni.onLocationChangeError((failure: IGetLocationFail) => { subscribers().forEach((consumer: LocationConsumer) => consumer.error(failure.errMsg)) })
+    errorListener = uni.onLocationChangeError((failure: IGetLocationFail) => { latestPoint = null; subscribers().forEach((consumer: LocationConsumer) => consumer.error(failure.errMsg)) })
     // #ifdef APP-HARMONY
     uni.startLocationUpdate({ provider: 'system', type: 'wgs84', success: (_) => {
       setFieldBackgroundMode('location', true).then(() => { active = true; resolve() }).catch((_) => {

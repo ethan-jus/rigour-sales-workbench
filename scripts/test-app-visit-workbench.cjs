@@ -76,7 +76,8 @@ test('historical capture summary survives a denied CRM customer-material request
    crmContacts:async()=>{throw new Error('must not request current contacts for submitted history')},
    crmReception:async()=>[],crmVisitRecords:async()=>[],
    crmMessage:e=>e.message,apiErrorMessage:()=> 'forbidden',uni:{setNavigationBarTitle:v=>title=v.title}}
- vm.runInNewContext(compile(node.getText(ast)+'\nexports.reload=reload;'),ctx)
+ const timing=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='applyRecordingTime')
+ vm.runInNewContext(compile(timing.getText(ast)+'\n'+node.getText(ast)+'\nexports.reload=reload;'),ctx)
  await ctx.exports.reload()
  assert.equal(materialRequests,1);assert.equal(title,'拜访详情')
  assert.equal(state.storeName.value,'历史门店');assert.equal(state.note.value,'真实历史摘要')
@@ -88,7 +89,7 @@ function capturePageFixture(){
  const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
  const ast=ts.createSourceFile('visit.ts',source,ts.ScriptTarget.Latest,true)
  const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='reload')
- const fields=['loading','error','ready','baseLoaded','captureId','storeId','visitId','storeAddress','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending','reviewStatus','reviewReason','contacts','selected','receptionText','outcome','intention','minimumClipSeconds','recordingText','draftSaved','fieldwork','dictionaries','syncStatus','remoteRecordingTimes']
+ const fields=['loading','error','ready','baseLoaded','captureId','storeId','visitId','storeAddress','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending','reviewStatus','reviewReason','contacts','selected','receptionText','outcome','intention','minimumClipSeconds','recordingText','draftSaved','fieldwork','dictionaries','syncStatus','remoteRecordingTimes','confirmedRecordingTotal']
  const state=Object.fromEntries(fields.map(k=>[k,{value:''}]))
  state.captureId.value='capture';state.storeId.value='store';state.visitId.value='visit'
  const calls=[],recordings=[];let owner='owner'
@@ -99,7 +100,8 @@ function capturePageFixture(){
   crmContacts:()=>load('contacts'),crmReception:()=>load('reception'),crmVisitRecords:()=>load('visits'),
   crmVisitStatus:s=>s,crmVisitReason:s=>s,applyPhotoStatus:()=>{},refreshMedia:()=>{},draftKey:()=> 'draft',
   crmMessage:e=>e.message,apiErrorMessage:()=> 'forbidden',uni:{setNavigationBarTitle:()=>{},getStorageSync:()=>''}}
- vm.runInNewContext(compile(node.getText(ast)+'\nexports.reload=reload;'),ctx)
+ const timing=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='applyRecordingTime')
+ vm.runInNewContext(compile(timing.getText(ast)+'\n'+node.getText(ast)+'\nexports.reload=reload;'),ctx)
  return {state,calls,recordings,reload:ctx.exports.reload,switchOwner:()=>{owner='other'},invalidate:()=>{ctx.generation++},
   resolve:(key,value)=>{const call=calls.find(c=>c.key===key&&!c.done);assert.ok(call,key);call.done=true;call.resolve(object(value))}}
 }
@@ -112,10 +114,10 @@ test('visit page loads base and materials in parallel and does not hold the form
  assert.deepEqual(f.calls.slice(2).map(c=>c.key),['departure','fieldwork','/sales/me/visits/capture/fieldwork','contacts','reception','/sales/me/visits/capture/evidence','/sales/me/visits/capture/recordings','visits'])
  f.resolve('fieldwork',{storeRevision:1,businessStatus:'OPEN',businessTypeCode:'CONFIRMED_TYPE',businesses:[],dictionaries:[],syncStatus:'NONE',visitStatus:'IN_PROGRESS'});f.resolve('/sales/me/visits/capture/fieldwork',{})
  f.resolve('contacts',[{id:'person',name:'接待人',role:'店长',status:'ACTIVE'}]);f.resolve('reception',[{id:'person',name:'接待人',role:'店长'}])
- f.resolve('/sales/me/visits/capture/evidence',{storefrontPhotoCount:0});f.resolve('/sales/me/visits/capture/recordings',{recordingEnabled:true,minimumClipSeconds:30,minimumRecordingSeconds:0,verifiedTotalDurationMs:12345,clips:[{clientClipId:'native',clientDurationMs:null,durationMs:12345}]})
+ f.resolve('/sales/me/visits/capture/evidence',{storefrontPhotoCount:0});f.resolve('/sales/me/visits/capture/recordings',{recordingEnabled:true,minimumClipSeconds:30,minimumRecordingSeconds:0,verifiedTotalDurationMs:598000,clips:[{clientClipId:'native',durationMs:301000,durationEstimated:false},{clientClipId:'second',durationMs:301000,durationEstimated:false}]})
  await flush();assert.equal(f.state.ready.value,false)
  f.resolve('visits',[{id:'visit',status:'IN_PROGRESS',reviewReason:''}]);await pending
- assert.equal(f.state.remoteRecordingTimes.value[0].durationMs,12345);assert.equal(f.state.ready.value,true);assert.equal(f.state.loading.value,false);assert.deepEqual(Array.from(f.state.selected.value),['person'])
+ assert.equal(f.state.confirmedRecordingTotal.value,598000);assert.equal(f.state.remoteRecordingTimes.value[0].durationMs,301000);assert.equal(f.state.ready.value,true);assert.equal(f.state.loading.value,false);assert.deepEqual(Array.from(f.state.selected.value),['person'])
  assert.equal(f.calls.find(c=>c.key==='departure').done,false)
  f.resolve('departure',null);await flush()
 })
@@ -155,4 +157,13 @@ test('receipt refresh is bounded and cannot contaminate another account or a fil
  const f=receiptFixture();f.api.rememberVisitReceipt('capture','CANCELLED','2026-11-16T09:00:00Z')
  for(let i=0;i<8;i++){f.set(delayedBoard('IN_PROGRESS'));const r=await f.read('IN_PROGRESS');assert.equal(r.items.length,0);assert.equal(r.total,0);if(i<f.timers.length)f.timers[i]()}
  assert.equal(f.timers.length,6);f.switchOwner();f.set(delayedBoard('IN_PROGRESS'));assert.equal((await f.read()).items[0].status,'IN_PROGRESS')
+})
+
+test('completed visit business labels stay neutral until effective without hiding verification detail',()=>{
+ const f=fixture()
+ for(const [status,label] of [['VISITED','拜访'],['COMMUNICATED','沟通'],['EFFECTIVE','有效']]){
+  const row=response('short-visit',status).getArray('items')[0];row.reviewReason='RECORDING_TOO_SHORT'
+  const parsed=f.service.parseVisitBoardRow(row)
+  assert.equal(parsed.label,label);assert.equal(parsed.tone,'neutral');assert.equal(parsed.reason,'RECORDING_TOO_SHORT')
+ }
 })

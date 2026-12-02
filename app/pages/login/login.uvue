@@ -28,10 +28,10 @@
         <text v-if="passwordError.length > 0" class="sw-error login-field-error">{{ passwordError }}</text>
       </view>
       <checkbox-group class="login-remember" @change="changeRememberLogin">
-        <label class="login-remember-label">
+        <view class="login-remember-label">
           <checkbox value="remember" :checked="rememberLogin" :disabled="busy || session.restoring" color="#c64c1c" />
-          <text class="login-remember-text">保持登录</text>
-        </label>
+          <text class="login-remember-text" @click="toggleRememberLogin">保持登录</text>
+        </view>
       </checkbox-group>
       <view v-if="errorText.length > 0" class="sw-error-panel login-error">
         <text class="sw-error">{{ errorText }}</text>
@@ -75,6 +75,7 @@ function togglePassword(): void { passwordVisible.value = !passwordVisible.value
 function clearUsernameError(): void { usernameError.value = '' }
 function clearPasswordError(): void { passwordError.value = '' }
 function changeRememberLogin(event: UniCheckboxGroupChangeEvent): void { rememberLogin.value = event.detail.value.includes('remember') }
+function toggleRememberLogin(): void { if (!busy.value && !session.restoring) rememberLogin.value = !rememberLogin.value }
 function signIn(): void {
   if (busy.value || session.restoring || logoutPending.value) return
   usernameError.value = username.value.trim().length == 0 ? '请输入账号' : ''

@@ -8,7 +8,7 @@
           <text v-if="timeText.length > 0" class="cv-time">{{ timeText }}</text>
           <view v-if="ready && submitted" class="cv-result" hover-class="sw-pressed" @click="openResult">
             <text :class="resultSymbolClass">{{ resultSymbol }}</text>
-            <view class="sw-grow"><text class="cv-result-label">{{ cancelled ? '拜访已取消' : reviewStatus }}</text><text class="cv-small cv-result-reason">{{ cancelled ? '本次未计为完成拜访' : reviewReason }}</text></view>
+            <view class="sw-grow"><text class="cv-result-label">{{ cancelled ? '拜访已取消' : resultLabel }}</text><text class="cv-small cv-result-reason">{{ cancelled ? '本次未计为完成拜访' : reviewReason }}</text></view>
             <image v-if="!cancelled" class="cv-arrow" src="/static/home/chevron-right.svg" />
           </view>
           <view v-if="ready && !submitted && captureId.length > 0" class="cv-recording" hover-class="sw-pressed" @click="openRecordings">
@@ -26,6 +26,7 @@
           <view v-if="recordingInterrupted" class="cv-error"><text class="cv-error-text">录音已中断</text><button class="cv-text-action" :disabled="busy" @click="resumeRecording">恢复录音</button></view>
 
           <template v-if="!submitted">
+            <text class="cv-muted cv-notice">完成拜访即可延续客户保护；录音时长用于有效拜访核验，不是完成拜访的门槛。</text>
             <view class="cv-card">
               <view class="cv-heading-row"><text class="cv-section-number">01</text><text class="cv-heading">门店现状</text></view>
               <view id="visit-status" class="cv-field" hover-class="sw-pressed" @click="openOptions('status', 'CRM_STORE_BUSINESS_STATUS', '营业状态')"><text class="cv-label">营业状态 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('CRM_STORE_BUSINESS_STATUS', fieldwork.businessStatus) }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
@@ -156,13 +157,13 @@ import { appEnvironment } from '../../services/config.uts'
 import { session } from '../../services/session.uts'
 import { invalidateCustomerCache } from '../../services/customer-cache.uts'
 import { readVisitVerification, VisitVerification } from '../../services/visit-verification.uts'
-import { crmCall, crmObject, crmContacts, crmReception, crmMutation, crmContact, crmRecentVisitLocation, crmId, crmMessage, crmOwner, crmVisitRecords, crmVisitStatus, crmVisitReason, CrmVisitRecord, CrmContact } from '../../services/crm.uts'
+import { crmCall, crmObject, crmContacts, crmReception, crmMutation, crmContact, crmRecentVisitLocation, crmId, crmMessage, crmOwner, crmVisitRecords, crmVisitReason, CrmVisitRecord, CrmContact } from '../../services/crm.uts'
 import { visitCaptureRules, emptyCaptureRules, CaptureRules } from '../../services/visit-policy.uts'
 import { crmEnsureAutomaticRecording, crmResumeAutomaticRecording, crmFinishRecording, crmCompleteRecording, crmEndingVisit, crmUploadState } from '../../services/crm-media.uts'
 import { attendance } from '../../services/attendance.uts'
 import { crmMedia, crmPhotoPath, crmTakePhoto, crmUpload, crmUploadPhotos, crmRecorder, crmRecording, crmStartRecording, crmStopRecording, crmRetryRecording, crmMediaOwner, CrmMedia, CrmPhoto, CrmAudio } from '../../services/crm-media.uts'
 import { loadVisitFieldwork, emptyVisitFieldwork, visitFieldworkDraft, visitFieldworkBody, validateVisitFieldwork, visitOptions, visitOptionName, VisitFieldworkDraft, VisitFieldworkForm, VisitDictionary, VisitOption, VisitFieldError, VisitBusinessProgress, visitServerFieldError } from '../../services/visit-fieldwork.uts'
-import { VisitRecordingTime, visitRecordingTotal } from '../../services/visit-recording-time.uts'
+import { VisitRecordingTime, pendingVisitRecordingTime } from '../../services/visit-recording-time.uts'
 import { visitClock } from '../../services/visits.uts'
 import { rememberVisitReceipt, visitBoardTime } from '../../services/visit-workbench.uts'
 import { customerNearbyLocation, customerNearbyVisitLocation } from '../../services/customer-nearby.uts'
@@ -172,9 +173,10 @@ const storeId = ref(''); const visitId = ref(''); const captureId = ref(''); con
 const contacts = ref<CrmContact[]>([]); const selected = ref<string[]>([]); const receptionText = ref(''); const outcome = ref(''); const note = ref('')
 const loading = ref(false); const busy = ref(false); const ready = ref(false); const error = ref(''); const minimumClipSeconds = ref(30)
 const rules = ref<CaptureRules>(emptyCaptureRules()); const ending = ref(false)
-const scrollTarget = ref(''); const reviewStatus = ref(''); const reviewReason = ref(''); const verificationState = ref('')
-const resultSymbol = computed((): string => verificationState.value == 'PASSED' ? '✓' : verificationState.value == 'FAILED' ? '!' : '·')
-const resultSymbolClass = computed((): string => verificationState.value == 'PASSED' ? 'cv-result-symbol cv-result-passed' : verificationState.value == 'FAILED' ? 'cv-result-symbol cv-result-failed' : 'cv-result-symbol')
+const scrollTarget = ref(''); const reviewReason = ref(''); const verificationState = ref('')
+const resultLabel = computed((): string => verificationState.value == 'PASSED' ? '有效' : outcome.value == 'CONTACTED' ? '沟通' : '拜访')
+const resultSymbol = computed((): string => verificationState.value == 'PASSED' ? '✓' : '·')
+const resultSymbolClass = computed((): string => verificationState.value == 'PASSED' ? 'cv-result-symbol cv-result-passed' : 'cv-result-symbol')
 watch(error, (message: string) => { if (message.length > 0) { scrollTarget.value = ''; nextTick(() => { scrollTarget.value = 'visit-error' }) } })
 const media = ref<CrmMedia>({ photos: [], recordings: [] } as CrmMedia)
 const fieldwork = ref<VisitFieldworkDraft>(emptyVisitFieldwork())
@@ -206,8 +208,20 @@ const selectedPeople = computed((): string => {
   const names = contacts.value.filter((c: CrmContact): boolean => selected.value.includes(c.id)).map((c: CrmContact): string => c.name + ' · ' + c.role).join('、')
   return names.length > 0 ? names : '选择接待人'
 })
-const recordingTotal = computed((): number => visitRecordingTotal(media.value.recordings.filter((a: CrmAudio): boolean => a.captureSource != 'FILE_IMPORT').map((a: CrmAudio): VisitRecordingTime => ({ id: a.clip.id, durationMs: a.clip.activeDurationEstimateMs } as VisitRecordingTime)), remoteRecordingTimes.value, recordingHere.value ? crmRecorder.unindexedDurationMs : 0))
-const recordingStatus = computed((): string => (recordingHere.value && recordingActive.value ? (crmRecorder.phase == 'recording' ? '录音中' : '录音待恢复') : recordingTotal.value > 0 ? '录音已保存' : '录音未开始') + ' · 累计 ' + visitClock(recordingTotal.value))
+const confirmedRecordingTotal = ref(0)
+const pendingRecordingTotal = computed((): number => {
+  const local = media.value.recordings
+    .filter((audio: CrmAudio): boolean => audio.captureSource != 'FILE_IMPORT' && audio.discarded != true && audio.clip.fileName.length > 0)
+    .map((audio: CrmAudio): VisitRecordingTime => ({ id: audio.clip.id, durationMs: audio.verifiedDurationMs ?? audio.clip.activeDurationEstimateMs } as VisitRecordingTime))
+  return pendingVisitRecordingTime(local, remoteRecordingTimes.value, recordingHere.value ? crmRecorder.unindexedDurationMs : 0)
+})
+const recordingStatus = computed((): string => {
+  const running = recordingHere.value && recordingActive.value
+  const statusText = running ? (crmRecorder.phase == 'recording' ? '录音中' : '录音待恢复')
+    : confirmedRecordingTotal.value + pendingRecordingTotal.value > 0 ? '录音已保存' : '录音未开始'
+  const pending = pendingRecordingTotal.value > 0 ? ' · 待核约 ' + visitClock(pendingRecordingTotal.value) : ''
+  return statusText + ' · 已核时 ' + visitClock(confirmedRecordingTotal.value) + pending
+})
 const recordingInterrupted = computed((): boolean => status.value == 'CHECKED_IN' && rules.value.automaticRecording && !ending.value && (!recordingActive.value || crmRecorder.phase == 'interrupted' || crmRecorder.phase == 'paused' || crmRecorder.phase == 'error'))
 const visiblePhotoCount = computed((): number => {
   const photos = media.value.photos.filter((p: CrmPhoto): boolean => p.captureSource != 'FILE_IMPORT')
@@ -275,6 +289,19 @@ function applyPhotoStatus(evidence: UTSJSONObject): void {
   photoCount.value = evidence.getNumber('storefrontPhotoCount') ?? 0
   requiredPhotos.value = Math.max(1, evidence.getNumber('requiredStorefrontPhotoCount') ?? 1)
 }
+function applyRecordingTime(recording: UTSJSONObject): void {
+  confirmedRecordingTotal.value = recording.getNumber('verifiedTotalDurationMs') ?? 0
+  remoteRecordingTimes.value = (recording.getArray<UTSJSONObject>('clips') ?? [] as UTSJSONObject[])
+    .filter((clip: UTSJSONObject): boolean => clip.getBoolean('durationEstimated') == false && clip.getNumber('durationMs') != null)
+    .map((clip: UTSJSONObject): VisitRecordingTime => ({ id: clip.getString('clientClipId') ?? '', durationMs: clip.getNumber('durationMs') ?? 0 } as VisitRecordingTime))
+}
+async function refreshRecordingTime(): Promise<void> {
+  const version = generation; const account = crmOwner()
+  try {
+    const recording = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/recordings'))
+    if (version == generation && account == crmOwner()) applyRecordingTime(recording)
+  } catch (_) { /* Retain the last server measurement until the next refresh. */ }
+}
 async function refreshPhotoStatus(): Promise<void> {
   const version = generation; const account = crmOwner()
   try {
@@ -316,17 +343,17 @@ async function reload(): Promise<void> {
       (submitted.value ? Promise.resolve([] as CrmVisitRecord[]) : crmVisitRecords(storeId.value)).then((value: CrmVisitRecord[]): void => { visit = value.find((item: CrmVisitRecord): boolean => item.id == visitId.value) ?? null })
     ])
     if (!current()) return
-    reviewStatus.value = crmVisitStatus(visit?.status ?? ''); reviewReason.value = crmVisitReason(visit?.reviewReason ?? '')
+    reviewReason.value = crmVisitReason(visit?.reviewReason ?? '')
     contacts.value = people; selected.value = reception.map((c: CrmContact): string => c.id); receptionText.value = reception.map((c: CrmContact): string => c.name + '（' + c.role + '）').join('、')
     note.value = detail.getString('resultNote') ?? ''; outcome.value = detail.getString('contactOutcome') ?? ''
-    dictionaries.value = form!.dictionaries; syncStatus.value = form!.syncStatus; reviewStatus.value = crmVisitStatus(form!.visitStatus)
-    if (submitted.value) readVisitVerification(storeId.value, visitId.value).then((value: VisitVerification) => { if (current()) { verificationState.value = value.state; reviewStatus.value = value.label; reviewReason.value = value.reason } }).catch((e) => { if (current()) { reviewStatus.value = '核验信息待刷新'; reviewReason.value = e == null ? '请稍后刷新结果' : crmMessage(e!) } })
+    dictionaries.value = form!.dictionaries; syncStatus.value = form!.syncStatus
+    if (submitted.value) readVisitVerification(storeId.value, visitId.value).then((value: VisitVerification) => { if (current()) { verificationState.value = value.state; reviewReason.value = value.reason } }).catch((e) => { if (current()) { reviewReason.value = e == null ? '请稍后刷新结果' : crmMessage(e!) } })
     fieldwork.value = emptyVisitFieldwork(); fieldwork.value.storeRevision = form!.storeRevision
     fieldwork.value.businessStatus = form!.businessStatus; fieldwork.value.businessTypeCode = form!.businessTypeCode; fieldwork.value.businesses = form!.businesses
     if (accepted != null && accepted!.getJSON('draft') != null) { historicalLabels.value = accepted!.getJSON('labels') ?? {} as UTSJSONObject; fieldwork.value = visitFieldworkDraft(accepted!.getJSON('draft')!); selected.value = fieldwork.value.contactIds; outcome.value = fieldwork.value.contactOutcome; contacts.value = (accepted!.getArray<UTSJSONObject>('contacts') ?? [] as UTSJSONObject[]).map((row: UTSJSONObject): CrmContact => crmContact(row)); receptionText.value = contacts.value.map((c: CrmContact): string => c.name + ' · ' + c.role).join('、') }
     applyPhotoStatus(evidence)
     minimumClipSeconds.value = recording.getNumber('minimumClipSeconds') ?? 30
-    remoteRecordingTimes.value = (recording.getArray<UTSJSONObject>('clips') ?? [] as UTSJSONObject[]).map((clip: UTSJSONObject): VisitRecordingTime => ({ id: clip.getString('clientClipId') ?? '', durationMs: clip.getNumber('durationMs') ?? 0 } as VisitRecordingTime))
+    applyRecordingTime(recording)
     if (!submitted.value) { const raw = uni.getStorageSync(draftKey()); if (raw != null && (raw as string).length > 0) { const saved = JSON.parse<UTSJSONObject>(raw as string); if (saved != null) { note.value = saved.getString('note') ?? ''; outcome.value = saved.getString('outcome') ?? ''; selected.value = ((saved['selected'] as string[] | null) ?? [] as string[]).filter((id: string): boolean => people.some((c: CrmContact): boolean => c.id == id && c.status == 'ACTIVE')); if (saved.getJSON('fieldwork') != null) { fieldwork.value = visitFieldworkDraft(saved.getJSON('fieldwork')!); if (fieldwork.value.storeRevision != form!.storeRevision) { fieldwork.value.storeRevision = form!.storeRevision; fieldwork.value.businessStatus = ''; fieldwork.value.businessTypeCode = ''; error.value = '门店资料已更新，请重新确认营业状态和经营类型' } } } } }
     refreshMedia(); draftSaved.value = !submitted.value && note.value.length > 0; ready.value = true
     if (appEnvironment.environment == 'development') console.log('[DEV VISIT PAGE] readyMs=' + (Date.now() - startedAt).toString())
@@ -369,16 +396,20 @@ async function completeVisit(): Promise<void> {
     validationAttempted.value = true; validateFields()
     if (fieldErrors.value.length > 0) { const first = fieldErrors.value[0]; uni.showToast({ title: first.message, icon: 'none' }); scrollTarget.value = ''; nextTick(() => { scrollTarget.value = 'visit-' + first.field }); return }
   }
-  busy.value = true; error.value = ''; completionStage.value = '保存材料…'; saveDraft()
+  busy.value = true; error.value = ''; completionStage.value = '保存录音和照片…'
   const account = crmOwner(); const version = generation; const startedAt = Date.now()
   try {
     if (completionBody == null) {
-      let checkoutPoint: UTSJSONObject | null = null
-      await Promise.all<void>([
-        crmFinishRecording(captureId.value),
-        crmUploadPhotos(captureId.value),
-        status.value == 'CHECKED_IN' ? completionLocation().then((point: UTSJSONObject): void => { checkoutPoint = point }) : Promise.resolve()
-      ])
+      saveDraft()
+      let preparing = true
+      try {
+        await Promise.all<void>([
+          crmFinishRecording(captureId.value).then(() => { if (preparing) completionStage.value = '同步现场照片…' }),
+          crmUploadPhotos(captureId.value).then(() => { if (preparing) completionStage.value = '保存录音…' })
+        ])
+      } finally { preparing = false }
+      if (account != crmOwner()) return
+      const checkoutPoint = status.value == 'CHECKED_IN' ? await completionLocation() : null
       if (account != crmOwner()) return
       ending.value = true
       const eventId = crmId()
@@ -426,7 +457,7 @@ function confirmCancellation(): void {
   uni.showModal({ title: '取消本次拜访？', content: '取消后停止录音，本次不计为完成拜访。', confirmText: '取消拜访', cancelText: '继续拜访', success: (result) => { if (result.confirm) cancelVisit() } })
 }
 watch((): number => visiblePhotoCount.value, (_count: number) => { if (validationAttempted.value && !submitted.value) validateFields() })
-watch((): number => crmRecorder.mediaRevision, (_value: number) => { if (recordingHere.value) refreshMedia() })
+watch((): number => crmRecorder.mediaRevision, (_value: number) => { if (captureId.value.length > 0) refreshMedia() })
 function openVerification(): void { uni.navigateTo({ url: '/pages/visit-verification/visit-verification?store=' + encodeURIComponent(storeId.value) + '&visit=' + encodeURIComponent(visitId.value) + '&capture=' + encodeURIComponent(captureId.value) + '&name=' + encodeURIComponent(storeName.value) + '&time=' + encodeURIComponent(timeText.value) }) }
 function openResult(): void { if (!cancelled.value) openVerification() }
 function openEvidence(): void { uni.navigateTo({ url: '/pages/visit-evidence/visit-evidence?visit=' + captureId.value + '&store=' + encodeURIComponent(storeName.value) + '&time=' + encodeURIComponent(timeText.value) }) }
@@ -445,7 +476,7 @@ function showPage(): void {
 }
 onShow(() => { pageVisible = true; showPage(); keepLocationFresh(); if (locationTimer == 0) locationTimer = setInterval(keepLocationFresh, 10000) })
 watch((): number => crmDeparture.completedRevision, (_value: number) => { if (pageVisible && crmDeparture.captureId == captureId.value) { saveDraft(); reload() } })
-watch((): boolean => crmUploadState.busy, (uploading: boolean) => { if (!uploading && pageVisible && ready.value) refreshPhotoStatus() })
+watch((): boolean => crmUploadState.busy, (uploading: boolean) => { if (!uploading && pageVisible && ready.value) { refreshPhotoStatus(); refreshRecordingTime() } })
 onHide(() => { pageVisible = false; if (locationTimer > 0) { clearInterval(locationTimer); locationTimer = 0 }; departureRevisionAtHide = crmDeparture.completedRevision; if (photoCaptureActive.value) photoReturnPending = true; saveDraft() })
 onUnload(() => {
   generation++
@@ -539,7 +570,6 @@ watch((): boolean => session.authenticated, (_authenticated: boolean) => { if (p
 .cv-result { flex-direction: row; align-items: center; background-color: var(--sw-surface); border-radius: 10px; padding: 14px 16px; margin-top: 18px; }
 .cv-result-symbol { width: 34px; height: 34px; line-height: 34px; text-align: center; border-radius: 17px; background-color: var(--sw-accent-soft); color: var(--sw-accent); margin-right: 12px; font-size: 20px; }
 .cv-result-passed { background-color: var(--cv-positive-soft); color: var(--cv-positive); }
-.cv-result-failed { color: var(--sw-error); }
 .cv-result-label { color: var(--sw-ink); font-size: 15px; line-height: 24px; font-weight: bold; }
 .cv-result-reason { margin-top: 3px; }
 .cv-sheet-handle { width: 32px; height: 4px; background-color: var(--sw-border); border-radius: 2px; align-self: center; margin: 5px 0 9px; }

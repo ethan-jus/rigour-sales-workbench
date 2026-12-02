@@ -30,7 +30,7 @@ function applyVisitReceipts(data: UTSJSONObject, status: string): void {
     const receipt = receipts.find((r: VisitReceipt): boolean => r.captureId == row.getString('captureId'))
     if (receipt != null) {
       const current = row.getString('status') ?? ''
-      const acknowledged = receipt!.status == 'CANCELLED' ? current == 'CANCELLED' : ['SUBMITTED','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','INVALID','VOID','CANCELLED'].includes(current)
+      const acknowledged = receipt!.status == 'CANCELLED' ? current == 'CANCELLED' : ['SUBMITTED','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','VISITED','COMMUNICATED','INVALID','VOID','CANCELLED'].includes(current)
       if (acknowledged) receipts = receipts.filter((r: VisitReceipt): boolean => r.captureId != receipt!.captureId)
       else {
         row['status'] = receipt!.status; row['checkedOutAt'] = receipt!.checkedOutAt
@@ -60,6 +60,8 @@ export function visitBoardLabel(status: string): string {
   if (status == 'INSUFFICIENT') return '证据不足'
   if (status == 'ERROR') return '处理异常'
   if (status == 'APPEALED') return '申诉中'
+  if (status == 'VISITED') return '拜访'
+  if (status == 'COMMUNICATED') return '沟通'
   if (status == 'EFFECTIVE') return '有效'
   if (status == 'CANCELLED') return '已取消'
   if (status == 'INVALID') return '未通过'
@@ -73,7 +75,7 @@ export function visitBoardTime(start: string, end: string): string {
   const milliseconds = Date.parse(end) - Date.parse(start)
   const endText = apiVisitTime(end)
   const sameDay = startText.substring(0, 10) == endText.substring(0, 10)
-  return startText + '–' + (sameDay ? endText.substring(11) : endText) + (Number.isFinite(milliseconds) && milliseconds >= 0 ? ' · ' + Math.floor(milliseconds / 60000).toString() + '分钟' : '')
+  return startText + '–' + (sameDay ? endText.substring(11) : endText) + (Number.isFinite(milliseconds) && milliseconds >= 0 ? ' · 停留 ' + Math.floor(milliseconds / 60000).toString() + '分钟' : '')
 }
 export function parseVisitBoardRow(row: UTSJSONObject): VisitBoardRow {
   const state = row.getString('status') ?? ''

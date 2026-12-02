@@ -30,7 +30,7 @@ function fixture(storage = new Map()) {
   const ctx={exports:{},require:n=>modules[n],uni,Date:Clock,Math,Number,Error,JSON:{parse:s=>object(JSON.parse(s)),stringify:JSON.stringify},setInterval:fn=>{intervals.push(fn);return intervals.length}}
   vm.runInNewContext(compiled,ctx)
   return {api:ctx.exports,requests,calls,storage,fail:value=>{failCheckout=value},permission:value=>{permission=value},switchAccount:()=>{account='tenant:other';revision++;accountChanged()},
-    point:async(longitude,accuracy=20,advance=20000)=>{now+=advance;onPoint?.({longitude,latitude:30,accuracy}); await new Promise(resolve=>setImmediate(resolve))},
+    point:async(longitude,accuracy=20,advance=20000)=>{now+=advance;onPoint?.({longitude,latitude:30,accuracy,observedAt:now}); await new Promise(resolve=>setImmediate(resolve))},
     retry:async()=>{for(const fn of intervals)fn();await new Promise(resolve=>setImmediate(resolve))}}
 }
 test('departure ignores boundary jitter and poor accuracy, then stops before checkout and queues uploads',async()=>{

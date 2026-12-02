@@ -19,6 +19,7 @@ function fixture(storage=new Map(), platform="APP-ANDROID") {
  const writes=[], modules={vue:{reactive,watch},'./attendance.uts':{attendance,refreshAttendance:async()=>{if(!network)throw Error('网络连接失败，请重试');return attendance.day}},'./session.uts':{session,hasPermission:p=>permissions.has(p)},'./field-storage.uts':{fieldStorageScope:scope,fieldStorageDurable:()=>true,readFieldValue:async(s,k)=>wrap(storage.get(s+'|'+k)??null),writeFieldValue:async(s,k,v)=>storage.set(s+'|'+k,JSON.parse(JSON.stringify(v))),clearFieldValue:async(s,k)=>storage.delete(s+'|'+k)},'./crm.uts':{crmOwner:owner,crmId:()=>`id-${++id}`,crmMessage:e=>e.message,crmObject:r=>wrap(r.data),crmCall:async(p,m,b)=>{writes.push({p,b:JSON.parse(JSON.stringify(b)),owner:owner()});if(held)await held;if(!network)throw Error('offline');return{data:{workDayId:b? 'day':'',acceptedCount:ack?b.points.length:0,duplicateCount:0,rejectedCount:ack?0:b.points.length}}}}}
  const uni={onNetworkStatusChange:callback=>{onNetwork=callback}}
  const idleChanges=[]
+ modules['./location.uts']={workLocationIssue:()=>''}
  modules['./track-motion.uts']=motion
  modules['./background-location.uts']={acquireBackgroundLocation:async(_key,point,error)=>{listener=point;errorListener=error;starts++},releaseBackgroundLocation:()=>{listener=null;errorListener=null;stops++},setFieldworkLocationIdle:idle=>idleChanges.push(idle)}
  const context={console:{log:()=>{},warn:()=>{}},exports:{},require:n=>modules[n],uni,Date:Clock,Promise,Error,Number,JSON:{...JSON,parse:JSON.parse,stringify:JSON.stringify,parseObject:s=>wrap(JSON.parse(s))},setInterval:f=>(tick=f,1),encodeURIComponent}
@@ -26,7 +27,7 @@ function fixture(storage=new Map(), platform="APP-ANDROID") {
    .replace(/^[ \t]*\/\/ #ifdef (APP-ANDROID|APP-IOS)\r?\n([\s\S]*?)^[ \t]*\/\/ #endif/gm, (_, target, block) => target === platform ? block : '');vm.runInContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,context)
  return{api:context.exports,attendance,session,storage,writes,permissions,idleChanges,
   point:(fields={})=>listener?.({longitude:116.4,latitude:39.9,accuracy:8,observedAt:now,gps:true,motion:-1,...fields}),
-  tick:()=>tick?.(),advance:ms=>now+=ms,network:v=>network=v,connection:v=>{network=v;onNetwork?.({isConnected:v})},ack:v=>ack=v,hold:p=>held=p,starts:()=>starts,stops:()=>stops}
+  interrupt:message=>errorListener?.(message),tick:()=>tick?.(),advance:ms=>now+=ms,network:v=>network=v,connection:v=>{network=v;onNetwork?.({isConnected:v})},ack:v=>ack=v,hold:p=>held=p,starts:()=>starts,stops:()=>stops}
 }
 test('five-second fixes are visible locally and sent as one raw batch after sixty seconds', async () => {
  const f=fixture();f.attendance.sampleIntervalSeconds=5;f.api.startFieldTracking();await f.api.resumeFieldTracking()
@@ -226,4 +227,13 @@ test('both platforms keep a proven route across one coarse fix but split on a lo
     assert.ok(paths.every(path => !path.includes('7')))
     assert.deepEqual(push(13, 415000, 900, 5), [])
   }
+})
+
+test('a transient subscription error recovers without foregrounding, only during the active session',async()=>{
+ const f=fixture();f.api.startFieldTracking();await f.api.resumeFieldTracking()
+ f.interrupt('暂时不可用');assert.equal(f.api.fieldTracking.active,false)
+ f.advance(30000);f.tick();await drain()
+ assert.equal(f.starts(),2);assert.equal(f.api.fieldTracking.active,true)
+ f.interrupt('暂时不可用');f.attendance.day.status='FINISHED'
+ f.advance(30000);f.tick();await drain();assert.equal(f.starts(),2)
 })

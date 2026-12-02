@@ -4,6 +4,7 @@
       <view class="sw-between"><text class="c-detail-name sw-grow">{{ name }}</text><view v-if="canManage && own" class="c-control" @click="editProfile"><text class="c-text c-orange">编辑</text></view><view v-if="own && (canStatus || canRelease)" class="c-control" @click="moreActions"><text class="c-more">···</text></view></view>
       <view class="c-detail-tags"><text class="c-tag">{{ relationLabel }}</text><text v-if="phase.length > 0" class="c-tag">{{ phase }}</text><text v-if="workBlocked" class="c-tag">{{ detail?.businessStatus == 'CLOSED' ? '已停业' : '暂停营业' }}</text></view>
       <view class="sw-row c-control" @click="navigate"><image class="c-icon" src="/static/home/map-pin.svg" /><text class="c-text sw-grow">{{ address }}</text><image class="c-arrow" src="/static/home/chevron-right.svg" /></view><text v-if="deadline.length > 0" class="c-muted">{{ deadline }}</text>
+      <view v-if="publicStore && blocked.length > 0" class="c-claim-notice"><text class="c-text">认领说明</text><text class="c-claim-message">{{ claimMessage }}</text><button class="c-claim-refresh" :disabled="busy || loading" @click="reload">{{ loading ? '刷新中…' : '刷新认领状态' }}</button></view>
       <view v-if="own && (businessTypeLabel.length > 0 || businessProgress.length > 0)" class="c-fieldwork-profile"><text v-if="businessTypeLabel.length > 0" class="c-muted">经营类型 · {{ businessTypeLabel }}</text><view v-for="item in businessProgress" :key="item.code" class="sw-between c-progress-row"><text class="c-text">{{ item.name }}</text><text :class="item.cooperated ? 'c-cooperated' : 'c-orange'">{{ item.progress }}</text></view></view>
       <view v-if="canOrders" class="c-money-row"><view class="c-money-cell" @click="showOrders(false)"><view class="sw-row"><text class="c-muted">累计成交</text><image class="c-arrow" src="/static/home/chevron-right.svg" /></view><text class="c-money">{{ amount }}</text></view><view class="c-money-cell c-money-right" @click="showOrders(true)"><view class="sw-row"><text class="c-muted">待回款</text><image class="c-arrow" src="/static/home/chevron-right.svg" /></view><text class="c-money">{{ unpaid }}</text></view></view>
       <view v-if="orderError.length > 0" class="c-error"><text class="c-error-text">{{ orderError }}</text><button class="sw-text-button" :disabled="orderLoading" @click="retryOrders">重试订单</button></view>
@@ -15,7 +16,7 @@
     </view></scroll-view>
     <view v-if="own || publicStore" class="c-detail-footer">
     <text v-if="own && canVisit && !activeVisit && !needsAttendance" class="c-muted">开始拜访需要定位和麦克风权限。录音前请告知在场人员并取得同意。</text>
-    <view v-if="own && needsAttendance" class="c-intake-attendance"><text class="c-muted sw-grow">{{ attendance.day == null ? '签到后即可开始拜访' : '当天作业已结束，恢复后可继续拜访' }}</text></view><view class="c-bottom"><view v-if="own && canVisit" class="c-bottom-control"><image v-if="visitPhase.length == 0" class="c-bottom-icon" src="/static/home/visit.svg" @click="visit" /><button :class="busy || loading ? 'c-bottom-button c-visit-disabled' : 'c-bottom-button'" :loading="visitPhase.length > 0" :disabled="busy || loading || (workBlocked && !activeVisit)" @click="visit">{{ visitPhase.length > 0 ? visitPhase : activeVisit ? '继续拜访' : needsAttendance ? attendanceLabel : '开始拜访' }}</button></view><view v-if="own && canProducts" class="c-bottom-control c-bottom-gap"><image class="c-bottom-icon" src="/static/customers/bag-orange.svg" /><button class="c-bottom-button c-bottom-secondary" :disabled="busy || loading || workBlocked" @click="startOrder">下单</button></view><button v-if="publicStore && canClaim" class="c-bottom-button c-bottom-claim" :disabled="busy || loading || blocked.length > 0" @click="claim">{{ blocked.length > 0 ? '暂不可认领' : '认领' }}</button></view></view>
+    <view v-if="own && needsAttendance" class="c-intake-attendance"><text class="c-muted sw-grow">{{ attendance.day == null ? '签到后即可开始拜访' : '当天作业已结束，恢复后可继续拜访' }}</text></view><view class="c-bottom"><view v-if="own && canVisit" class="c-bottom-control"><image v-if="visitPhase.length == 0" class="c-bottom-icon" src="/static/home/visit.svg" @click="visit" /><button :class="busy || loading ? 'c-bottom-button c-visit-disabled' : 'c-bottom-button'" :loading="visitPhase.length > 0" :disabled="busy || loading || (workBlocked && !activeVisit)" @click="visit">{{ visitPhase.length > 0 ? visitPhase : activeVisit ? '继续拜访' : needsAttendance ? attendanceLabel : '开始拜访' }}</button></view><view v-if="own && canProducts" class="c-bottom-control c-bottom-gap"><image class="c-bottom-icon" src="/static/customers/bag-orange.svg" /><button class="c-bottom-button c-bottom-secondary" :disabled="busy || loading || workBlocked" @click="startOrder">下单</button></view><button v-if="publicStore && canClaim" :class="blocked.length > 0 ? 'c-bottom-button c-bottom-claim c-claim-button-disabled' : 'c-bottom-button c-bottom-claim'" :disabled="busy || loading || blocked.length > 0" @click="claim">{{ blocked == '本人冷却中' ? '冷却中，暂不可认领' : blocked.length > 0 ? '暂不可认领' : '认领' }}</button></view></view>
   </view>
 </template>
 <script setup lang="uts">
@@ -23,7 +24,7 @@ import { attendance, refreshAttendance } from '../../services/attendance.uts'
 import { signInForStore } from '../../services/visit-return.uts'
 import { apiErrorMessage } from '../../services/api.uts'
 import { hasPermission } from '../../services/session.uts'
-import { crmOwner, crmDetail, crmContacts, crmVisitRecords, crmVisitStatus, crmVisitReason, crmTime, crmMessage, crmMutation, crmStartVisit, crmCall, crmObject, CrmStore, crmStorePhase, CrmContact, CrmMethod, CrmVisit, CrmVisitRecord, CrmVisitLocation } from '../../services/crm.uts'
+import { crmOwner, crmDetail, crmContacts, crmVisitRecords, crmVisitStatus, crmVisitReason, crmTime, crmClaimMessage, crmMessage, crmMutation, crmStartVisit, crmCall, crmObject, CrmStore, crmStorePhase, CrmContact, CrmMethod, CrmVisit, CrmVisitRecord, CrmVisitLocation } from '../../services/crm.uts'
 import { wecomStoreCount } from '../../services/wecom.uts'
 import { customerOrders } from '../../services/customer-workbench.uts'
 import { workbenchMoney, parseWorkbenchRow, WorkbenchRow } from '../../services/workbench.uts'
@@ -37,6 +38,7 @@ const attendanceLabel = computed((): string => attendance.day == null ? '前往�
 const visitPlanId = ref(''); const id = ref(''); const source = ref('MINE'); const relation = ref(''); const name = ref(''); const address = ref(''); const detail = ref<CrmStore | null>(null)
 function goToAttendance(): void { signInForStore(id.value, name.value, visitPlanId.value) }
 const own = ref(false); const publicStore = ref(false); const phase = ref(''); const deadline = ref(''); const blocked = ref(''); const people = ref<CrmContact[]>([]); const visits = ref<DetailVisit[]>([]); const activeVisit = ref(false)
+const claimMessage = computed((): string => detail.value == null ? '' : crmClaimMessage(detail.value!.claimBlocked, detail.value!.cooldown))
 const contactFilter = ref('all'); const wecomCount = ref('—')
 const activePeople = computed((): CrmContact[] => people.value.filter((p: CrmContact): boolean => p.status == 'ACTIVE'))
 const wecomPeople = computed((): CrmContact[] => activePeople.value.filter((p: CrmContact): boolean => p.wecom))
@@ -216,7 +218,7 @@ async function visit(): Promise<void> {
 }
 
 async function claim(): Promise<void> {
-  const store = detail.value; if (store == null || busy.value || !canClaim.value) return
+  const store = detail.value; if (store == null || busy.value || loading.value || store.claimBlocked.length > 0 || !canClaim.value) return
   busy.value = true; error.value = ''; const account = crmOwner()
   try { await crmMutation('/crm/stores/' + id.value + '/claim', 'POST', { revision: store.revision } as UTSJSONObject); if (account != crmOwner()) return; source.value = 'MINE'; tab.value = 'contacts'; admissionNotice.value = '已认领到我的客户'; await reload() }
   catch (e) { if (account == crmOwner()) error.value = crmMessage(e) } finally { if (account == crmOwner()) busy.value = false }
@@ -242,6 +244,8 @@ watch((): string => crmOwner(), (_value: string) => { stopEntry(); entryOrigin.v
 .c-bottom-button { width: 100%; padding-left: 28px; }
 .c-bottom-secondary { margin-left: 0; }
 .c-bottom-claim { padding-left: 0; }
+.c-claim-button-disabled { background-color: #e4e7e9; color: #626970; }
+.c-claim-refresh { margin: 8px 0 0; min-height: 48px; line-height: 48px; font-size: 14px; color: #c64c1c; background-color: #ffffff; border-width: 0; border-radius: 6px; }
 .c-money-right { padding-left: 14px; border-left-width: 1px; border-left-style: solid; border-left-color: #e4e7e9; }
 .c-bottom-icon { position: absolute; z-index: 1; left: 18px; top: 13px; width: 22px; height: 22px; }
 .c-fieldwork-profile { padding: 14px 0; }

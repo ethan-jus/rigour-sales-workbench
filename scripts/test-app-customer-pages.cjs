@@ -167,7 +167,8 @@ function visitEntryFixture(microphoneGranted = true) {
   let prepared = { owner: owner(), requestedAt: Date.now(), receivedAt: Date.now(), location: { getNumber: () => 15 } }
   let policyLoad = () => Promise.resolve(policy), locate = () => Promise.resolve(origin)
   let day = {id:'day',status:'ACTIVE'}
-  const returns = [], captureReads = []
+  const returns = [], captureReads = [], claims = []
+  let store = {pool:'PRIVATE',ownershipId:'owned',ownerEmployeeId:'employee',name:'Store',holdReason:'',deadline:'',claimBlocked:'',cooldown:''}
   let records = [], captureRead = async () => ({ getString: () => 'CHECKED_IN' })
   let start = () => Promise.resolve({ storeId: '100', visitId: 'visit', captureId: 'capture' })
   const modules = {
@@ -179,7 +180,7 @@ function visitEntryFixture(microphoneGranted = true) {
     '../../services/attendance.uts': { attendance: {day:null}, refreshAttendance: async () => { checks.push('attendance'); return day }, checkInAttendance: async () => checks.push('checkin') },
     '../../services/crm.uts': { crmOwner: owner, crmMessage: e => e.message, crmStartVisit: (...args) => { starts.push(args); return start(...args) },
       crmObject: x=>x, crmCall: async path=>{if(path.startsWith('/sales/me/visits/')) {captureReads.push(path);return captureRead()};return {getString: k=>k==='employeeId'?'employee':'',getNumber:()=>0,getArray:()=>[],getJSON:()=>null}},
-      crmDetail: async()=>({pool:'PRIVATE',ownershipId:'owned',ownerEmployeeId:'employee',name:'Store',holdReason:'',deadline:'',claimBlocked:''}),
+      crmDetail: async()=>store, crmClaimMessage:(reason,cooldown)=>reason.length > 0 ? reason+'|'+cooldown : '', crmMutation:async(...args)=>claims.push(args),
       crmContacts: async()=>[],crmVisitRecords:async()=>records,crmTime:x=>x,crmStorePhase:()=>'',crmVisitStatus:x=>x,crmVisitReason:x=>x },
     '../../services/customer-workbench.uts': {}, '../../services/workbench.uts': {},
     '../../services/visit-policy.uts': { currentVisitEntryPolicy: () => policyLoad(), validateLocationAccuracy: (a,m) => { if(a > m) throw new Error('定位误差超过范围') }, requestVisitMicrophone: async () => {
@@ -190,13 +191,13 @@ function visitEntryFixture(microphoneGranted = true) {
       customerNearbyLocation: (...args) => { locationCalls.push(args); return locate() }, nearbyDistance: (a,b,c,d) => Math.hypot(a-c,b-d)*100000 }
   }
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-detail/customer-detail.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-  const exports = '\nexports.view={busy,loading,visitPhase,entryOrigin,detail,activeVisit,resumeVisit,visits,error}; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; entryOrigin.value=origin;detail.value={longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
+  const exports = '\nexports.view={busy,loading,visitPhase,entryOrigin,detail,activeVisit,resumeVisit,visits,error,blocked,claimMessage,publicStore}; exports.claim=claim; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; entryOrigin.value=origin;detail.value={longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
   const ctx = { exports:{}, require:n=>modules[n], origin, policy, ref, computed, watch, Error, setInterval:()=>1,clearInterval:()=>{},
     onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,
     uni:{getAppAuthorizeSetting:()=>({locationAuthorized:"authorized"}),showModal:o=>modals.push(o),navigateTo:o=>navigations.push(o)} }
   vm.runInNewContext(ts.transpileModule(source+exports,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
   ctx.exports.ready()
-  return {...ctx.exports,session,hooks,modals,navigations,starts,checks,locationCalls,policy,returns,setDay:d=>day=d,
+  return {...ctx.exports,session,hooks,modals,navigations,starts,checks,locationCalls,policy,returns,claims,setStore:s=>store=s,setDay:d=>day=d,
     captureReads,setRecords:r=>records=r,setCaptureRead:f=>captureRead=f,setPrepared:p=>prepared=p,setPolicyLoad:f=>policyLoad=f,setLocate:f=>locate=f,setStart:f=>start=f}
 }
 
@@ -330,4 +331,19 @@ test('denying the microphone blocks visit entry even when automatic recording is
   assert.equal(f.navigations.length, 0)
   f.modals[0].success({ confirm: true })
   await pending
+})
+
+
+test('detail refresh updates the visible claim explanation and blocked claims never submit', async () => {
+ const f=visitEntryFixture();f.hooks.load({id:'100',source:'PUBLIC'})
+ const store={pool:'PUBLIC',ownerEmployeeId:'',name:'Store',holdReason:'',deadline:'',claimBlocked:'本人冷却中',cooldown:'2026-12-04T08:12:50Z'}
+ f.setStore(store);await f.reload()
+ assert.equal(f.view.publicStore.value,true)
+ assert.equal(f.view.blocked.value,'本人冷却中')
+ assert.equal(f.view.claimMessage.value,'本人冷却中|2026-12-04T08:12:50Z')
+ await f.claim();assert.equal(f.claims.length,0)
+ f.setStore({...store,claimBlocked:''});await f.reload()
+ assert.equal(f.view.blocked.value,'')
+ assert.equal(f.view.claimMessage.value,'')
+ f.view.loading.value=true;await f.claim();assert.equal(f.claims.length,0)
 })
