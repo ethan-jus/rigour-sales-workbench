@@ -45,19 +45,21 @@ function apiFixture() {
     if (force || holdTokens || session.expiresAt <= 130000) pendingTokens.push({ success, fail })
     else success(session.accessToken)
   }
-  const device = { enabled: true, authorization: 'authorized', microphone: 'authorized' }
-  const location = moduleFixture('location.uts', { uni: {
+  const device = { enabled: true, authorization: 'authorized', microphone: 'authorized', scope:'always' }
+  const location = moduleFixture('location.uts', { require: () => ({recentBackgroundLocation:()=>null,systemLocationEnabled:()=>device.enabled,fieldLocationScope:()=>device.scope}), uni: {
     getSystemSetting: () => ({ locationEnabled: device.enabled }),
-    getAppAuthorizeSetting: () => ({ locationAuthorized: device.authorization }),
+    getAppAuthorizeSetting: () => ({ locationAuthorized: device.authorization, microphoneAuthorized: device.microphone }),
   } })
-  const modules = { './location.uts': location, './home-cache.uts': {invalidateHomeCache: () => invalidations++}, './session.uts': { session }, './auth.uts': { ensureAccessToken, invalidateCompanySession }, './config.uts': config, './json.uts': json }
+  const diagnostics = []
+  const report = moduleFixture('work-request-diagnostics.uts', {require: () => ({recordWorkDiagnostic: (...event) => diagnostics.push(event)}), Date:{now:()=>100000}})
+  const modules = { './work-request-diagnostics.uts': report, './location.uts': location, './home-cache.uts': {invalidateHomeCache: () => invalidations++}, './session.uts': { session }, './auth.uts': { ensureAccessToken, invalidateCompanySession }, './config.uts': config, './json.uts': json }
   const api = moduleFixture('api.uts', {
     require: name => modules[name],
     Date: { now: () => 100000 },
     uni: { request: request => requests.push(request), getAppAuthorizeSetting: () => ({microphoneAuthorized: device.microphone}), getAppBaseInfo: () => ({ appVersionCode: '225' }) },
   })
   return {
-    device, invalidations: () => invalidations, api, session, config, requests, errors, successes, tokenCalls, pendingTokens,
+    diagnostics, device, invalidations: () => invalidations, api, session, config, requests, errors, successes, tokenCalls, pendingTokens,
     holdTokens: value => { holdTokens = value },
     rotate: (token = 'renewed-access') => {
       session.accessToken = token; session.expiresAt = 300000; session.tokenVersion++
@@ -190,7 +192,7 @@ test('bare authenticated profile objects remain supported', () => {
   assert.equal(f.errors.length, 0)
 })
 
-test('API 401 refreshes then retries once; a second current-token 401 invalidates the session', () => {
+test('API 401 refreshes then retries once; a second 401 fails only the business request', () => {
   const f = apiFixture(); f.request()
   f.requests[0].success({ statusCode: 401, data: '<html>unauthorized</html>' })
   assert.equal(f.session.authenticated, true)
@@ -200,7 +202,8 @@ test('API 401 refreshes then retries once; a second current-token 401 invalidate
   assert.equal(f.requests.length, 2)
   assert.equal(f.requests[1].header.Authorization, 'Bearer renewed-access')
   f.requests[1].success({ statusCode: 401, data: '{}' })
-  assert.equal(f.session.authenticated, false)
+  assert.equal(f.session.authenticated, true)
+  assert.match(f.errors[0], /服务未接受/)
   assert.equal(f.successes.length, 0)
   assert.equal(f.errors.length, 1)
   assert.equal(f.requests.length, 2)
@@ -349,6 +352,9 @@ test('only successful business mutations invalidate homepage snapshots and pendi
     f.requests.at(-1).success({statusCode, data: JSON.stringify(data)})
   }
   send('GET', 200, {code:'OK',data:{}}); assert.equal(f.invalidations(),0)
+  f.api.requestApi('/sales/me/work-diagnostics','POST',{events:[]},()=>{},()=>{})
+  f.requests.at(-1).success({statusCode:200,data:JSON.stringify({code:'OK',data:{acceptedEventIds:[]}})})
+  assert.equal(f.invalidations(),0)
   send('POST', 403, {code:'FORBIDDEN'}); assert.equal(f.invalidations(),0)
   send('PUT', 200, {code:'CONFLICT'}); assert.equal(f.invalidations(),0)
   for (const method of ['POST','PUT','PATCH','DELETE']) send(method,200,{code:'OK',data:{}})
@@ -364,40 +370,78 @@ test('intentional validation and conflict messages reach form fields, while mism
   }
 })
 
-test('release prompts use the installed native build, require the minimum, and open only for the same account', async () => {
-  const prompts = [], opened = [], toasts = []
-  let owner = 'employee-A', minimum = 224, installed = '225'
-  const url = 'https://example.org/workbench'
-  const modules = {
-    './crm.uts': { crmOwner: () => owner, crmObject: value => value, crmMessage: err => err.message,
-      crmCall: async path => { assert.equal(path, '/sales/me/mobile-release/ios'); return new Obj({ latestBuild: 226, minimumBuild: minimum, installUrl: url }) } },
-    './config.uts': { workbenchPlatform: () => 'ios' },
-    '../uni_modules/uts-openSchema': { openSchema: value => opened.push(value) },
+function releaseFixture(storage = new Map()) {
+  const state = { installed: 225, page:'pages/login/login', minimum:224, latest:226, mode:'RECOMMENDED', offline:false }
+  const previous=[], opened=[], notices=[], requests=[]
+  const installUrl='https://example.org/workbench'
+  class ReleaseJson extends Obj {
+    getJSON(key) { return this.data[key] == null ? null : new ReleaseJson(this.data[key]) }
+    toJSON() { return this.data }
   }
-  const api = moduleFixture('mobile-release.uts', { require: name => modules[name], uni: {
-    getAppBaseInfo: () => ({ appVersionCode: installed }), showModal: modal => prompts.push(modal), showToast: toast => toasts.push(toast.title),
-  } })
-  await api.checkMobileRelease()
-  assert.equal(prompts[0].title, '更新销售工作台')
-  await api.checkMobileRelease()
-  assert.equal(prompts.length, 1)
-  minimum = 226
-  await api.checkMobileRelease(true)
-  assert.equal(prompts[1].title, '需要更新销售工作台')
-  prompts[1].success({ confirm: true })
-  owner = 'employee-B'
-  prompts[0].success({ confirm: true })
-  assert.deepEqual(opened, [url])
-  installed = '226'
-  await api.checkMobileRelease(true)
-  assert.deepEqual(toasts, ['当前版本可继续使用'])
+  const mods={
+    vue:{ reactive:value=>value },
+    './session.uts':{session:{authenticated:false,restoring:false}},
+    './crm.uts':{ crmOwner:()=>'' },
+    './config.uts':{workbenchPlatform:()=>'ios',appEnvironment:{gatewayOrigin:'https://service.example.org'}},
+    './json.uts':{rawJsonDataType:()=>'text',parseApiJson:value=>new ReleaseJson(JSON.parse(value))},
+    '../uni_modules/uts-openSchema':{openSchema:value=>opened.push(value)}
+  }
+  const api=moduleFixture('mobile-release.uts',{require:name=>mods[name],getCurrentPages:()=>[...previous,state.page].map(route=>({route})),uni:{
+    getAppBaseInfo:()=>({appVersionCode:String(state.installed)}),
+    getStorageSync:key=>storage.get(key)||'',setStorageSync:(key,value)=>storage.set(key,value),
+    reLaunch:opts=>{previous.length=0;state.page=opts.url.slice(1);opts.complete?.({})},
+    navigateTo:opts=>{previous.push(state.page);state.page=opts.url.slice(1);opts.complete?.({})},
+    navigateBack:opts=>{state.page=previous.pop();opts.complete?.({})},showToast:m=>notices.push(m.title),
+    request:opts=>{
+      requests.push(opts.url)
+      if(state.offline){opts.fail({});return}
+      opts.success({statusCode:200,data:JSON.stringify({code:'OK',data:{minimumBuild:state.minimum,latestBuild:state.latest,
+        installUrl,notes:'',optionalUpdateMode:state.mode}})})
+    }
+  }})
+  return {api,state,storage,previous,opened,notices,requests,installUrl}
+}
+
+test('required release gates a logged-out launch, return from installer, cold offline launch and server rollback',async()=>{
+  const f=releaseFixture();f.state.minimum=226
+  await f.api.checkMobileRelease()
+  assert.equal(f.state.page,'pages/mobile-update/mobile-update');assert.equal(f.previous.length,0)
+  assert.deepEqual(f.requests,['https://service.example.org/api/v1/sales/mobile-release/ios'])
+  f.api.cancelOptionalUpdate();assert.equal(f.state.page,'pages/mobile-update/mobile-update')
+  f.api.installUpdate();assert.deepEqual(f.opened,[f.installUrl])
+  await f.api.checkMobileRelease();assert.equal(f.state.page,'pages/mobile-update/mobile-update')
+  const next=releaseFixture(f.storage);next.state.offline=true;await next.api.checkMobileRelease()
+  assert.equal(next.state.page,'pages/mobile-update/mobile-update')
+  next.state.offline=false;next.state.minimum=225;next.state.mode='SILENT';await next.api.checkMobileRelease()
+  assert.equal(next.state.page,'pages/login/login');assert.equal(next.previous.length,0)
+  const installed=releaseFixture(f.storage);installed.state.installed=226;await installed.api.checkMobileRelease()
+  assert.equal(installed.state.page,'pages/login/login')
+  const page=fs.readFileSync(path.join(__dirname,'../app/pages/mobile-update/mobile-update.uvue'),'utf8')
+  assert.match(page,/>立即更新<\/button>/);assert.match(page,/<button v-if="!releaseGate.required".*>取消<\/button>/);assert.match(page,/if \(releaseGate.required\) return true/)
+})
+
+test('recommended update can be dismissed across relaunch, silent updates only open on explicit request',async()=>{
+  const f=releaseFixture()
+  await f.api.checkMobileRelease();assert.equal(f.state.page,'pages/mobile-update/mobile-update');assert.equal(f.api.releaseGate.required,false)
+  f.api.cancelOptionalUpdate();assert.equal(f.state.page,'pages/login/login')
+  const next=releaseFixture(f.storage);await next.api.checkMobileRelease();assert.equal(next.state.page,'pages/login/login')
+  const silent=releaseFixture();silent.state.latest=227;silent.state.mode='SILENT'
+  await silent.api.checkMobileRelease();assert.equal(silent.state.page,'pages/login/login')
+  await silent.api.checkMobileRelease(true);assert.equal(silent.state.page,'pages/mobile-update/mobile-update')
+  silent.api.installUpdate();assert.deepEqual(silent.opened,[silent.installUrl]);assert.equal(silent.state.page,'pages/login/login')
+  await next.api.checkMobileRelease(true);next.state.minimum=226;await next.api.checkMobileRelease(true)
+  assert.equal(next.api.releaseGate.required,true);assert.equal(next.previous.length,0)
 })
 
 test('work starts recheck location even with saved coordinates and after a token refresh', () => {
   for (const platform of ['android', 'ios', 'harmony']) {
     const f = apiFixture()
     f.config.workbenchPlatform = () => platform
-    const submit = path => f.api.requestApi(path, 'POST', new Obj({location: {latitude: 30, longitude: 120}}), () => {}, error => f.errors.push(error))
+    f.device.scope='foreground'
+    f.api.requestApi('/sales/work-days/check-in','POST',new Obj({}),()=>{},error=>f.errors.push(error))
+    assert.match(f.errors.pop(),/始终允许/); assert.equal(f.requests.length,0)
+    f.device.scope='always'
+    const submit = path => f.api.requestApi(path, 'POST', new Obj({location: {latitude: 30, longitude: 120}, checkout: {idempotencyKey: 'checkout'}}), () => {}, error => f.errors.push(error))
     f.device.authorization = 'denied'
     for (const path of ['/sales/work-days/check-in', '/sales/work-days/day/resume', '/sales/work/store-visits', '/sales/me/visits']) submit(path)
     assert.equal(f.errors.length, 4)
@@ -413,8 +457,10 @@ test('work starts recheck location even with saved coordinates and after a token
     submit('/sales/work/store-visits')
     assert.equal(f.requests.length, 0)
     assert.match(f.errors.at(-1), /麦克风/)
-    submit('/sales/work-days/check-in')
-    assert.equal(f.requests.pop().header['X-Workbench-Build'], '225')
+    for (const path of ['/sales/work-days/check-in','/sales/work-days/day/check-out','/sales/me/visits/id/check-out','/sales/me/visits/id/complete']) submit(path)
+    assert.equal(f.requests.length,0)
+    for (const path of ['/sales/me/visits/id/interrupt','/sales/me/visits/id/cancel','/sales/work-days/day/interruptions']) submit(path)
+    assert.equal(f.requests.splice(0).length,3)
     f.device.microphone = 'authorized'
     submit('/sales/work/store-visits')
     assert.equal(f.requests[0].header['X-Workbench-Platform'], platform)
@@ -424,6 +470,21 @@ test('work starts recheck location even with saved coordinates and after a token
     f.rotate()
     assert.equal(f.requests.length, 1)
     submit('/sales/me/visits/visit/complete')
+    assert.equal(f.requests.length, 1)
+    f.api.requestApi('/sales/me/visits/visit/complete','POST', new Obj({result:{},checkout:null}),()=>{},error=>f.errors.push(error))
     assert.equal(f.requests.length, 2)
   }
+})
+
+test('work request receipts correlate the HTTP decision without capturing coordinates or messages', () => {
+  const f = apiFixture()
+  f.api.requestApi('/sales/work/store-visits', 'POST', {requestId:'crm-m1b2c3d4-1234abc', longitude:120}, () => {}, () => {})
+  f.requests[0].success({statusCode:409, data:JSON.stringify({code:'CRM_STORE_VISIT_OUTSIDE_RADIUS',
+    requestId:'fea1eac26425402788a70dab93085921', message:'internal private message'})})
+  assert.deepEqual(JSON.parse(JSON.stringify(f.diagnostics)), [['VISIT_ENTRY','HTTP_FAILED',{
+    durationMs:0,operationId:'crm-m1b2c3d4-1234abc',httpStatus:409,requestId:'fea1eac26425402788a70dab93085921',
+    serviceCode:'CRM_STORE_VISIT_OUTSIDE_RADIUS', reason:'REJECTED'}]])
+  f.api.requestApi('/sales/me/work-diagnostics', 'POST', {}, () => {}, () => {})
+  f.requests[1].fail({errMsg:'timeout'})
+  assert.equal(f.diagnostics.length,1)
 })

@@ -25,10 +25,11 @@ export function workbenchPeriod(mode: string, today: string, month: string = '')
 
 export function workbenchMoney(amount: number | null): string {
   if (amount == null || !Number.isFinite(amount!)) return '—'
-  const parts = amount!.toFixed(2).split('.')
+  const sign = amount! < 0 ? '-' : ''
+  const parts = Math.abs(amount!).toFixed(2).split('.')
   let digits = parts[0]; let grouped = ''
   while (digits.length > 3) { grouped = ',' + digits.substring(digits.length - 3) + grouped; digits = digits.substring(0, digits.length - 3) }
-  return digits + grouped + (parts[1] == '00' ? '' : '.' + parts[1])
+  return sign + digits + grouped + (parts[1] == '00' ? '' : '.' + parts[1])
 }
 export function workbenchStatus(code: string): string {
   if (code == 'UNPAID') return '待回款'

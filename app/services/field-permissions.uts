@@ -1,0 +1,107 @@
+import { crmCall, crmId, crmOwner } from './crm.uts'
+import { fieldStorageScope } from './field-storage.uts'
+import { deviceLocationServiceEnabled, workLocationScope } from './location.uts'
+import { session } from './session.uts'
+
+type DevicePermissions = { enabled: boolean, location: string, microphone: string, scope: string }
+type Episode = { kind: string, id: string, day: string, segment: string, start: number, end: number }
+type PermissionLog = { day: string, segment: string, until: number, offset: number, sawGrant: boolean, open: Episode[], pending: Episode[] }
+let storage = ''
+let state: PermissionLog | null = null
+let sending = false
+let retryAt = 0
+
+function localLog(): PermissionLog | null {
+  if (!session.authenticated) return null
+  const key = fieldStorageScope() + '|permissions.v1'
+  if (storage != key || state == null) {
+    const raw = uni.getStorageSync(key)
+    state = typeof raw == 'string' && (raw as string).length > 0 ? JSON.parse<PermissionLog>(raw as string) : null
+    if (state == null) state = { day: '', segment: '', until: 0, offset: 0, sawGrant: false, open: [] as Episode[], pending: [] as Episode[] } as PermissionLog
+    storage = key; retryAt = 0
+  }
+  return state
+}
+function persist(log: PermissionLog): void { uni.setStorageSync(storage, JSON.stringify(log)) }
+export function bindPermissionSession(day: string, segment: string, until: number, offset: number): void {
+  const log = localLog()
+  if (log == null) return
+  if (log.segment == segment && log.day == day && log.until == until && Math.abs(log.offset - offset) < 1000) return
+  if (log.segment != segment) { log.open = [] as Episode[]; log.sawGrant = false }
+  log.day = day; log.segment = segment; log.until = until; log.offset = offset
+  persist(log)
+}
+function update(log: PermissionLog, kind: string, missing: boolean, recovered: boolean, now: number): boolean {
+  const index = log.open.findIndex((e: Episode): boolean => e.kind == kind)
+  if (index < 0 && missing) {
+    const event = { kind, id: crmId(), day: log.day, segment: log.segment, start: now, end: 0 } as Episode
+    log.open.push(event)
+    // Native JSON encoders can represent a repeated reference as null. Persist independent values.
+    log.pending.push({ kind, id: event.id, day: event.day, segment: event.segment, start: now, end: 0 } as Episode)
+    return true
+  }
+  if (index >= 0 && recovered) {
+    const event = log.open[index]
+    log.pending.push({ kind, id: event.id, day: event.day, segment: event.segment, start: event.start, end: Math.max(event.start,now) } as Episode)
+    log.open.splice(index,1)
+    return true
+  }
+  return false
+}
+// #ifdef APP
+function readDevicePermissions(): DevicePermissions | null {
+  try {
+    const auth = uni.getAppAuthorizeSetting()
+    const enabled = deviceLocationServiceEnabled()
+    const scope = enabled && auth.locationAuthorized == 'authorized' ? workLocationScope() : 'none'
+    return { enabled, location: auth.locationAuthorized, microphone: auth.microphoneAuthorized, scope } as DevicePermissions
+  } catch (_) { return null }
+}
+// #endif
+// A denied authorization, a disabled OS location switch and a missing GPS fix are distinct observations.
+export function observeFieldPermissions(fixAt: number = 0): void {
+  // #ifdef APP
+  const log = localLog()
+  if (log == null || log.day.length == 0 || log.segment.length == 0) return
+  const now = Date.now() + log.offset
+  if (log.until > 0 && now >= log.until) return
+  const snapshot = readDevicePermissions()
+  if (snapshot == null) return
+  const enabled = snapshot.enabled
+  const granted = snapshot.location == 'authorized'
+  const denied = enabled && snapshot.location == 'denied'
+  const usable = enabled && granted && fixAt > 0 && Math.abs(Date.now() - fixAt) <= 30000
+  let changed = false
+  for (const kind of ['LOCATION_PERMISSION_REVOKED','LOCATION_NOT_AUTHORIZED','LOCATION_SERVICE_DISABLED']) {
+    const missing = kind == 'LOCATION_SERVICE_DISABLED' ? !enabled :
+      denied && (log.sawGrant ? kind == 'LOCATION_PERMISSION_REVOKED' : kind == 'LOCATION_NOT_AUTHORIZED')
+    const existing = log.open.find((e: Episode): boolean => e.kind == kind)
+    if (update(log,kind,missing,usable && existing != null && fixAt + log.offset >= existing!.start,now)) changed = true
+  }
+  const scope = snapshot.scope
+  const background = log.open.find((e: Episode): boolean => e.kind == 'LOCATION_FOREGROUND_ONLY')
+  if (update(log,'LOCATION_FOREGROUND_ONLY',scope == 'foreground',scope == 'always' && usable && background != null && fixAt + log.offset >= background!.start,now)) changed = true
+  if (update(log,'MICROPHONE_PERMISSION_DENIED',snapshot.microphone == 'denied',snapshot.microphone == 'authorized',now)) changed = true
+  if (enabled && granted && !log.sawGrant) { log.sawGrant = true; changed = true }
+  if (changed) persist(log)
+  // #endif
+}
+export async function flushPermissionReports(): Promise<void> {
+  const log = localLog()
+  if (log == null || log.pending.length == 0 || sending || Date.now() < retryAt) return
+  const owner = crmOwner()
+  sending = true
+  try {
+    while (owner == crmOwner() && log.pending.length > 0) {
+      const event = log.pending[0]
+      await crmCall('/sales/work-days/' + event.day + '/interruptions','POST',{
+        idempotencyKey: event.id + (event.end > 0 ? '-recovered' : '-observed'),
+        interruptionType: event.kind, locationSessionId: event.segment, episodeId: event.id,
+        startedAt: new Date(event.start).toISOString(), endedAt: event.end == 0 ? null : new Date(event.end).toISOString()
+      } as UTSJSONObject)
+      if (owner != crmOwner() || log != state) return
+      log.pending.shift(); persist(log)
+    }
+  } catch (_) { retryAt = Date.now() + 15000 }
+  finally { sending = false }
+}

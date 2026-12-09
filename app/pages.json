@@ -7,6 +7,10 @@
       }
     },
     {
+      "path": "pages/mobile-update/mobile-update",
+      "style": { "navigationStyle": "custom", "disableSwipeBack": true }
+    },
+    {
       "path": "pages/home/home",
       "style": {
         "navigationBarTitleText": "工作台",

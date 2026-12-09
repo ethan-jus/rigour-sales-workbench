@@ -369,3 +369,53 @@ test('home preloading is restricted by current login and permissions', () => {
   s.preloadCommerceLists()
   assert.equal(h.requests.length, 1)
 })
+
+test('switching account before a page reload cannot display or save the previous account’s cart and records',()=>{
+ const h=harness(),s=h.service
+ s.selectOrderCustomer(customer());s.addToCart(product(),2)
+ s.commerce.customers.push(customer());s.commerce.products.push(product())
+ s.commerce.orders.push({id:'old-order'})
+ const previous=new Map(h.files)
+ h.session.userId='u2';h.session.revision++
+ assert.equal(s.saveCheckout('B 地址','新账号'),false)
+ assert.equal(s.currentDraft(),null);assert.equal(s.cartQuantity(),0);assert.equal(s.saveDrafts(),false)
+ assert.equal(s.findCustomer('1'),null);assert.equal(s.findProduct('p1'),null);assert.equal(s.findOrder('old-order'),null)
+ assert.deepEqual(h.files,previous)
+ h.session.userId='u1';s.loadDrafts()
+ assert.equal(s.currentDraft()?.note??'','')
+})
+
+for (const [load,label,permission] of [['loadOrders','orderTotalLabel','order:read'],['loadCustomers','customerTotalLabel','crm:customer:read']]) {
+ test(load+' shows unknown until a successful response and never labels a network or permission failure as zero',()=>{
+  const h=harness(),s=h.service
+  assert.equal(s[label](),'—')
+  s[load]();assert.equal(s[label](),'—')
+  h.requests.at(-1)[3](new JsonObject({data:{total:1,items:[{id:'701'}]}}))
+  assert.equal(s[label](),'1');s[load]();h.requests.at(-1)[4]('网络连接失败');assert.equal(s[label](),'—')
+  s[load]();h.requests.at(-1)[3](new JsonObject({data:{total:0,items:[]}}));assert.equal(s[label](),'0')
+  h.session.permissions=h.session.permissions.filter(p=>p!==permission);assert.equal(s[label](),'—')
+ })
+}
+test('creating a shopping draft requires access to the ordering accounts and the product catalog',()=>{
+ const h=harness();const all=[...h.session.permissions]
+ for (const missing of ['crm:customer:read','erp:product:read']) {
+   h.session.permissions=all.filter(permission=>permission!==missing)
+   assert.equal(h.service.selectOrderCustomer(customer()),false)
+   assert.equal(h.files.size,0)
+ }
+ h.session.permissions=all;assert.equal(h.service.selectOrderCustomer(customer()),true)
+})
+
+for(const [kind,load,find] of [['customers','loadCustomers','findCustomer'],['products','loadProducts','findProduct'],['orders','loadOrders','findOrder']]) {
+ test(kind+' reject incomplete or malformed list receipts without presenting a stale row or total',()=>{
+  const h=harness(),s=h.service
+  for(const invalid of [{total:1},{total:1,items:[{id:Number.MAX_SAFE_INTEGER+1}]},{items:[{id:'new'}]}]){
+   s[load]();h.requests.at(-1)[3](new JsonObject({data:{total:2,items:[{id:'old'}]}}))
+   assert.equal(s[find]('old').id,'old')
+   if(kind==='orders')s[load]('','',true);else s[load]('',true)
+   h.requests.at(-1)[3](new JsonObject({data:invalid}))
+   assert.equal(s.commerce[kind].length,0);assert.equal(s.commerce[kind+'Total'],0)
+   assert.ok(s.commerce[kind+'Error'].length>0);assert.equal(s[find]('old'),null)
+  }
+ })
+}

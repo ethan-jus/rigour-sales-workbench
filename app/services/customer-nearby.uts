@@ -2,9 +2,9 @@ import { requestDeviceLocation, DeviceLocation } from './location.uts'
 import { crmCall, crmObject, crmStore, crmValidateCount, crmOwner, crmRecentVisitLocation, CrmVisitLocation } from './crm.uts'
 import { readCustomerSnapshot, refreshCustomerSnapshot } from './customer-cache.uts'
 import { CustomerRow, customerStoreRow, customerHistoryRow, customerPeriodQuery } from './customer-workbench.uts'
-import { appEnvironment } from './config.uts'
 
 export type NearbyOrigin = { gpsLongitude: number, gpsLatitude: number, gcjLongitude: number, gcjLatitude: number }
+export type NearbyFix = { origin: NearbyOrigin, visit: CrmVisitLocation }
 export type NearbyPage = { items: CustomerRow[], total: number, cursor: string, origin: NearbyOrigin }
 export function nearbyDistance(lng: number, lat: number, targetLng: number, targetLat: number): number {
   const rad = Math.PI / 180; const a = Math.sin((lat - targetLat) * rad / 2); const b = Math.sin((lng - targetLng) * rad / 2)
@@ -36,31 +36,40 @@ export function customerNearbyOriginSnapshot(): NearbyOrigin | null {
   const data = readCustomerSnapshot(originSnapshotKey)
   return data == null ? null : parseOrigin(data)
 }
-export function customerNearbyVisitLocation(): CrmVisitLocation | null {
-  const data = readCustomerSnapshot(originSnapshotKey)
-  if (data == null) return null
+function visitLocation(data: UTSJSONObject): CrmVisitLocation | null {
   const origin = parseOrigin(data)
-  const point = { owner: crmOwner(), requestedAt: data.getNumber('requestedAt') ?? 0, receivedAt: data.getNumber('receivedAt') ?? 0,
+  const point = { owner: crmOwner(), requestedAt: data.getNumber('requestedAt') ?? 0, observedAt: data.getNumber('observedAt') ?? 0, receivedAt: data.getNumber('receivedAt') ?? 0,
     location: { longitude: origin.gcjLongitude, latitude: origin.gcjLatitude, accuracyMeters: data.getNumber('accuracyMeters'), source: 'APP_NATIVE' } as UTSJSONObject } as CrmVisitLocation
   return crmRecentVisitLocation(point) == null ? null : point
 }
-export async function customerNearbyLocation(kind: string, force: boolean = false): Promise<NearbyOrigin> {
-  const cached = force ? null : customerNearbyVisitLocation()
+export function customerNearbyVisitLocation(): CrmVisitLocation | null {
+  const data = readCustomerSnapshot(originSnapshotKey)
+  return data == null ? null : visitLocation(data)
+}
+async function collectNearbyLocation(kind: string, maximumAccuracy: number | null): Promise<UTSJSONObject> {
+  const account = crmOwner()
+  const point = await new Promise<DeviceLocation>((resolve, reject) => { requestDeviceLocation((p: DeviceLocation) => resolve(p), (message: string) => reject(new Error(message)), 12000, maximumAccuracy) })
+  if (account != crmOwner()) throw new Error('账号已变更，请重新进入作业')
+  const result = crmObject(await crmCall('/crm/stores/nearby/origin?view=' + (kind == 'PUBLIC' ? 'PUBLIC' : 'MINE') + pointQuery(point.longitude, point.latitude)))
+  parseOrigin(result)
+  result['accuracyMeters'] = point.accuracy; result['requestedAt'] = point.requestedAt; result['observedAt'] = point.observedAt; result['receivedAt'] = point.receivedAt
+  return result
+}
+export async function customerNearbyFreshFix(kind: string, maximumAccuracy: number | null = null): Promise<NearbyFix> {
+  const data = await refreshCustomerSnapshot(originSnapshotKey, (): Promise<UTSJSONObject> => collectNearbyLocation(kind, maximumAccuracy), '', true)
+  const point = visitLocation(data)
+  if (point == null || crmRecentVisitLocation(point, maximumAccuracy) == null) throw new Error('未取得新的准确位置，请重新定位')
+  return { origin: parseOrigin(data), visit: point } as NearbyFix
+}
+export async function customerNearbyLocation(kind: string, force: boolean = false, maximumAccuracy: number | null = null): Promise<NearbyOrigin> {
+  if (force) return (await customerNearbyFreshFix(kind, maximumAccuracy)).origin
+  const cached = customerNearbyVisitLocation()
   // Use collection age, not cache-write age; renew with headroom before the 30s visit limit.
   if (cached != null && Date.now() - cached.requestedAt < 15000) {
     const origin = customerNearbyOriginSnapshot()
     if (origin != null) return origin
   }
-  const data = await refreshCustomerSnapshot(originSnapshotKey, async (): Promise<UTSJSONObject> => {
-    const point = await new Promise<DeviceLocation>((resolve, reject) => { requestDeviceLocation((p: DeviceLocation) => resolve(p), (message: string) => reject(new Error(message)), 3000) })
-    if (point.accuracy != null && point.accuracy! > 200) throw new Error('当前定位精度不足，请到开阔位置重试')
-    const normalizeStartedAt = Date.now()
-    const result = crmObject(await crmCall('/crm/stores/nearby/origin?view=' + (kind == 'PUBLIC' ? 'PUBLIC' : 'MINE') + pointQuery(point.longitude, point.latitude)))
-    parseOrigin(result)
-    result['accuracyMeters'] = point.accuracy; result['requestedAt'] = point.requestedAt; result['receivedAt'] = point.receivedAt
-    if (appEnvironment.environment == 'development') console.log('[DEV CUSTOMER LOCATION] deviceMs=' + (point.receivedAt - point.requestedAt).toString() + ' normalizeMs=' + (Date.now() - normalizeStartedAt).toString() + ' ageMs=' + (Date.now() - point.requestedAt).toString())
-    return result
-  })
+  const data = await refreshCustomerSnapshot(originSnapshotKey, (): Promise<UTSJSONObject> => collectNearbyLocation(kind, maximumAccuracy))
   return parseOrigin(data)
 }
 function nearbyPath(kind: string, from: string, to: string, keyword: string, relation: string, filters: string): string {
@@ -93,6 +102,6 @@ export async function customerNearbyList(kind: string, from: string, to: string,
     const result = crmObject(await crmCall(path))
     nearbyPage(result, kind)
     return result
-  }, cursor.length == 0 ? selection : path)
+  }, cursor.length == 0 ? selection : path, kind == 'MINE')
   return nearbyPage(data, kind)
 }

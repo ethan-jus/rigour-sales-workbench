@@ -1,3 +1,15 @@
 export function requestVisitRecordPermission(result: (allowed: boolean) => void): void {
   RigourMicrophone.request(result)
 }
+
+export function voiceSampleDurationMs(path: string): number { return RigourMicrophone.sampleDurationMs(path) }
+
+@UTSJS.keepAlive
+export function startVisitInput(key: string, owner: string, visit: string, offset: number | null, segmentMs: number, event: (stage: string, detail: string, durationMs: number) => void): void {
+  RigourVisitRecorder.shared.start(key, owner, visit, offset, segmentMs, event)
+}
+export function stopVisitInput(key: string): void { RigourVisitRecorder.shared.stop(key) }
+export function pauseVisitInput(key: string): void { RigourVisitRecorder.shared.pause(key) }
+export function resumeVisitInput(key: string): void { RigourVisitRecorder.shared.resume(key) }
+export function refreshVisitInput(key: string): void { RigourVisitRecorder.shared.refresh(key) }
+export function retryVisitAudioSave(key: string): void { RigourVisitRecorder.shared.retrySave(key) }

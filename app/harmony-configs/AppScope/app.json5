@@ -1,0 +1,8 @@
+{
+  "app": {
+    "bundleName": "com.rigour.workbench",
+    "vendor": "北京瑞盖文化传媒有限公司",
+    "icon": "$media:layered_image",
+    "label": "$string:sales_app_name"
+  }
+}

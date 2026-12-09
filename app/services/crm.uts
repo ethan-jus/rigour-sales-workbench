@@ -1,3 +1,4 @@
+import { recordWorkDiagnostic } from './work-diagnostics.uts'
 import { session } from './session.uts'
 import { requestApi, apiErrorMessage } from './api.uts'
 import { requestSalesApi } from './sales-profile.uts'
@@ -10,7 +11,7 @@ export type CrmWecomRelation = { employeeId: string, employeeName: string, statu
 export type CrmContact = { id: string, name: string, role: string, primary: boolean, status: string, revision: number, personRevision: number, methods: CrmMethod[], wecomRelations: CrmWecomRelation[], wecom: boolean, hasPhone: boolean, relationText: string }
 export type CrmPage = { items: CrmStore[], total: number, cursor: string }
 export type CrmVisit = { visitId: string, captureId: string, storeId: string, ownershipId: string }
-export type CrmVisitLocation = { owner: string, requestedAt: number, receivedAt: number, location: UTSJSONObject }
+export type CrmVisitLocation = { owner: string, requestedAt: number, observedAt: number, receivedAt: number, location: UTSJSONObject }
 export type CrmVisitRecord = { id: string, captureId: string, ownershipId: string, salespersonId: string, status: string, visitedAt: string, reviewReason: string }
 
 const mutationKeys = new Map<string, string>()
@@ -43,12 +44,12 @@ export function crmValidatePage(data: UTSJSONObject): void {
     if (row == null || typeof row != 'object' || Array.isArray(row) || (row.getString('id') ?? '').trim().length == 0) throw new Error('服务返回的客户资料不完整，请刷新重试')
   }
 }
-export function crmDisplayRead(path: string, validate: (data: UTSJSONObject) => void): Promise<UTSJSONObject> {
+export function crmDisplayRead(path: string, validate: (data: UTSJSONObject) => void, force: boolean = false): Promise<UTSJSONObject> {
   return refreshCustomerSnapshot(path, async (): Promise<UTSJSONObject> => {
     const data = crmObject(await crmCall(path))
     validate(data)
     return data
-  })
+  }, '', force)
 }
 export async function crmMutation(path: string, method: string, body: UTSJSONObject): Promise<UTSJSONObject> {
   const owner = crmOwner()
@@ -107,7 +108,7 @@ export function crmListSnapshot(view: string, keyword: string, filters: string =
   return data == null ? null : crmPage(data)
 }
 export async function crmList(view: string, keyword: string, cursor: string = '', filters: string = ''): Promise<CrmPage> {
-  return crmPage(await crmDisplayRead(crmListPath(view, keyword, cursor, filters), (data: UTSJSONObject) => { crmValidatePage(data) }))
+  return crmPage(await crmDisplayRead(crmListPath(view, keyword, cursor, filters), (data: UTSJSONObject) => { crmValidatePage(data) }, view == 'MINE'))
 }
 export async function crmDetail(id: string, view: string = 'MINE'): Promise<CrmStore> { return crmStore(crmObject(await crmCall('/crm/stores/' + encodeURIComponent(id) + '?view=' + encodeURIComponent(view)))) }
 export async function crmContacts(store: string): Promise<CrmContact[]> {
@@ -124,11 +125,15 @@ export async function crmVisitRecords(store: string): Promise<CrmVisitRecord[]> 
   return ((response['data'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]).map((row: UTSJSONObject): CrmVisitRecord => ({ id: row.getString('id') ?? '', captureId: row.getString('captureRef') ?? '', ownershipId: row.getString('ownershipId') ?? '', salespersonId: row.getString('salespersonId') ?? '', status: row.getString('status') ?? '', visitedAt: row.getString('visitedAt') ?? '', reviewReason: row.getString('reviewReason') ?? '' } as CrmVisitRecord))
 }
 export function crmVisitStatus(value: string): string {
+  if (value == 'CANCELLED') return '已取消'
+  if (value == 'CHECKED_OUT') return '已结束'
   if (value == 'IN_PROGRESS') return '拜访进行中'
   if (value == 'SUBMITTED' || value == 'PROCESSING') return '自动核验中'
   if (value == 'INSUFFICIENT') return '证据不足'
   if (value == 'ERROR') return '处理异常'
   if (value == 'APPEALED') return '申诉处理中'
+  if (value == 'VISITED') return '拜访'
+  if (value == 'COMMUNICATED') return '沟通'
   if (value == 'EFFECTIVE') return '有效拜访'
   if (value == 'INVALID') return '未通过核验'
   if (value == 'VOID') return '已撤销有效认定'
@@ -144,6 +149,7 @@ export function crmVisitReason(value: string): string {
     if (code == 'AI_REVIEW_REQUIRED' || code == 'AI_LOW_CONFIDENCE') return '内容核验证据不足'
     if (code == 'DWELL_TOO_SHORT') return '停留时间不足'
     if (code == 'STOREFRONT_PHOTO_MISSING') return '现场照片不足'
+    if (code == 'PERMISSION_LOST') return '作业权限中断，拜访已异常结束'
     if (code == 'WORK_DAY_CUTOFF') return '作业日已截止，拜访未结束'
     if (code == 'VISIT_TIME_INVALID') return '到店或离店时间待核实'
     if (code == 'RESULT_MISSING') return '拜访结果未提交'
@@ -174,17 +180,79 @@ export function crmTime(value: string): string {
     return (d.getUTCMonth() + 1).toString().padStart(2, '0') + '-' + d.getUTCDate().toString().padStart(2, '0') + ' ' + d.getUTCHours().toString().padStart(2, '0') + ':' + d.getUTCMinutes().toString().padStart(2, '0')
   } catch (e) { return '暂无' }
 }
+export function crmClaimAvailableAt(cooldown: string): string {
+  if (cooldown.trim().length == 0) return ''
+  try {
+    const time = Date.parse(cooldown)
+    if (!Number.isFinite(time) || time <= 0) return ''
+    // Show the first whole second at or after the server's deadline.
+    const second = Math.floor(time / 1000) + (time % 1000 > 0 || /\.0*[1-9]/.test(cooldown) ? 1 : 0)
+    return new Date(second * 1000 + 8 * 3600000).toISOString().substring(0, 19).replace('T', ' ')
+  } catch (_) { return '' }
+}
+export function crmClaimMessage(reason: string, cooldown: string): string {
+  if (reason.length == 0) return ''
+  if (reason == '本人冷却中') {
+    const available = crmClaimAvailableAt(cooldown)
+    return '本人认领冷却中' + (available.length > 0 ? '\n可再次认领：' + available + '（北京时间）\n页面会在到期后重新核对。门店仍在公海且状态正常时可认领。' : '\n暂未取得冷却结束时间，请刷新重试或联系管理员。')
+  }
+  if (reason == '门店资料待完善') return reason + '\n请联系管理员补全门店定位和所属区县后再认领。'
+  if (reason == '账号尚未关联有效员工') return reason + '\n请联系管理员核对账号与在职员工的关联。'
+  return reason
+}
 export function crmMessage(error: any): string { return error instanceof Error ? error.message : '操作未完成，请刷新重试' }
+export function crmPoolReviewAt(store: CrmStore): number {
+  let timestamp = ''
+  if (store.pool == 'PRIVATE' && store.holdReason.length == 0) timestamp = store.deadline
+  if (store.pool == 'PUBLIC' && store.claimBlocked == '本人冷却中') timestamp = store.cooldown
+  if (timestamp.length == 0) return 0
+  try { const time = Date.parse(timestamp); return Number.isFinite(time) ? time : 0 } catch (_) { return 0 }
+}
+export async function crmClaimStore(id: string, revision: number, current: () => boolean): Promise<void> {
+  const account = crmOwner()
+  try {
+    const store = await crmDetail(id, 'PUBLIC')
+    if (account != crmOwner() || !current()) throw new Error('操作已取消')
+    if (store.claimBlocked.length > 0) throw new Error(crmClaimMessage(store.claimBlocked, store.cooldown))
+    if (store.id != id || store.pool != 'PUBLIC' || store.revision <= 0 || store.revision != revision) throw new Error('门店状态已变化，请核对后再认领')
+    await crmMutation('/crm/stores/' + encodeURIComponent(id) + '/claim', 'POST', { revision: revision } as UTSJSONObject)
+  } catch (e) {
+    if (account == crmOwner() && current()) invalidateCustomerCache()
+    throw e
+  }
+}
 
-export async function crmLocation(maximumAccuracy: number | null = null, accuracyTimeoutMs: number = 12000): Promise<UTSJSONObject> {
+export async function normalizeFieldFix(longitude: number, latitude: number, coordinateSystem: string, accuracy: number): Promise<UTSJSONObject> {
   const owner = crmOwner()
-  const point = await new Promise<DeviceLocation>((resolve, reject) => { requestDeviceLocation(resolve, (message) => reject(new Error(message)), accuracyTimeoutMs) })
+  const normalized = crmObject(await crmCall('/sales/work/location/normalize', 'POST', { longitude: longitude, latitude: latitude, coordinateSystem: coordinateSystem } as UTSJSONObject))
+  if (owner != crmOwner()) throw new Error('账号已变更，请重新进入作业')
+  const lng = normalized.getNumber('longitude'); const lat = normalized.getNumber('latitude')
+  if (normalized.getString('coordinateSystem') != 'GCJ02' || lng == null || lat == null || !Number.isFinite(lng!) || !Number.isFinite(lat!) || Math.abs(lng!) > 180 || Math.abs(lat!) > 90) throw new Error('坐标转换未完成，请重试定位')
+  return { longitude: lng!, latitude: lat!, accuracyMeters: accuracy, source: 'APP_NATIVE' } as UTSJSONObject
+}
+export function workFixTimeoutReporter(action: string, context: UTSJSONObject): (summary: UTSJSONObject) => void {
+  const owner = crmOwner()
+  return (summary: UTSJSONObject): void => {
+    if (owner.length == 0 || owner != crmOwner()) return
+    for (const key of ['storeId', 'workDayId', 'visitId', 'operationId']) {
+      if (context[key] != null) summary[key] = context[key]
+    }
+    recordWorkDiagnostic(action, 'FIX_REJECTED', summary)
+  }
+}
+export async function crmLocationEvidence(maximumAccuracy: number | null = null, accuracyTimeoutMs: number = 12000, onTimeout: ((summary: UTSJSONObject) => void) | null = null): Promise<CrmVisitLocation> {
+  const owner = crmOwner()
+  const point = await new Promise<DeviceLocation>((resolve, reject) => { requestDeviceLocation(resolve, (message) => reject(new Error(message)), accuracyTimeoutMs, maximumAccuracy, onTimeout) })
   if (owner.length == 0 || owner != crmOwner()) throw new Error('账号已变更，请重新进入作业')
   if (point.accuracy == null || point.accuracy! <= 0) throw new Error('未取得定位精度，请重新定位')
   if (maximumAccuracy != null && point.accuracy! > maximumAccuracy!) throw new Error('定位误差超过 ' + maximumAccuracy!.toString() + ' 米，请重新定位')
-  const normalized = crmObject(await crmCall('/sales/work/location/normalize', 'POST', { longitude: point.longitude, latitude: point.latitude, coordinateSystem: point.coordinateSystem } as UTSJSONObject))
-  if (normalized.getString('coordinateSystem') != 'GCJ02') throw new Error('坐标转换未完成，请重试定位')
-  return { longitude: normalized.getNumber('longitude'), latitude: normalized.getNumber('latitude'), accuracyMeters: point.accuracy, source: 'APP_NATIVE' } as UTSJSONObject
+  const location = await normalizeFieldFix(point.longitude, point.latitude, point.coordinateSystem, point.accuracy!)
+  if (!Number.isFinite(point.observedAt) || point.observedAt < point.requestedAt || Date.now() - point.observedAt > 30000 || point.observedAt > Date.now()) throw new Error('定位已过期，请重新定位')
+  return { owner, requestedAt: point.requestedAt, observedAt: point.observedAt, receivedAt: point.receivedAt,
+    location } as CrmVisitLocation
+}
+export async function crmLocation(maximumAccuracy: number | null = null, accuracyTimeoutMs: number = 12000): Promise<UTSJSONObject> {
+  return (await crmLocationEvidence(maximumAccuracy, accuracyTimeoutMs)).location
 }
 export async function crmSalesReady(): Promise<void> {
   await new Promise<UTSJSONObject>((resolve, reject) => { requestSalesApi('/sales/me/context', resolve, (message) => reject(new Error(message))) })
@@ -192,13 +260,13 @@ export async function crmSalesReady(): Promise<void> {
 export function crmRecentVisitLocation(point: CrmVisitLocation | null, maximumAccuracy: number | null = null): UTSJSONObject | null {
   if (point == null || point.owner.length == 0 || point.owner != crmOwner()) return null
   const now = Date.now(); const location = point.location
-  if (!Number.isFinite(point.requestedAt) || !Number.isFinite(point.receivedAt) || point.requestedAt <= 0 || point.receivedAt < point.requestedAt || now < point.receivedAt || now - point.requestedAt > 30000) return null
+  if (!Number.isFinite(point.requestedAt) || !Number.isFinite(point.observedAt) || !Number.isFinite(point.receivedAt) || point.requestedAt <= 0 || point.observedAt < point.requestedAt || point.receivedAt < point.observedAt || now < point.receivedAt || now - point.observedAt > 30000) return null
   const accuracy = location.getNumber('accuracyMeters'); const longitude = location.getNumber('longitude'); const latitude = location.getNumber('latitude')
   if (accuracy == null || !Number.isFinite(accuracy!) || accuracy! <= 0 || (maximumAccuracy != null && accuracy! > maximumAccuracy!)) return null
   if (longitude == null || latitude == null || !Number.isFinite(longitude!) || !Number.isFinite(latitude!) || Math.abs(longitude!) > 180 || Math.abs(latitude!) > 90 || location.getString('source') != 'APP_NATIVE') return null
   return location
 }
-export async function crmStartVisit(storeId: string, maximumAccuracy: number | null = null, prepared: CrmVisitLocation | null = null, progress: ((stage: string) => void) | null = null, current: (() => boolean) | null = null, workDayId: string = '', visitPlanId: string = ''): Promise<CrmVisit> {
+export async function crmStartVisit(storeId: string, maximumAccuracy: number | null = null, prepared: CrmVisitLocation | null = null, progress: ((stage: string) => void) | null = null, current: (() => boolean) | null = null, workDayId: string = '', visitPlanId: string = '', diagnosticAction: string = 'VISIT_START'): Promise<CrmVisit> {
   const owner = crmOwner()
   const check = (): void => { if (owner.length == 0 || owner != crmOwner() || (current != null && !current!())) throw new Error('作业已取消，请重新进入门店') }
   check(); if (progress != null) progress!('核对拜访…')
@@ -238,13 +306,22 @@ export async function crmStartVisit(storeId: string, maximumAccuracy: number | n
   const savedRequest = uni.getStorageSync(requestKey)
   let command = savedRequest != null && (savedRequest as string).length > 0 ? JSON.parse<UTSJSONObject>(savedRequest as string) : null
   if (command == null && partialCapture) throw new Error('原签到尚未完成采集创建，请从原设备重试或联系管理员核实')
-  if (command == null) {
-    let location = crmRecentVisitLocation(prepared, maximumAccuracy)
-    if (location == null) { if (progress != null) progress!('获取位置…'); location = await crmLocation(maximumAccuracy, 3000) }
-    check()
-    command = { requestId: crmId(), storeId: storeId, ownershipId: store.ownershipId, workDayId: dayId, location: location, visitPlanId: visitPlanId.length > 0 ? visitPlanId : null } as UTSJSONObject
-    uni.setStorageSync(requestKey, JSON.stringify(command))
+  // A recovered mutation keeps its original request ID but must send a new fix.
+  let fix = prepared
+  let location = command == null ? crmRecentVisitLocation(prepared, maximumAccuracy) : null
+  if (location == null) {
+    if (progress != null) progress!('获取位置…')
+    const context = { storeId, workDayId: dayId } as UTSJSONObject
+    if (command != null) context['operationId'] = command!['requestId']
+    fix = await crmLocationEvidence(maximumAccuracy, command == null ? 3000 : 12000, workFixTimeoutReporter(diagnosticAction, context))
+    location = fix.location
   }
+  check()
+  if (command == null) command = { requestId: crmId(), storeId: storeId, ownershipId: store.ownershipId, workDayId: dayId, location: location, visitPlanId: visitPlanId.length > 0 ? visitPlanId : null } as UTSJSONObject
+  else command['location'] = location
+  uni.setStorageSync(requestKey, JSON.stringify(command))
+  recordWorkDiagnostic(diagnosticAction, 'FIX_ACQUIRED', { storeId, workDayId: dayId, operationId: command!['requestId'],
+    requestedAt: fix!.requestedAt, sampledAt: fix!.observedAt, accuracyMeters: location!['accuracyMeters'] } as UTSJSONObject)
   check(); if (progress != null) progress!('正在进入…')
   try {
     const result = crmObject(await crmCall('/sales/work/store-visits', 'POST', command))
@@ -252,7 +329,7 @@ export async function crmStartVisit(storeId: string, maximumAccuracy: number | n
     return { visitId: result.getString('visitId') ?? '', captureId: result.getString('captureId') ?? '', storeId: storeId, ownershipId: store.ownershipId } as CrmVisit
   } catch (e) {
     // This specific rejection guarantees CRM created no visit; the next attempt needs a fresh fix.
-    if (crmMessage(e) == apiErrorMessage('SALES_VOICE_PROFILE_REQUIRED', 409) || crmMessage(e) == apiErrorMessage('CRM_STORE_VISIT_OUTSIDE_RADIUS', 409) || crmMessage(e) == apiErrorMessage('LOCATION_ACCURACY_INSUFFICIENT', 409)) uni.removeStorageSync(requestKey)
+    if (crmMessage(e) == apiErrorMessage('SALES_VOICE_PROFILE_REQUIRED', 409) || crmMessage(e) == apiErrorMessage('CRM_STORE_VISIT_OUTSIDE_RADIUS', 409) || crmMessage(e) == apiErrorMessage('CRM_STORE_OWNERSHIP_CHANGED', 409) || crmMessage(e) == apiErrorMessage('LOCATION_ACCURACY_INSUFFICIENT', 409)) uni.removeStorageSync(requestKey)
     throw e
   }
 }

@@ -7,8 +7,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP = ROOT / 'app'
 OUT = ROOT / 'outputs/android-local'
 PROJECT = OUT / 'project'
-SDK_NAME = 'Android-uni-app-x-SDK@15075-5.26'
-SDK_SHA = '3a97adb960eb753cc872983fd830e382cf7df7537b764e34b4d9220779a0af8b'
+SDK_NAME = 'Android-uni-app-x-SDK@15236-5.38'
+SDK_SHA = 'e54f598ed9ae24d6d9c6099d574a7c8dd6572162123e94fc838914289c4dadf4'
 SDK = OUT / 'sdk' / SDK_NAME
 PACKAGE = 'com.rigour.workbench'
 ANDROID = pathlib.Path(os.environ.get('ANDROID_HOME', str(pathlib.Path.home() / 'Library/Android/sdk')))
@@ -37,20 +37,20 @@ def certificate(apk):
     if not match: raise RuntimeError('APK signing certificate missing')
     return match.group(1)
 
-def build(install=False):
+def build(install=False, debug_base=False):
     started = time.monotonic()
     signing_path = pathlib.Path(os.environ.get('RIGOUR_SIGNING_CONFIG', str(OUT / 'signing.local.json')))
     signing = json.loads(signing_path.read_text())
     if signing['packagename'] != PACKAGE: raise RuntimeError('Signing config package mismatch')
     if not signing.get('certificateSha256'): raise RuntimeError('Pin the existing release certificate SHA-256 in signing.local.json first')
     version = run(['/usr/libexec/PlistBuddy', '-c', 'Print :CFBundleShortVersionString', CLI.parents[1] / 'Info.plist'], True).strip()
-    if version != '5.26.2026091802': raise RuntimeError('Expected HBuilderX 5.26.2026091802; update SDK and compiler together')
+    if version != '5.38.2026113003': raise RuntimeError('Expected HBuilderX 5.38.2026113003; update SDK and compiler together')
     ENV['JAVA_HOME'] = run(['/usr/libexec/java_home', '-v', '21'], True).strip()
-    archive = OUT / 'Android-uni-app-x-SDK-5.26.zip'
+    archive = OUT / 'Android-uni-app-x-SDK-5.38.zip'
     if not archive.exists():
         print('Downloading pinned official SDK...', flush=True)
         temporary = archive.with_suffix('.download')
-        urllib.request.urlretrieve('https://web-ext-storage.dcloud.net.cn/uni-app-x/sdk/Android/Android-uni-app-x-SDK@15075-5.26.zip', temporary)
+        urllib.request.urlretrieve('https://web-ext-storage.dcloud.net.cn/uni-app-x/sdk/Android/' + SDK_NAME + '.zip', temporary)
         temporary.replace(archive)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != SDK_SHA: raise RuntimeError('Official SDK archive checksum mismatch')
     if not SDK.exists():
@@ -64,7 +64,7 @@ def build(install=False):
     manifest = json.loads((APP / 'manifest.json').read_text())
     if manifest['appid'] != '__UNI__EE5460C' or manifest['uni-app-x']['vapor']: raise RuntimeError('App identity/rendering mode changed')
     config_text = (APP / 'services/config.uts').read_text()
-    if not re.search(r"environment:\s*'production'", config_text) or not re.search(r"gatewayOrigin:\s*'https://scm\.wpbsaedu\.cn'", config_text): raise RuntimeError('Production origin not configured')
+    if not debug_base and (not re.search(r"environment:\s*'production'", config_text) or not re.search(r"gatewayOrigin:\s*'https://scm\.wpbsaedu\.cn'", config_text)): raise RuntimeError('Production origin not configured')
     exported = json.loads((resources / manifest['appid'] / 'www/manifest.json').read_text())
     if exported['version']['code'] != manifest['versionCode']: raise RuntimeError('Export version mismatch')
     # Replace only generated sources/assets, preserving Gradle incremental caches.
@@ -78,6 +78,8 @@ def build(install=False):
     copy(resources / manifest['appid'], PROJECT / 'src/main/assets/apps' / manifest['appid'])
     root = ET.parse(ROOT / 'scripts/android-local/AndroidManifest.xml').getroot()
     application = root.find('application')
+    if debug_base:
+        ET.SubElement(application, 'meta-data', {A + 'name': 'DCLOUD_DEBUG', A + 'value': 'true'})
     extension = ET.parse(APP / 'AndroidManifest.xml').getroot()
     for node in extension:
         if node.tag == 'application':
@@ -108,6 +110,7 @@ def build(install=False):
     ET.ElementTree(root).write(PROJECT / 'src/main/AndroidManifest.xml', encoding='utf-8', xml_declaration=True)
     base = ['uts-runtime', 'app-common', 'app-runtime', 'breakpad-build', 'dcloud-layout', 'framework', 'uni-exit', 'uni-getAccessibilityInfo', 'uni-getDeviceInfo', 'uni-getSystemInfo', 'uni-getSystemSetting', 'uni-rpx2px', 'uni-theme', 'uni-getProvider', 'uni-actionSheet', 'uni-modal', 'uni-picker', 'uni-location-system', 'nativeobj-preview', 'audio-mp3aac']
     modules = set(base) | set(exported['app-android']['distribute']['modules'])
+    if debug_base: modules.add('debug-server')
     # getElementById is part of the VDOM runtime, not a separate SDK artifact.
     modules.discard('uni-getElementById')
     easycom = []
@@ -122,7 +125,7 @@ def build(install=False):
                     if re.search(r'ExtApi(?:Pages|Components)Register\.class$', cls):
                         easycom.append({'class': cls[:-6].replace('/', '.'), 'method': 'register'})
     gif = SDK / 'SDK/libs/android-gif-drawable-1.2.30.aar'; copy(gif, PROJECT / 'libs' / gif.name)
-    (PROJECT / 'release.json').write_text(json.dumps({'versionCode': manifest['versionCode'], 'versionName': manifest['versionName'], 'easycom': json.dumps(easycom)}))
+    (PROJECT / 'release.json').write_text(json.dumps({'versionCode': manifest['versionCode'], 'versionName': manifest['versionName'], 'easycom': json.dumps(easycom), 'debugBase': debug_base}))
     print('Compiling native APK with local Gradle...', flush=True)
     run([GRADLE, '--console=plain', 'assembleRelease'], cwd=PROJECT)
     unsigned = PROJECT / 'build/outputs/apk/release/project-release-unsigned.apk'
@@ -132,15 +135,19 @@ def build(install=False):
         unsigned = candidates[0]
     aligned = OUT / 'aligned.apk'
     run([BUILD_TOOLS / 'zipalign', '-f', '-p', '4', unsigned, aligned])
-    apk = OUT / ('rigour-sales-' + manifest['versionName'] + '.apk')
+    apk = OUT / ('android_debug.apk' if debug_base else 'rigour-sales-' + manifest['versionName'] + '.apk')
     secret_env = dict(ENV, RIGOUR_STORE_PASSWORD=signing['storepassword'], RIGOUR_KEY_PASSWORD=signing['certpassword'])
     run([BUILD_TOOLS / 'apksigner', 'sign', '--ks', signing['certfile'], '--ks-key-alias', signing['certalias'], '--ks-pass', 'env:RIGOUR_STORE_PASSWORD', '--key-pass', 'env:RIGOUR_KEY_PASSWORD', '--out', apk, aligned], env=secret_env)
     cert = certificate(apk)
     if cert != signing['certificateSha256']: raise RuntimeError('Release certificate mismatch; refusing installation')
     badging = run([BUILD_TOOLS / 'aapt', 'dump', 'badging', apk], True)
-    if "package: name='com.rigour.workbench'" not in badging or 'application-debuggable' in badging: raise RuntimeError('APK identity/debuggable verification failed')
+    if "package: name='com.rigour.workbench'" not in badging or ('application-debuggable' in badging) != debug_base: raise RuntimeError('APK identity/debuggable verification failed')
     if f"versionCode='{manifest['versionCode']}'" not in badging or f"versionName='{manifest['versionName']}'" not in badging: raise RuntimeError('APK version does not match manifest')
-    print('Release APK:', apk, '\nSHA256:', hashlib.sha256(apk.read_bytes()).hexdigest(), '\nBuild seconds:', round(time.monotonic() - started, 1), flush=True)
+    print('Local debug base:' if debug_base else 'Release APK:', apk, '\nSHA256:', hashlib.sha256(apk.read_bytes()).hexdigest(), '\nBuild seconds:', round(time.monotonic() - started, 1), flush=True)
+    if debug_base:
+        target = APP / 'unpackage/debug/android_debug.apk'
+        if target.exists(): copy(target, OUT / ('android_debug.' + hashlib.sha256(target.read_bytes()).hexdigest()[:12] + '.bak.apk'))
+        copy(apk, target)
     if install:
         adb = ANDROID / 'platform-tools/adb'
         devices = [line.split()[0] for line in run([adb, 'devices'], True).splitlines()[1:] if line.endswith('\tdevice')]
@@ -155,11 +162,11 @@ def build(install=False):
         run(prefix + ['shell', 'am', 'start', '-n', PACKAGE + '/io.dcloud.uniapp.UniAppActivity'])
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(); parser.add_argument('--install', action='store_true'); args = parser.parse_args()
+    parser = argparse.ArgumentParser(); parser.add_argument('--install', action='store_true'); parser.add_argument('--debug-base', action='store_true'); args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     with (OUT / 'build.lock').open('w') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            build(args.install)
+            build(args.install, args.debug_base)
         except Exception as error:
             print('Local build stopped:', error, file=sys.stderr); sys.exit(1)

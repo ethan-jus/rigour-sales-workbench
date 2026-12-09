@@ -1,5 +1,44 @@
 @UTSJS.keepAlive
-export function startFieldLocation(point: (longitude: number, latitude: number, accuracy: number, observedAt: number) => void, ready: () => void, failed: (message: string) => void): void {
+export function startFreshLocation(key: string, point: (longitude: number, latitude: number, accuracy: number, observedAt: number) => void, failed: (message: string) => void): void {
+  FreshLocationRequest.start(key, point, failed)
+}
+export function stopFreshLocation(key: string): void { FreshLocationRequest.stop(key) }
+
+@UTSJS.keepAlive
+export function startFieldLocation(point: (longitude: number, latitude: number, accuracy: number, observedAt: number, speed: number, speedAccuracy: number) => void, ready: () => void, failed: (message: string) => void): void {
   RigourFieldLocation.shared.start(point, ready, failed)
 }
 export function stopFieldLocation(): void { RigourFieldLocation.shared.stop() }
+
+export function systemLocationEnabled(): boolean { return RigourFieldLocation.systemLocationEnabled() }
+
+export function fieldLocationScope(): string { return RigourFieldLocation.authorizationScope() }
+export function requestFieldLocationUpgrade(): void { RigourFieldLocation.shared.requestBackgroundUpgrade() }
+
+@UTSJS.keepAlive
+export function requestFieldForeground(done: (scope: string) => void): void {
+  RigourFieldLocation.shared.requestForeground(done)
+}
+@UTSJS.keepAlive
+export function armWorkday(lease: string, point: (longitude: number, latitude: number, accuracy: number, time: number, speed: number, uncertainty: number) => void, tick: () => void, stopped: (reason: string) => void): void {
+  WorkdayLocation.shared.arm(lease, point, tick, stopped)
+}
+export function disarmWorkday(): void { WorkdayLocation.shared.stop() }
+export function savedWorkday(): string { return WorkdayLocation.shared.saved() }
+export function beginWorkdayWrite(): number { return WorkdayLocation.shared.beginWrite() }
+export function endWorkdayWrite(key: number): void { WorkdayLocation.shared.endWrite(key) }
+
+export function workdayRows(scope: string, segment: string): string { return WorkdayLocation.shared.rows(scope, segment) }
+export function acknowledgeWorkdayRow(scope: string, segment: string, id: string, at: number): boolean { return WorkdayLocation.shared.acknowledge(scope, segment, id, at) }
+@UTSJS.keepAlive
+export function sendWorkdayBatch(url: string, key: string, token: string, body: string, done: (status: number, response: string) => void): void {
+  WorkdayUpload.shared.send(url, key, token, body, done)
+}
+@UTSJS.keepAlive
+export function checkWorkdayNetwork(done: (online: boolean) => void): void { WorkdayUpload.checkNetwork(done) }
+@UTSJS.keepAlive
+export function sendWorkdayIdentity(url: string, token: string, form: string, done: (status: number, response: string) => void): void {
+  WorkdayUpload.shared.identity(url, token, form, done)
+}
+
+export function pendingWorkdayLeases(scope: string): string { return WorkdayLocation.shared.pendingLeases(scope) }

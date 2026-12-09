@@ -1,100 +1,228 @@
 <template>
   <scroll-view class="sw-page" direction="vertical"><view class="me-content">
-    <template v-if="!editing">
-      <view class="voice-status"><image class="voice-symbol" src="/static/profile/mic.svg" /><text class="me-title">{{ loading ? '读取登记状态…' : profile?.registered == true ? '声音已登记' : profile == null ? '暂时无法读取' : '尚未登记声音' }}</text><text class="me-note">{{ profile?.employeeName ?? '' }}</text></view>
-      <text class="me-note">登记后，公司拜访录音中识别到你的声音时，会显示你的姓名。</text>
-      <view class="me-panel"><text class="me-label">仅用于本公司拜访录音身份识别</text><text class="me-note me-spacer">请在安静处录制本人声音 20–30 秒。公司保存声音特征用于拜访录音身份识别，删除登记后停止使用该特征。无法录入可联系管理员人工核验。</text></view>
-      <button v-if="profile != null" class="me-primary" :disabled="loading || busy" @click="begin">{{ profile!.registered ? '重新登记声音' : '开始声音登记' }}</button>
-      <button v-if="profile?.registered == true" class="sw-text-button me-spacer" :disabled="busy" @click="remove">删除声音登记</button>
-      <button v-if="profile == null && !loading" class="me-secondary" @click="load">重新加载</button>
+    <template v-if="(profile == null || progress == null) && draft == null">
+      <text class="me-title">{{ loading ? '正在读取声音登记…' : '暂时无法读取登记状态' }}</text>
+      <button v-if="!loading" class="me-secondary" @click="refresh">重新加载</button>
+    </template>
+    <template v-else-if="pending">
+      <text class="me-title">{{ progressLabel }}</text>
+      <text class="me-note">{{ otherRequest ? '已在处理此前提交的录音，本次录音未重复提交。' : '录音已收到，可以离开此页。' }}</text>
+      <button class="sw-text-button me-spacer" :disabled="busy" @click="remove">{{ profile!.registered ? '删除声音登记' : '撤回本次登记' }}</button>
+    </template>
+    <template v-else-if="draft != null">
+      <text class="me-title">{{ uploading ? '正在提交录音' : '录音待提交' }}</text>
+      <text class="me-note">{{ uploadPaused ? '本次录音已保留。' : '确认收件后将显示核验进度。' }}</text>
+      <button v-if="uploadPaused" class="me-primary" :disabled="loading" @click="retryUpload">重新提交</button>
+      <button v-if="uploadPaused" class="sw-text-button" :disabled="loading" @click="discardDraft">放弃本次录音</button>
+    </template>
+    <template v-else-if="profile!.registered && !editing">
+      <view class="voice-status"><image class="voice-symbol" src="/static/profile/mic.svg" /><text class="me-title">声音已登记</text></view>
+      <text class="me-note">拜访转写中识别到你的声音时，会显示“{{ profile!.employeeName }}”。</text>
+      <button class="me-secondary" :disabled="busy || loading" @click="begin">重新登记声音</button>
+      <button class="sw-text-button me-spacer" :disabled="busy || loading" @click="remove">删除声音登记</button>
     </template>
     <template v-else>
-      <text class="me-title">{{ sample.length > 0 ? '确认这段声音' : active ? '请自然朗读' : '登记前，请先确认' }}</text>
-      <text class="me-note">{{ sample.length > 0 ? '录音已保存在本机，确认后上传登记。' : '仅由你一个人说话，避免背景音乐和他人声音。' }}</text>
-      <view v-if="sample.length == 0" class="me-panel"><text class="voice-reading">您好，我是{{ profile?.employeeName ?? '' }}。今天到店了解一下经营情况，您店里目前有多少张球台？平时客人主要在什么时间过来？我们可以围绕门店推广、零售商品和经营服务，结合您的需要一起沟通。有合适的方案，我会再联系您。</text></view>
-      <text v-if="active || sample.length > 0" class="voice-clock">{{ clock }}</text><text v-if="active || sample.length > 0" class="voice-caption">{{ caption }}</text>
-      <view v-if="!active && sample.length == 0" class="voice-consent" aria-label="同意声音识别用途" @click="toggleConsent"><text class="voice-check">{{ consent ? '✓' : '○' }}</text><text class="voice-consent-text">我同意将本次声音特征用于本公司拜访录音身份识别，可随时删除登记。</text></view>
-      <button v-if="active" class="me-primary" :disabled="stopping" @click="stop">结束录音</button>
-      <button v-else-if="sample.length > 0" class="me-primary" :loading="busy" :disabled="busy" @click="submit">确认登记</button>
-      <button v-else :class="consent ? 'me-primary' : 'me-primary voice-disabled'" :disabled="loading || busy || !consent" @click="start">开始录制</button>
-      <button v-if="sample.length > 0" class="me-secondary" :disabled="busy" @click="resetSample">重新录制</button>
-      <button v-if="!active" class="sw-text-button" :disabled="busy" @click="cancel">取消</button>
+      <text class="me-title">{{ active ? '请自然朗读' : '登记你的声音' }}</text>
+      <text class="me-note">找个安静的地方，自己读下面两句话。约 18 秒后自动提交。</text>
+      <view class="me-panel">
+        <text class="voice-reading">您好，今天我来了解店里的经营情况，您店里有多少张球台，平时哪个时段比较忙？</text>
+        <text class="voice-reading me-spacer">如果方便，我们一起看看门店最近的活动，聊聊您想做哪些改进，再约个时间沟通。</text>
+      </view>
+      <template v-if="active"><text class="voice-clock">{{ remaining > 0 ? remaining.toString() + ' 秒' : '正在完成录音' }}</text><text class="voice-caption">{{ phase == 'starting' ? '正在打开麦克风' : '按平时的语速说话即可' }}</text></template>
+      <button v-if="active" class="me-secondary" @click="cancelRecording">取消录制</button>
+      <template v-else>
+        <text class="me-note">我同意上传本次录音，提取声音特征用于本公司拜访转写中的姓名识别，可随时删除登记。</text>
+        <button class="me-primary" :disabled="busy || loading || needsRefresh" @click="start">同意并开始录音</button>
+      </template>
+      <button v-if="editing && !active && !busy" class="sw-text-button" @click="cancelEdit">返回已登记状态</button>
     </template>
     <text v-if="error.length > 0" class="me-error">{{ error }}</text>
   </view></scroll-view>
 </template>
 <script setup lang="uts">
 import { createCaptureSession, CaptureSession, CaptureState, CaptureBinding } from '../../services/capture.uts'
-import { crmOwner, crmMessage } from '../../services/crm.uts'
+import { crmId, crmOwner, crmMessage } from '../../services/crm.uts'
+import { fieldStorageScope } from '../../services/field-storage.uts'
+import { recordWorkDiagnostic } from '../../services/work-diagnostics.uts'
+import { workDiagnosticReason } from '../../services/work-diagnostic-reason.uts'
 import { crmRecording } from '../../services/crm-media.uts'
-import { readVoiceProfile, registerVoiceProfile, deleteVoiceProfile, VoiceProfile } from '../../services/voice-profile.uts'
-let fromVisit = false
-onLoad((options) => { fromVisit = options?.getString('from') == 'visit' })
-const editing = ref(false)
+import { finishWorkVoiceEnrollment, readVoiceProfile, deleteVoiceProfile, VoiceProfile, VoiceEnrollment, VoiceDraft, readVoiceDraft, stageVoiceDraft, clearVoiceDraft, submitVoiceEnrollment, readVoiceEnrollment, voiceEnrollmentPending, voiceEnrollmentLabel } from '../../services/voice-profile.uts'
+
+const targetMs = 18000
 const profile = ref<VoiceProfile | null>(null)
-const loading = ref(false); const busy = ref(false); const consent = ref(false); const error = ref('')
-const sample = ref(''); const phase = ref('idle'); const duration = ref(0); const completed = ref(false)
-let capture: CaptureSession | null = null; let timer = 0; let owner = ''; let visible = true
+const progress = ref<VoiceEnrollment | null>(null)
+const draft = ref<VoiceDraft | null>(null)
+const editing = ref(false); const loading = ref(false); const busy = ref(false); const error = ref('')
+const phase = ref('idle'); const duration = ref(0)
+const otherRequest = ref(false); const uploading = ref(false); const uploadPaused = ref(false); const needsRefresh = ref(true)
+let capture: CaptureSession | null = null
+let timer = 0; let pollTimer = 0; let attempt = 0; let generation = 0
+let owner = ''; let visible = false; let fromVisit = false
 const active = computed((): boolean => ['starting', 'recording', 'paused', 'interrupted', 'stopping', 'saving'].includes(phase.value))
-const stopping = computed((): boolean => phase.value == 'stopping' || phase.value == 'saving' || phase.value == 'starting')
-const clock = computed((): string => '00:' + Math.floor(duration.value / 1000).toString().padStart(2, '0'))
-const caption = computed((): string => completed.value ? '声音已登记' : phase.value == 'recording' ? '正在录音 · 最长 30 秒' : sample.value.length > 0 ? '录音完成，确认后登记' : '录制 20–30 秒，只需你一个人说话')
-function resetSample(): void { capture?.dispose(); capture = null; sample.value = ''; phase.value = 'idle'; duration.value = 0; completed.value = false; if (timer != 0) { clearInterval(timer); timer = 0 } }
-function begin(): void { editing.value = true; consent.value = false; error.value = ''; resetSample() }
-function cancel(): void { resetSample(); editing.value = false; consent.value = false }
-function toggleConsent(): void { if (!busy.value && !active.value) consent.value = !consent.value }
-async function load(): Promise<void> {
-  if (loading.value) return
-  const current = crmOwner(); if (owner != current) { profile.value = null; consent.value = false; editing.value = false; resetSample() }; owner = current; loading.value = true; error.value = ''
-  try { const result = await readVoiceProfile(); if (visible && current == crmOwner()) profile.value = result }
-  catch (e) { if (visible) error.value = crmMessage(e) } finally { loading.value = false }
+const pending = computed((): boolean => voiceEnrollmentPending(progress.value))
+const progressLabel = computed((): string => voiceEnrollmentLabel(progress.value))
+const remaining = computed((): number => Math.max(0, Math.ceil((targetMs - duration.value) / 1000)))
+onLoad((options) => { fromVisit = options?.getString('from') == 'visit' })
+function resetCapture(): void {
+  attempt++; if (timer != 0) { clearInterval(timer); timer = 0 }
+  capture?.dispose(); capture = null; phase.value = 'idle'; duration.value = 0
 }
-function update(state: CaptureState): void {
-  if (!visible || owner != crmOwner()) { resetSample(); return }
+function cancelRecording(): void { if (!busy.value) { resetCapture(); error.value = '' } }
+function begin(): void { cancelRecording(); editing.value = true }
+function cancelEdit(): void { cancelRecording(); editing.value = false }
+function current(version: number): boolean { return version == generation && owner == crmOwner() }
+function changeAccount(): void {
+  if (owner.length > 0 && owner != crmOwner()) fromVisit = false
+  generation++; resetCapture(); owner = crmOwner()
+  profile.value = null; progress.value = null; draft.value = null; editing.value = false; otherRequest.value = false
+  busy.value = false; loading.value = false; uploading.value = false; uploadPaused.value = false
+  needsRefresh.value = true; error.value = ''
+}
+async function refresh(): Promise<void> {
+  if (owner != crmOwner()) changeAccount()
+  if (!visible || loading.value || busy.value || active.value) return
+  const version = generation
+  loading.value = true
+  try {
+    const scope = fieldStorageScope()
+    const saved = await readVoiceDraft(scope)
+    if (!current(version)) return
+    draft.value = saved
+    if (profile.value == null || (saved != null && needsRefresh.value)) {
+      const result = await readVoiceProfile()
+      if (!current(version)) return
+      profile.value = result
+    }
+    let job = await readVoiceEnrollment()
+    if (!current(version)) return
+    if (job.status == 'NONE' && job.revision != profile.value!.revision) {
+      const result = await readVoiceProfile()
+      if (!current(version)) return
+      profile.value = result; editing.value = false
+    }
+    if (saved != null) {
+      // A lost POST receipt is recovered by reading the server before resending the stable request ID.
+      if (job.requestId != saved!.requestId && !voiceEnrollmentPending(job) && saved!.revision == profile.value!.revision) {
+        if (uploadPaused.value || !visible) return
+        uploading.value = true
+        job = await submitVoiceEnrollment(saved!, owner, () => { if (current(version)) uploadPaused.value = true })
+        if (!current(version)) return
+      }
+      otherRequest.value = job.requestId != saved!.requestId
+      await clearVoiceDraft(scope, saved!)
+      if (!current(version)) return
+      draft.value = null; uploadPaused.value = false
+    }
+    progress.value = job; error.value = ''; needsRefresh.value = false
+    if (job.status == 'SUCCEEDED' || job.status == 'CANCELLED') {
+      const result = await readVoiceProfile()
+      if (!current(version)) return
+      profile.value = result; editing.value = false
+      if (job.status == 'CANCELLED') error.value = job.message.length > 0 ? job.message : '登记状态已变更，请查看当前结果'
+      if (job.status == 'SUCCEEDED' && result.registered && fromVisit && visible) {
+        fromVisit = false; finishWorkVoiceEnrollment(); uni.navigateBack({})
+      }
+    } else if (job.status == 'REJECTED') {
+      editing.value = profile.value!.registered
+      const reason = job.message.length > 0 ? job.message : '核验未通过，请重新录制本人声音'
+      error.value = profile.value!.registered ? reason + '。原声音登记仍有效。' : reason
+    }
+  } catch (e) {
+    if (current(version)) {
+      error.value = uploading.value && !uploadPaused.value ? '提交结果待确认，将自动重试。' : crmMessage(e)
+      needsRefresh.value = !uploadPaused.value
+    }
+  } finally { if (current(version)) { loading.value = false; uploading.value = false } }
+}
+function retryUpload(): void { uploadPaused.value = false; refresh() }
+async function discardDraft(): Promise<void> {
+  if (draft.value == null || loading.value || !uploadPaused.value) return
+  const version = generation
+  busy.value = true
+  try {
+    await clearVoiceDraft(fieldStorageScope(), draft.value!)
+    if (current(version)) { draft.value = null; error.value = ''; uploadPaused.value = false; needsRefresh.value = true }
+  } catch (e) { if (current(version)) error.value = crmMessage(e) }
+  finally { if (current(version)) busy.value = false }
+  refresh()
+}
+async function saveRecording(file: string, durationMs: number): Promise<void> {
+  const version = generation
+  const finished = capture
+  capture = null; resetCapture(); busy.value = true
+  try {
+    const saved = await stageVoiceDraft(file, profile.value!.revision, crmId(), fieldStorageScope())
+    if (!current(version)) return
+    draft.value = saved; error.value = ''
+    recordWorkDiagnostic('VOICE_ENROLLMENT', 'SAVED', { operationId: saved.requestId, durationMs } as UTSJSONObject)
+  } catch (e) {
+    if (current(version)) {
+      recordWorkDiagnostic('VOICE_ENROLLMENT', 'FAILED', { reason: 'STORAGE' } as UTSJSONObject)
+      error.value = crmMessage(e)
+    }
+  }
+  finally { finished?.dispose(); if (current(version)) busy.value = false }
+  if (current(version) && draft.value != null) refresh()
+}
+function update(state: CaptureState, recording: number): void {
+  if (recording != attempt || owner != crmOwner()) return
+  if (phase.value != state.phase) {
+    if (state.phase == 'recording') recordWorkDiagnostic('VOICE_ENROLLMENT', 'STARTED')
+    else if (state.phase == 'paused' || state.phase == 'interrupted') recordWorkDiagnostic('VOICE_ENROLLMENT', 'INTERRUPTED')
+    else if (['error', 'busy', 'unsupported', 'save-error'].includes(state.phase)) {
+      recordWorkDiagnostic('VOICE_ENROLLMENT', 'FAILED', { reason: state.phase == 'save-error' ? 'STORAGE' : workDiagnosticReason(state.message) } as UTSJSONObject)
+    }
+  }
   phase.value = state.phase; duration.value = state.activeDurationEstimateMs
   if (state.phase == 'saved') {
-    if (duration.value < 15000) { resetSample(); error.value = '录音太短，请朗读至少 15 秒'; return }
-    sample.value = state.savedPath
+    if (duration.value < 15000 || duration.value > 60000 || state.savedPath.length == 0) { recordWorkDiagnostic('VOICE_ENROLLMENT', 'FAILED', { durationMs: duration.value } as UTSJSONObject); resetCapture(); error.value = '未取得完整录音，请检查麦克风后重新录制'; return }
+    saveRecording(state.savedPath, duration.value)
+  } else if (state.phase == 'paused' || state.phase == 'interrupted') {
+    resetCapture(); error.value = '录音被中断，请在方便时重新录制'
+  } else if (['error', 'busy', 'unsupported', 'save-error'].includes(state.phase)) {
+    resetCapture(); error.value = state.message
   }
-  if (['error', 'busy', 'unsupported', 'save-error'].includes(state.phase)) error.value = state.message
-  if (state.phase == 'paused' || state.phase == 'interrupted') { resetSample(); error.value = '录音被中断，请重新录制' }
 }
 function start(): void {
-  if (busy.value || loading.value || active.value || profile.value == null || !consent.value) return
+  if (busy.value || loading.value || needsRefresh.value || active.value || pending.value || draft.value != null || profile.value == null || owner != crmOwner()) return
   if (crmRecording()) { error.value = '请先结束当前拜访录音'; return }
-  resetSample(); error.value = ''; owner = crmOwner()
-  capture = createCaptureSession(update, { owner, captureId: 'voice-profile' } as CaptureBinding, 30000, 0, false)
+  resetCapture(); error.value = ''; otherRequest.value = false; const recording = attempt
+  capture = createCaptureSession((state: CaptureState) => update(state, recording), { owner, captureId: 'voice-profile' } as CaptureBinding, targetMs, 0, false)
+  timer = setInterval(() => { if (capture != null) update(capture!.snapshot(), recording) }, 300)
   capture!.start()
-  timer = setInterval(() => { if (capture != null) update(capture!.snapshot()) }, 500)
-}
-function stop(): void { capture?.stop() }
-async function submit(): Promise<void> {
-  if (busy.value || profile.value == null || sample.value.length == 0 || !consent.value) return
-  busy.value = true; error.value = ''
-  try { const result = await registerVoiceProfile(sample.value, profile.value!.revision, owner); if (visible && owner == crmOwner()) { profile.value = result; resetSample(); completed.value = true; editing.value = false; consent.value = false; if (fromVisit && result.registered) uni.navigateBack({}) } }
-  catch (e) { if (visible) error.value = crmMessage(e) } finally { busy.value = false }
 }
 function remove(): void {
-  if (busy.value || active.value || profile.value == null) return
-  uni.showModal({ title: '删除声音登记？', content: '之后将不再通过这份声音特征识别你的姓名。', confirmText: '删除', success: (answer) => {
-    if (!answer.confirm || profile.value == null || owner != crmOwner()) return
-    busy.value = true; error.value = ''
-    deleteVoiceProfile(profile.value!.revision).then((result: VoiceProfile) => { if (visible && owner == crmOwner()) { profile.value = result; resetSample() } }).catch((e) => { if (visible) error.value = e == null ? '删除未完成，请重试' : crmMessage(e!) }).finally(() => { busy.value = false })
-  } })
+  if (busy.value || profile.value == null || owner != crmOwner()) return
+  const version = generation
+  const registered = profile.value!.registered
+  const revision = profile.value!.revision
+  uni.showModal({ title: registered ? '删除声音登记？' : '撤回本次登记？',
+    content: registered ? '待核验的录音和已登记的声音特征都会删除。' : '服务器将清除本次录音。',
+    confirmText: registered ? '删除' : '撤回', success: (answer) => {
+      if (!answer.confirm || !current(version)) return
+      const deletion = ++generation; loading.value = false
+      busy.value = true; error.value = ''
+      deleteVoiceProfile(revision).then((result: VoiceProfile) => {
+        if (current(deletion)) { profile.value = result; progress.value = null }
+      }).catch((e) => { if (current(deletion)) error.value = e == null ? '操作未完成，请重试' : crmMessage(e!) }).finally(() => {
+        if (current(deletion)) { busy.value = false; needsRefresh.value = true; if (error.value.length == 0) refresh() }
+      })
+    } })
 }
-onShow(() => { visible = true; load() })
-onHide(() => { visible = false; resetSample(); editing.value = false; consent.value = false })
-onUnload(() => { visible = false; resetSample(); editing.value = false; consent.value = false })
+function stopPolling(): void { if (pollTimer != 0) { clearInterval(pollTimer); pollTimer = 0 } }
+onShow(() => {
+  visible = true; refresh()
+  stopPolling(); pollTimer = setInterval(() => { if (pending.value || needsRefresh.value || (draft.value != null && !uploadPaused.value)) refresh() }, 5000)
+})
+onHide(() => { visible = false; stopPolling(); if (active.value) { resetCapture(); error.value = '录音已中断，请重新录制' } })
+onUnload(() => { visible = false; stopPolling(); generation++; resetCapture() })
+watch((): string => crmOwner(), (_owner: string) => { if (owner != crmOwner()) { fromVisit = false; changeAccount(); refresh() } })
 </script>
 <style>
 @import '../../styles/profile-ui.css';
 .voice-status { align-items: center; padding: 30px 0; }
 .voice-symbol { width: 36px; height: 36px; }
-.voice-reading { font-size: 16px; line-height: 28px; color: #323a42; }
-.voice-clock { font-size: 42px; font-weight: 600; color: #252a31; text-align: center; margin-top: 20px; }
-.voice-caption { font-size: 13px; color: #626970; text-align: center; margin-top: 8px; margin-bottom: 12px; }
-.voice-consent { flex-direction: row; align-items: center; min-height: 48px; }
-.voice-check { font-size: 24px; color: #c64c1c; margin-right: 12px; }
-.voice-consent-text { flex: 1; font-size: 13px; color: #626970; line-height: 21px; }
-.voice-disabled { background-color: #e6e8eb; color: #787f85; }
+.voice-reading { font-size: 17px; line-height: 29px; color: #323a42; }
+.voice-clock { font-size: 38px; font-weight: 600; color: #252a31; text-align: center; }
+.voice-caption { font-size: 13px; color: #626970; text-align: center; margin-top: 6px; }
 </style>

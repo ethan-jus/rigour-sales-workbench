@@ -9,27 +9,39 @@ function object(value){
 }
 const flush=()=>new Promise(setImmediate)
 const day=status=>({id:'day',status,date:'2026-11-13',checkedInAt:'2026-11-13T01:02:00Z',checkedOutAt:status==='FINISHED'?'2026-11-13T10:12:00Z':'',workMinutes:450})
-function fixture(t){
+function fixture(t,enrolledIntent=''){
  const session=reactive({authenticated:true,revision:1,permissions:['sales:context:read','sales:work-day:write','sales:visit:own:read','crm:store:history-read','sales:visit-plan:own:read','crm:store:visit-write','sales:visit:own:write']})
  const attendance=reactive({day:null,businessDate:'2026-11-13',busy:false,pending:false,phase:'',pendingResumeReason:'',serverOffset:0,captureUntil:0})
  const local=reactive({recording:false});const reads=[],boards=[],plans=[],writes=[],navigation=[],toasts=[],modals=[],hooks={}
  const owner=()=>session.revision+':'+session.authenticated+':'+session.permissions.join(',')
  const deferred=queue=>new Promise((resolve,reject)=>queue.push({resolve,reject}))
+ async function writePunch(request){
+  attendance.busy=true;const identity=owner()
+  try{
+   const value=await new Promise((resolve,reject)=>writes.push({...request,resolve,reject}))
+   if(identity!==owner())throw Error('账号已变更')
+   attendance.day=value;return value
+  }finally{attendance.busy=false}
+ }
  const returnIntent=reactive({owner:'',store:'',name:'',plan:''})
  const modules={
+  '../../services/api.uts':{apiErrorMessage:code=>code},
+  '../../services/voice-profile.uts':{takeEnrolledAction:intent=>{if(intent!==enrolledIntent)return false;enrolledIntent='';return true}},
  '../../services/visit-return.uts':{visitReturn:returnIntent,visitReturnReady:()=>returnIntent.owner===owner()&&returnIntent.store.length>0,clearVisitReturn:()=>{returnIntent.owner='';returnIntent.store=''},returnToVisitStore:()=>{navigation.push('/pages/customer-detail/customer-detail?id='+returnIntent.store+'&source=MINE');returnIntent.store=''}},
  '../../services/session.uts':{hasPermission:p=>session.authenticated&&session.permissions.includes(p),requireSession:()=>session.authenticated},
  '../../services/crm.uts':{crmOwner:owner,crmMessage:e=>e.message,crmObject:r=>r,crmCall:url=>new Promise((resolve,reject)=>plans.push({url,resolve,reject}))},
  '../../services/crm-media.uts':{crmRecording:()=>local.recording,crmUploadState:{pending:0},crmRunUploadQueue:async()=>{}},
  '../../services/visits.uts':{visitToday:()=> '2026-11-13',visitReadKey:owner,loadLocalVisits:()=>{},visitDraftCount:()=>0,hasActiveVisitRecording:()=>local.recording,resumeVisitPath:()=>'/active'},
- '../../services/attendance.uts':{workDurationLabel:day=>Math.floor(day.workMinutes/60)+'小时'+day.workMinutes%60+'分',attendance,attendanceClock:s=>s?new Date(Date.parse(s)+8*3600000).toISOString().substring(11,16):'—',refreshAttendance:async()=>{const identity=owner();const value=await deferred(reads);if(identity!==owner())throw Error('账号已变更');attendance.day=value;return value},punchAttendance:async(checkOut)=>{attendance.busy=true;const identity=owner();try{const value=await new Promise((resolve,reject)=>writes.push({checkOut,resolve,reject}));if(identity!==owner())throw Error('账号已变更');attendance.day=value;return value}finally{attendance.busy=false}}},
+ '../../services/attendance.uts':{workDurationLabel:day=>Math.floor(day.workMinutes/60)+'小时'+day.workMinutes%60+'分',attendance,attendanceClock:s=>s?new Date(Date.parse(s)+8*3600000).toISOString().substring(11,16):'—',refreshAttendance:async()=>{const identity=owner();const value=await deferred(reads);if(identity!==owner())throw Error('账号已变更');attendance.day=value;return value},punchAttendance:(checkOut,retake=false)=>writePunch({checkOut,retake}),resumeAttendance:(reason,retake=false)=>writePunch({reason,retake})},
  '../../services/visit-workbench.uts':{visitRefresh:reactive({revision:0}),visitNavigation:reactive({revision:0,tab:'plans',date:''}),parseVisitBoardRow:r=>r,loadVisitBoard:()=>deferred(boards),openVisitBoardRow:r=>navigation.push('/visit/'+r.id),showVisitRecords:(...args)=>navigation.push(args)}
  }
  const source=fs.readFileSync(__dirname+'/../app/pages/visits/visits.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
- const code=ts.transpileModule(source+'\nexports.view={ready,working,finished,workDuration,workStateLabel,canPunch,visitDisabled,attendanceError,visitConflict,active,plans,visiblePlans,plansLoaded,planError,planDate};exports.actions={punch,start,history,loadAttendance,loadPlans,choosePlanDay,openPlan,actOnPlan,completePlan};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
- const context={exports:{},require:n=>modules[n],ref,computed,watch,setInterval:()=>1,clearInterval:()=>{},onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,uni:{showModal:v=>modals.push(v),showToast:v=>toasts.push(v.title),navigateTo:v=>navigation.push(v.url),showActionSheet:()=>{}}}
+ const code=ts.transpileModule(source+'\nexports.view={ready,working,finished,workDuration,workStateLabel,punchLabel,clockLabel,showPunch,canPunch,visitDisabled,attendanceError,visitConflict,active,plans,visiblePlans,plansLoaded,planError,planDate};exports.actions={punch,retakePhoto,resumeWork,start,history,loadAttendance,loadPlans,choosePlanDay,openPlan,actOnPlan,completePlan};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+ const clock={now:Date.now()},timers=new Map();let timerId=0
+ class ClockDate extends Date {static now(){return clock.now}}
+ const context={exports:{},require:n=>modules[n],ref,computed,watch,Date:ClockDate,setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,uni:{showModal:v=>modals.push(v),showToast:v=>toasts.push(v.title),navigateTo:v=>navigation.push(v.url),showActionSheet:()=>{}}}
  const scope=effectScope();scope.run(()=>vm.runInNewContext(code,context));t.after(()=>scope.stop())
- return {...context.exports,returnIntent,owner,attendance,session,local,reads,boards,plans,writes,navigation,toasts,modals,hooks}
+ return {...context.exports,returnIntent,owner,attendance,session,local,reads,boards,plans,writes,navigation,toasts,modals,hooks,clock,timers}
 }
 test('opening visits only reads; unknown and failed attendance cannot create a punch',async(t)=>{
  const f=fixture(t);f.hooks.show();f.actions.punch()
@@ -104,4 +116,66 @@ test('successful sign-in returns to the selected existing store without starting
  const f=fixture(t);f.returnIntent.owner=f.owner();f.returnIntent.store='existing-store';f.hooks.show();f.reads[0].resolve(null);await flush();
  f.actions.punch();assert.equal(f.navigation.length,0);f.writes[0].resolve(day('ACTIVE'));await flush();
  assert.deepEqual(f.navigation,['/pages/customer-detail/customer-detail?id=existing-store&source=MINE']);assert.equal(f.returnIntent.store,'');assert.equal(f.modals.length,0);
+})
+
+test('attendance imports the native visit layout before any page-specific CSS',()=>{
+ const page=fs.readFileSync(__dirname+'/../app/pages/visits/visits.uvue','utf8')
+ const css=page.split('<style>')[1]
+ assert.match(css,/^\s*@import\s+"\.\.\/\.\.\/styles\/workbench-ui\.css";\s*@import\s+"\.\.\/\.\.\/styles\/visits\.css";/)
+})
+
+test('pending punches identify the exact action while an unknown or closed day has no punch button',async(t)=>{
+ const f=fixture(t);f.hooks.show()
+ assert.equal(f.view.showPunch.value,false)
+ f.reads[0].resolve(null);await flush();f.attendance.pending=true
+ assert.equal(f.view.workStateLabel.value,'签到待确认');assert.equal(f.view.punchLabel.value,'重试签到')
+ f.actions.punch();assert.equal(f.writes[0].checkOut,false);f.writes[0].reject(Error('网络中断'));await flush()
+ f.attendance.day=day('ACTIVE')
+ assert.equal(f.view.workStateLabel.value,'签退待确认');assert.equal(f.view.punchLabel.value,'重试签退')
+ f.actions.punch();assert.equal(f.writes[1].checkOut,true);f.writes[1].reject(Error('网络中断'));await flush()
+ f.attendance.day=day('FINISHED')
+ assert.equal(f.view.workStateLabel.value,'恢复作业待确认');assert.equal(f.view.showPunch.value,false)
+ f.attendance.pending=false;f.attendance.day=day('MISSING_CHECK_OUT')
+ assert.equal(f.view.workStateLabel.value,'缺签退');assert.equal(f.view.showPunch.value,false)
+})
+
+test('the visible clock rolls over at the server minute and stops when the tab is hidden',async(t)=>{
+ const f=fixture(t);f.clock.now=Date.parse('2026-11-13T01:01:55.900Z');f.hooks.show()
+ f.attendance.serverOffset=4000;f.reads[0].resolve(null);await flush()
+ assert.equal(f.view.clockLabel.value,'09:01');assert.equal(f.timers.size,1)
+ const tick=[...f.timers.values()][0];assert.equal(tick.ms,100)
+ f.clock.now+=100;tick.fn();assert.equal(f.view.clockLabel.value,'09:02')
+ f.hooks.hide();assert.equal(f.timers.size,0)
+})
+
+test('only an explicit retake replaces a pending photo and a resumed punch keeps its original reason',async(t)=>{
+ const f=fixture(t);f.hooks.show();f.reads[0].resolve(null);await flush()
+ f.actions.retakePhoto();assert.equal(f.writes.length,0)
+ f.attendance.pending=true;f.attendance.pendingPhoto=true
+ f.actions.punch();assert.equal(f.writes[0].retake,false);f.writes[0].reject(Error('网络中断'));await flush()
+ f.actions.retakePhoto();assert.equal(f.writes[1].retake,true);f.writes[1].reject(Error('取消拍照'));await flush()
+ f.attendance.pendingResumeReason='客户临时追加拜访';f.attendance.allowResume=true
+ const read=f.actions.loadAttendance();f.reads[1].resolve(day('FINISHED'));await read
+ f.actions.retakePhoto();assert.equal(f.writes[2].retake,true);assert.equal(f.writes[2].reason,'客户临时追加拜访')
+ f.writes[2].reject(Error('取消拍照'));await flush()
+ const retry=f.actions.resumeWork();assert.equal(f.writes[3].retake,false);assert.equal(f.writes[3].reason,'客户临时追加拜访')
+ f.writes[3].resolve(day('ACTIVE'));await retry;assert.equal(f.view.working.value,true)
+})
+
+test('attendance keeps photo and background tracking instructions off the home screen',()=>{
+ const page=fs.readFileSync(__dirname+'/../app/pages/visits/visits.uvue','utf8').split('<script setup')[0]
+ assert.doesNotMatch(page,/需拍一张现场照|签到需要定位|签退后停止/)
+ assert.match(page,/@click="retakePhoto"/)
+ assert.match(page,/\{\{ attendanceError \}\}/)
+})
+
+test('return from voice enrollment requests a fresh capture even for an older pending check-in',async(t)=>{
+ const f=fixture(t,'work-in')
+ f.attendance.pending=true
+ f.hooks.show();f.reads[0].resolve(null);await flush()
+ assert.equal(f.writes.length,1)
+ assert.equal(f.writes[0].retake,true)
+ f.writes[0].resolve(day('ACTIVE'));await flush()
+ f.hooks.hide();f.hooks.show();f.reads[1].resolve(day('ACTIVE'));await flush()
+ assert.equal(f.writes.length,1)
 })

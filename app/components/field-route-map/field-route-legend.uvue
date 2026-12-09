@@ -1,0 +1,23 @@
+<template>
+  <view class="legend">
+    <view class="item"><image class="flag" src="/static/fieldwork/check-in.png" /><text class="label">签到</text></view>
+    <view class="item"><image class="flag" src="/static/fieldwork/check-out.png" /><text class="label">签退</text></view>
+    <view class="item"><text class="number">1</text><text class="label">拜访顺序</text></view>
+    <view class="item"><view class="track"><image class="arrow" src="/static/fieldwork/route-arrow.png" /></view><text class="label">实采轨迹</text></view>
+    <view v-if="reference" class="item"><view class="dashes"><view class="dash" /><view class="dash" /><view class="dash" /></view><text class="label">参考连线 · 不计里程</text></view>
+  </view>
+</template>
+<script setup lang="uts">
+defineProps<{ reference: boolean }>()
+</script>
+<style>
+.legend { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 7px 8px; background-color: #ffffff; }
+.item { flex-direction: row; align-items: center; margin: 3px 9px 3px 0; }
+.label { font-size: 12px; color: #435364; margin-left: 3px; }
+.flag { width: 17px; height: 18px; }
+.number { width: 16px; height: 16px; line-height: 16px; text-align: center; font-size: 10px; font-weight: 600; color: #ffffff; background-color: #e96326; border-radius: 8px; }
+.track { width: 24px; height: 7px; background-color: #d32638; border-radius: 4px; align-items: center; justify-content: center; }
+.arrow { width: 14px; height: 7px; }
+.dashes { flex-direction: row; align-items: center; }
+.dash { width: 6px; height: 3px; margin-right: 2px; background-color: #7a8998; }
+</style>

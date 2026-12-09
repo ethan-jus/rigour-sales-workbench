@@ -3,7 +3,7 @@
 ## 范围与工程基线
 
 - 本文件适用于 `app/` 及其子目录。HBuilderX 打开本目录；仓库根目录的 `src/`、`android/`、`ios/` 属于旧 H5/Capacitor 工程，其技术约定不自动应用于本目录。
-- 当前使用 uni-app x、UTS、UVue、Vue 3；页面为 `.uvue`，业务模块为 `.uts`。HBuilderX 基线为 **5.26.2026091802**，`manifest.json` 当前采用 **VDOM（`vapor: false`）**，目标为 Android、iOS、HarmonyOS。升级版本或切换渲染模式应作为明确的工程变更，并重新验证三端。
+- 当前使用 uni-app x、UTS、UVue、Vue 3；页面为 `.uvue`，业务模块为 `.uts`。HBuilderX 基线为 **5.38.2026113003**，`manifest.json` 当前采用 **VDOM（`vapor: false`）**，目标为 Android、iOS、HarmonyOS。升级版本或切换渲染模式应作为明确的工程变更，并重新验证三端。
 - 复用 `manifest.json` 中已有应用标识和 `pages.json` 中的导航配置。新增页面同步注册；不要在日常修改中重新生成 AppID 或更换包标识。
 - Android 真机使用 `com.rigour.workbench` 自定义开发基座（HBuilderX 选择“自定义基座”，CLI 使用 `--playground custom`），不回退到 `io.dcloud.uniappx` 标准基座。开发版桌面名称为“销售工作台”，沿用公司橙色 R 标识；更换名称／图标需重新制作基座并同包覆盖安装，热更新不会替换桌面图标。保留旧基座数据，不自动卸载。详见 [应用标识](../docs/app-branding.md)。
 - 开始前检查 Git 状态、任务交接及相关实现，保留其他任务的改动。安装技能不意味着迁移技术栈、引入组件库或清理旧工程。
@@ -50,6 +50,7 @@
 | 命令 | 能验证的范围 |
 |---|---|
 | `pnpm app:v1:test` | 原生接口、认证、状态和 CRM 等自动化测试；包含测试替身，不等于真机验收 |
+| `python3 scripts/build-android-local.py --debug-base` | 按当前编译器生成本地自定义开发基座，保留包名、签名和旧基座备份；不分发 |
 | `pnpm app:build:android` | 本地正式 APK 构建与既有签名校验，不走云打包 |
 | `pnpm app:install:android` | 本地构建后校验手机原包签名，覆盖安装并保留数据 |
 | `pnpm app:g0:test` | 原生采集状态测试；已包含在 `app:v1:test` 中，无变化时不用重复运行 |

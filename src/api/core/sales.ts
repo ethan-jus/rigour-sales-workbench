@@ -243,10 +243,10 @@ export interface VisitPhotoEvidenceView {
   mediaType: string;
   objectSizeBytes: number;
   contentHash: string;
-  longitude: number;
-  latitude: number;
-  accuracyMeters: number;
-  distanceToTargetMeters: number;
+  longitude: number | null;
+  latitude: number | null;
+  accuracyMeters: number | null;
+  distanceToTargetMeters: number | null;
   evidenceStatus: string;
   serverReceivedAt: string;
 }

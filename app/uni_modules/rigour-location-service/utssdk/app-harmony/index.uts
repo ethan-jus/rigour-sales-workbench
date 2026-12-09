@@ -1,5 +1,10 @@
-import { setFieldMode } from './FieldBackground.ets'
 import { map, mapCommon } from '@kit.MapKit'
+import { authorizationScope, setFieldMode, startFixes, stopFixes } from './FieldBackground.ets'
+import { startFreshFix, stopFreshFix } from './FreshLocationRequest.ets'
+export function startFreshLocation(key: string, point: (longitude: number, latitude: number, accuracy: number, observedAt: number) => void, failed: (message: string) => void): void {
+  startFreshFix(key, point, failed)
+}
+export function stopFreshLocation(key: string): void { stopFreshFix(key) }
 export function convertGpsMapPoint(latitude: number, longitude: number): LocationObject {
   const result = map.convertCoordinateSync(mapCommon.CoordinateType.WGS84, mapCommon.CoordinateType.GCJ02, { latitude, longitude } as mapCommon.LatLng)
   return { latitude: result.latitude, longitude: result.longitude } as LocationObject
@@ -8,3 +13,10 @@ export function convertGpsMapPoint(latitude: number, longitude: number): Locatio
 export function setFieldBackgroundMode(mode: string, enable: boolean): Promise<void> {
   return setFieldMode(mode, enable)
 }
+
+export function fieldLocationScope(): string { return authorizationScope() }
+
+export function startFieldFixes(point: (lng: number, lat: number, accuracy: number, time: number, speed: number, speedAccuracy: number) => void, failed: (message: string) => void): void {
+  startFixes(point, failed)
+}
+export function stopFieldFixes(): void { stopFixes() }

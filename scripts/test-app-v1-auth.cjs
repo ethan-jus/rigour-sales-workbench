@@ -67,6 +67,17 @@ function fixture({ ios = false, android = !ios, supported = android || ios, meta
     secure.push(operation); secureHistory.push(operation)
   }
   const modules = {
+    '../uni_modules/rigour-location-service': {
+      disarmWorkday() {},
+      savedWorkday: () => faults.workday ? 'active' : '',
+      checkWorkdayNetwork: done => done(!faults.offline),
+      beginWorkdayWrite: () => { faults.refreshProtected = true; return 1 },
+      endWorkdayWrite: () => { faults.refreshProtected = false },
+      workdayNetworkConnected: () => !faults.offline,
+      sendWorkdayIdentity: (url, token, form, done) => requests.push({
+        url, data: form, native: true, success: ({ statusCode, data }) => done(statusCode, data),
+      }),
+    },
     './config.uts': config, './session.uts': sessionModule, './json.uts': parser,
     './secure-session.uts': {
       secureSessionSupported: () => supported,
@@ -114,7 +125,7 @@ function fixture({ ios = false, android = !ios, supported = android || ios, meta
   const performSecure = (kind, fail = false) => {
     const operation = secure.shift(); assert.ok(operation, 'expected a queued secure operation')
     if (kind != null) assert.equal(operation.kind, kind)
-    if (fail) operation.fail('private native failure')
+    if (fail) operation.fail('本机凭据暂时无法读取或保存', false)
     else {
       if (operation.kind === 'write') vault.value = operation.value
       if (operation.kind === 'clear') vault.value = null
@@ -160,6 +171,8 @@ check('native lifecycle restores the company session on launch', () => {
       vue: { watch: (_getter, callback) => { hooks.authChanged = callback } },
       './services/session.uts': { session: { authenticated: false } },
       './services/field-tracking.uts': { startFieldTracking: () => {}, resumeFieldTracking: () => {} },
+      './services/work-diagnostic-transport.uts': { connectWorkDiagnostics: () => calls.push('start-diagnostics') },
+      './services/work-diagnostics.uts': { resumeWorkDiagnostics: () => calls.push('resume-diagnostics') },
       './services/visit-policy.uts': { startVisitPolicyPreload: () => {}, resumeVisitPolicyPreload: () => {}, pauseVisitPolicyPreload: () => {} },
       './services/crm-departure.uts': { startCrmDeparture: () => {}, resumeCrmDeparture: () => {} },
     './services/crm-media.uts': { startCrmUploadQueue: () => calls.push('queue'), resumeCrmUploadQueue: () => calls.push('resume-queue') },
@@ -167,8 +180,8 @@ check('native lifecycle restores the company session on launch', () => {
     onLaunch: hook => { hooks.launch = hook }, onShow: hook => { hooks.show = hook }, onHide: hook => { hooks.hide = hook },
     uni: { reLaunch: options => redirects.push(options.url), onNetworkStatusChange: callback => { hooks.network = callback } },
   })
-  assert.deepEqual(calls, []); hooks.launch(); assert.deepEqual(calls, ['queue', 'watch-sales-identity', 'restore'])
-  hooks.show(); assert.deepEqual(calls.slice(-1), ['resume-queue'])
+  assert.deepEqual(calls, []); hooks.launch(); assert.deepEqual(calls, ['start-diagnostics', 'queue', 'watch-sales-identity', 'restore'])
+  hooks.show(); assert.deepEqual(calls.slice(-2), ['resume-queue', 'resume-diagnostics'])
   hooks.authChanged(false, false); hooks.authChanged(true, false); assert.deepEqual(redirects, [])
   hooks.authChanged(false, true); assert.deepEqual(redirects, ['/pages/login/login'])
 })
@@ -178,9 +191,10 @@ function loginPageFixture(initial = {}) {
   const hooks = {}, watches = [], navigations = []
   let loginCount = 0, logoutCount = 0
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/login/login.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-  const page = runModule(source + '\nexports.view = { launching, logoutPending, errorText, passwordVisible, username, password }; exports.signIn = signIn; exports.home = home; exports.retryLogout = retryLogout;', {
+  const page = runModule(source + '\nexports.view = { launching, logoutPending, errorText, passwordVisible, username, password }; exports.signIn = signIn; exports.home = home; exports.retryLogout = retryLogout; exports.remember = { rememberLogin, busy, toggleRememberLogin };', {
     require: name => ({
       '../../services/session.uts': { session },
+      '../../services/mobile-release.uts': { releaseGate: {required: false}, showRequiredUpdate: () => {}, checkMobileRelease: () => ({ finally: done => done() }) },
       '../../services/auth.uts': { beginCompanyLogin: (_username, _password, success) => { loginCount++; session.authenticated = true; success() }, cancelCompanyLogin: () => {}, logoutCompany: () => { logoutCount++ } },
       '../../services/login-preferences.uts': { readLoginPreference: () => ({ username: '', rememberLogin: true }), saveLoginPreference: () => {} },
     })[name],
@@ -329,8 +343,8 @@ check('login is single flight and secure clearing completes before credentials a
 check('keeping login restores after restart without asking for a password', () => {
   const f = fixture(); f.login()
   const restarted = fixture({ metadata: f.metadata, vault: f.vault })
-  restarted.api.restoreCompanySession(); restarted.performSecure('read'); restarted.performSecure('clear')
-  restarted.exchange({ refresh_token: 'restarted-refresh' }); restarted.profile(); restarted.performSecure('write')
+  restarted.api.restoreCompanySession(); restarted.performSecure('read')
+  restarted.exchange({ refresh_token: 'restarted-refresh' }); restarted.performSecure('write'); restarted.profile()
   assert.equal(restarted.session.authenticated, true)
   assert.equal(restarted.last('/native-app/login'), undefined)
   assert.equal(restarted.persisted.refreshToken, 'restarted-refresh')
@@ -342,7 +356,7 @@ check('unchecked login removes an older saved session and keeps refreshes in mem
   f.authorize(); f.exchange(); f.profile()
   assert.equal(f.completed, 1); assert.equal(f.session.authenticated, true); assert.equal(f.persisted, null)
   const tokens = []
-  f.api.ensureAccessToken(true, token => tokens.push(token), message => assert.fail(message)); f.performSecure('clear')
+  f.api.ensureAccessToken(true, token => tokens.push(token), message => assert.fail(message))
   f.exchange({ access_token: 'memory-access', refresh_token: 'memory-refresh' }); f.profile()
   assert.deepEqual(tokens, ['memory-access']); assert.equal(f.secure.length, 0)
   assert.equal(f.secureHistory.some(operation => operation.kind === 'write'), false)
@@ -479,13 +493,13 @@ check('parallel access requests share one rotating refresh and publish only afte
   const f = fixture(); f.login(); f.advance(871000)
   const tokens = [], revision = f.session.revision, version = f.session.tokenVersion, count = f.requests.length
   for (let i = 0; i < 4; i++) f.api.ensureAccessToken(false, token => tokens.push(token), message => f.errors.push(message))
-  assert.equal(f.secure.length, 1); assert.equal(f.requests.length, count); assert.equal(f.session.refreshing, true)
-  f.performSecure('clear'); assert.equal(f.persisted, null); assert.equal(f.requests.length, count + 1)
+  assert.equal(f.secure.length, 0); assert.equal(f.requests.length, count + 1); assert.equal(f.session.refreshing, true)
+  assert.equal(f.persisted.refreshToken, 'fixture-refresh-1')
   const refresh = f.last('/oauth2/token'), body = new URLSearchParams(refresh.data)
   assert.equal(body.get('grant_type'), 'refresh_token'); assert.equal(body.get('refresh_token'), 'fixture-refresh-1'); assert.equal(body.get('client_id'), f.env.clientId)
-  f.exchange({ access_token: 'fixture-access-2', refresh_token: 'fixture-refresh-2' }); f.profile()
+  f.exchange({ access_token: 'fixture-access-2', refresh_token: 'fixture-refresh-2' })
   assert.deepEqual(tokens, []); assert.equal(f.session.accessToken, 'fixture-access-1')
-  f.performSecure('write')
+  f.performSecure('write'); f.profile()
   assert.deepEqual(tokens, Array(4).fill('fixture-access-2')); assert.equal(f.session.refreshing, false)
   assert.equal(f.session.revision, revision); assert.equal(f.session.tokenVersion, version + 1)
   assert.equal(f.persisted.refreshToken, 'fixture-refresh-2')
@@ -494,59 +508,66 @@ check('parallel access requests share one rotating refresh and publish only afte
 check('force refresh rotates a still-valid token and requires the same user and tenant', () => {
   for (const overrides of [{ id: 'u2' }, { tenantId: 't2' }]) {
     const f = fixture(); f.login(); const received = [], failures = []
-    f.api.ensureAccessToken(true, token => received.push(token), message => failures.push(message)); f.performSecure('clear')
-    f.exchange({ access_token: 'fixture-access-2', refresh_token: 'fixture-refresh-2' }); f.profile(overrides)
+    f.api.ensureAccessToken(true, token => received.push(token), message => failures.push(message))
+    f.exchange({ access_token: 'fixture-access-2', refresh_token: 'fixture-refresh-2' }); f.performSecure('write'); f.profile(overrides)
     assert.deepEqual(received, []); assert.match(failures[0], /身份校验未通过/)
     assert.equal(f.session.authenticated, false); f.performSecure('clear'); assert.equal(f.persisted, null)
   }
 })
 
-check('refresh refuses reused, missing, or denied refresh credentials', () => {
-  for (const mode of ['same', 'missing', 'denied']) {
-    const f = fixture(); f.login(); const failures = [], tokens = []
-    f.api.ensureAccessToken(true, token => tokens.push(token), message => failures.push(message)); f.performSecure('clear')
-    if (mode === 'denied') f.respond(f.last('/oauth2/token'), { error: 'invalid_grant' }, 400)
-    else f.exchange({ refresh_token: mode === 'same' ? 'fixture-refresh-1' : '' })
-    assert.equal(tokens.length, 0); assert.equal(failures.length, 1); assert.equal(f.session.authenticated, false)
-    f.performSecure('clear'); assert.equal(f.persisted, null)
+check('only an explicit invalid grant ends the session when the token endpoint rejects renewal', () => {
+  const f = fixture(); f.login(); const errors = []
+  f.api.ensureAccessToken(true, assert.fail, message => errors.push(message))
+  f.respond(f.last('/oauth2/token'), { error: 'invalid_grant' }, 400)
+  assert.equal(errors.length, 1); assert.equal(f.session.authenticated, false)
+  f.performSecure('clear'); assert.equal(f.persisted, null)
+})
+
+check('switching back after a timeout or temporary token endpoint failure retains the visit owner and can retry', () => {
+  for (const fault of ['timeout', 429, 502, 'malformed', 'same']) {
+    const f = fixture(); f.login(); const errors = [], revision = f.session.revision
+    f.api.ensureAccessToken(true, assert.fail, message => errors.push(message))
+    const request = f.last('/oauth2/token')
+    if (fault === 'timeout') request.fail({ errMsg:'timeout' })
+    else if (fault === 'same') f.exchange({ refresh_token:'fixture-refresh-1' })
+    else f.respond(request, 'not an OAuth response', fault === 'malformed' ? 200 : fault)
+    assert.equal(f.session.authenticated, true); assert.equal(f.session.revision, revision)
+    assert.equal(f.session.userId, 'u1'); assert.equal(f.persisted.refreshToken, 'fixture-refresh-1')
+    assert.equal(errors.length, 1); assert.equal(f.secure.length, 0)
+    f.api.ensureAccessToken(true, () => {}, assert.fail)
+    assert.equal(new URLSearchParams(f.last('/oauth2/token').data).get('refresh_token'), 'fixture-refresh-1')
+    f.exchange({ refresh_token:'second-refresh' }); f.performSecure('write'); f.profile()
+    assert.equal(f.persisted.refreshToken, 'second-refresh')
   }
 })
 
-check('refresh timeout erases the consumed token and cannot replay it on another request', () => {
-  const f = fixture(); f.login(); const tokens = [], failures = []
-  f.api.ensureAccessToken(true, token => tokens.push(token), message => failures.push(message)); f.performSecure('clear')
-  const request = f.last('/oauth2/token'), count = f.requests.length
-  assert.equal(f.persisted, null)
-  request.fail({ errMsg: 'request:fail timeout' }); f.performSecure('clear')
-  assert.equal(f.session.authenticated, false); assert.match(failures[0], /避免重复使用旧凭据/)
-  f.api.ensureAccessToken(true, token => tokens.push(token), message => failures.push(message))
-  assert.equal(f.requests.length, count); assert.equal(failures.length, 2); assert.equal(tokens.length, 0)
-  f.respond(request, { access_token: 'late', refresh_token: 'late-refresh', token_type: 'Bearer', expires_in: 900 })
-  assert.equal(f.requests.length, count); assert.equal(f.session.authenticated, false)
+check('a temporary secure-write failure retries the successor without replaying the consumed token', () => {
+  const f = fixture(); f.login(); const tokens = [], errors = []
+  f.api.ensureAccessToken(true, t => tokens.push(t), e => errors.push(e))
+  f.exchange({ access_token:'new-access', refresh_token:'new-refresh' })
+  f.performSecure('write', true)
+  assert.equal(f.session.authenticated, true); assert.equal(tokens.length, 0); assert.equal(errors.length, 1)
+  const count = f.requests.length
+  f.api.ensureAccessToken(false, t => tokens.push(t), assert.fail); f.performSecure('write')
+  assert.equal(f.requests.length, count + 1); assert.equal(f.requests.at(-1).url.endsWith('/api/v1/me'), true)
+  f.profile(); assert.equal(f.persisted.refreshToken, 'new-refresh'); assert.deepEqual(tokens,['new-access'])
 })
 
-check('refresh clearing or replacement-save failure never releases waiting requests', () => {
-  for (const stage of ['clear', 'save']) {
-    const f = fixture(); f.login(); const tokens = [], failures = []
-    f.api.ensureAccessToken(true, token => tokens.push(token), message => failures.push(message))
-    if (stage === 'clear') f.performSecure('clear', true)
-    else { f.performSecure('clear'); f.exchange({ access_token: 'new-access', refresh_token: 'new-refresh' }); f.profile(); f.performSecure('write', true) }
-    assert.deepEqual(tokens, []); assert.equal(failures.length, 1); assert.equal(f.session.authenticated, false)
-    f.performSecure('clear'); assert.equal(f.persisted, null)
-  }
-})
-
-check('startup restoration is single flight and consumes the saved credential before networking', () => {
+check('cold restore keeps the old credential in flight and saves the successor before profile verification', () => {
   const f = fixture(); f.persisted = f.saved(); const received = []
   f.api.restoreCompanySession(); f.api.restoreCompanySession()
   assert.equal(f.secure.length, 1); assert.equal(f.session.restoring, true)
-  f.api.ensureAccessToken(false, token => received.push(token), message => f.errors.push(message))
-  f.performSecure('read'); assert.equal(f.requests.length, 0); assert.equal(f.secure[0].kind, 'clear')
-  f.performSecure('clear'); assert.equal(f.persisted, null)
+  f.api.ensureAccessToken(false, token => received.push(token), assert.fail)
+  f.performSecure('read')
+  assert.equal(f.persisted.refreshToken, 'fixture-saved-refresh')
   assert.equal(new URLSearchParams(f.last('/oauth2/token').data).get('refresh_token'), 'fixture-saved-refresh')
-  f.exchange({ refresh_token: 'rotated-after-restore' }); f.profile(); assert.equal(received.length, 0)
-  f.performSecure('write'); assert.deepEqual(received, ['fixture-access-1']); assert.equal(f.session.restoring, false)
-  assert.equal(f.persisted.refreshToken, 'rotated-after-restore'); assert.equal(f.session.authenticated, true)
+  f.exchange({ refresh_token:'rotated-after-restore' }); f.performSecure('write')
+  assert.equal(f.persisted.refreshToken, 'rotated-after-restore')
+  assert.equal(received.length, 0); assert.equal(f.session.authenticated, false)
+  const restarted = fixture({vault:f.vault,metadata:f.metadata})
+  restarted.api.restoreCompanySession(); restarted.performSecure('read')
+  assert.equal(new URLSearchParams(restarted.last('/oauth2/token').data).get('refresh_token'), 'rotated-after-restore')
+  f.profile(); assert.deepEqual(received, ['fixture-access-1']); assert.equal(f.session.restoring, false)
 })
 
 check('startup with no saved session settles pending requests without network access', () => {
@@ -562,8 +583,11 @@ check('startup rejects corrupt, foreign, or incomplete saved identities', () => 
     assert.equal(f.requests.length, 0); assert.equal(f.session.authenticated, false); assert.match(f.session.loginError, /本机登录凭据已失效/)
     f.performSecure('clear'); assert.equal(f.persisted, null)
   }
-  const f = fixture(); f.api.restoreCompanySession(); f.performSecure('read', true)
-  assert.equal(f.session.restoring, false); assert.equal(f.requests.length, 0); assert.match(f.session.loginError, /无法读取安全登录凭据/)
+  const f = fixture(); f.persisted = f.saved(); f.api.restoreCompanySession(); f.performSecure('read', true)
+  assert.equal(f.session.restoring, false); assert.equal(f.session.recoveryPending, true)
+  assert.equal(f.requests.length, 0); assert.equal(f.secure.length, 0)
+  f.api.restoreCompanySession(); f.performSecure('read')
+  assert.equal(new URLSearchParams(f.last('/oauth2/token').data).get('refresh_token'), 'fixture-saved-refresh')
 })
 
 check('unsupported startup does not report a fabricated restoration', () => {
@@ -590,8 +614,8 @@ check('cancelling before secure clear prevents sending a password; late login st
 })
 
 check('logout first verifies its marker, then clears memory and revokes the current access token', () => {
-  const f = fixture(); f.login(); f.api.ensureAccessToken(true, () => {}, message => f.errors.push(message)); f.performSecure('clear')
-  f.exchange({ access_token: 'current-access-2', refresh_token: 'current-refresh-2' }); f.profile(); f.performSecure('write')
+  const f = fixture(); f.login(); f.api.ensureAccessToken(true, () => {}, message => f.errors.push(message))
+  f.exchange({ access_token: 'current-access-2', refresh_token: 'current-refresh-2' }); f.performSecure('write'); f.profile()
   const revision = f.session.revision
   f.api.logoutCompany(); const request = f.last('/native-app/logout')
   assert.equal(f.session.authenticated, false); assert.equal(f.session.accessToken, ''); assert.equal(f.session.revision, revision + 1)
@@ -704,9 +728,9 @@ check('logout invalidates late restore, refresh, and secure-save callbacks', () 
   assert.equal(restored.requests.length, 0); assert.equal(restored.session.authenticated, false)
   for (const stage of ['token', 'me', 'save']) {
     const f = fixture(); f.login(); const received = [], failures = []
-    f.api.ensureAccessToken(true, token => received.push(token), message => failures.push(message)); f.performSecure('clear')
+    f.api.ensureAccessToken(true, token => received.push(token), message => failures.push(message))
     if (stage !== 'token') f.exchange({ access_token: 'refreshed-access', refresh_token: 'refreshed-token' })
-    if (stage === 'save') f.profile()
+    if (stage === 'me') f.performSecure('write')
     f.api.logoutCompany()
     if (stage === 'token') f.exchange({ access_token: 'late-access', refresh_token: 'late-refresh' })
     if (stage === 'me') f.profile()
@@ -771,8 +795,8 @@ check('verified user and tenant display information belong to the in-memory sess
 check('refresh replaces session roles and tenant display information with current IAM values', () => {
   const f = fixture(); f.login(); f.advance(1000000)
   f.api.ensureAccessToken(false, () => {}, message => assert.fail(message))
-  f.performSecure('clear'); f.exchange({access_token: 'access-2', refresh_token: 'refresh-2'})
-  f.profile({tenantName: '企业新名称', roles: [], permissions: []}); f.performSecure('write')
+  f.exchange({access_token: 'access-2', refresh_token: 'refresh-2'})
+  f.performSecure('write'); f.profile({tenantName: '企业新名称', roles: [], permissions: []})
   assert.equal(f.session.tenantName, '企业新名称'); assert.equal(f.session.roles.length, 0); assert.equal(f.session.permissions.length, 0)
 })
 
@@ -783,9 +807,9 @@ check('offline startup retains the unconsumed credential and restores when conne
   assert.equal(f.requests.length, 0); assert.equal(f.secure.length, 0)
   assert.equal(f.session.restoring, false); assert.equal(f.session.authenticated, false)
   f.faults.offline = false; f.api.restoreCompanySession(); f.api.restoreCompanySession()
-  f.performSecure('read'); f.performSecure('clear')
+  f.performSecure('read')
   assert.equal(f.requests.length, 1)
-  f.exchange({ refresh_token: 'online-refresh' }); f.profile(); f.performSecure('write')
+  f.exchange({ refresh_token: 'online-refresh' }); f.performSecure('write'); f.profile()
   assert.equal(f.session.authenticated, true); assert.equal(f.persisted.refreshToken, 'online-refresh')
 })
 
@@ -795,7 +819,48 @@ check('offline renewal does not log out the active user or consume the refresh t
   assert.equal(f.session.authenticated, true); assert.equal(f.persisted.refreshToken, 'fixture-refresh-1')
   assert.equal(f.secure.length, 0); assert.equal(failures.length, 1)
   f.faults.offline = false; f.api.ensureAccessToken(false, () => {}, () => assert.fail('online'))
-  f.performSecure('clear'); assert.match(f.last('/oauth2/token').data, /fixture-refresh-1/)
+  assert.match(f.last('/oauth2/token').data, /fixture-refresh-1/)
+})
+
+check('a cold Android workday restores the same account over native transport after reconnecting without an Activity', () => {
+  const f = fixture()
+  f.persisted = f.saved()
+  f.faults.offline = true
+  f.api.restoreCompanySession(true)
+  f.performSecure('read')
+  assert.equal(f.persisted.refreshToken, 'fixture-saved-refresh')
+  assert.equal(f.requests.length, 0)
+  f.faults.offline = false
+  f.api.restoreCompanySession(true)
+  f.performSecure('read')
+  assert.equal(f.last('/oauth2/token').native, true)
+  f.exchange(); f.performSecure('write')
+  assert.equal(f.last('/api/v1/me').native, true)
+  f.profile()
+  assert.equal(f.session.authenticated, true)
+  assert.equal(f.persisted.userId, 'u1')
+})
+
+check('an iOS workday starts offline and protects native credential rotation through the Keychain write after reconnecting', () => {
+  const f = fixture({ ios: true })
+  f.persisted = f.saved()
+  f.faults.workday = true
+  f.faults.offline = true
+  f.api.restoreCompanySession()
+  f.performSecure('read')
+  assert.equal(f.persisted.refreshToken, 'fixture-saved-refresh')
+  assert.equal(f.requests.length, 0)
+  f.faults.offline = false
+  f.api.restoreCompanySession(true)
+  f.performSecure('read')
+  assert.equal(f.last('/oauth2/token').native, true)
+  f.exchange(); f.performSecure('write')
+  assert.equal(f.last('/api/v1/me').native, true)
+  assert.equal(f.faults.refreshProtected, true)
+  f.profile()
+  assert.equal(f.faults.refreshProtected, false)
+  assert.equal(f.persisted.userId, 'u1')
+  assert.equal(f.session.authenticated, true)
 })
 
 check('failed network-state detection retains the saved credential', () => {
@@ -810,4 +875,54 @@ check('logout invalidates a delayed network preflight before renewal can send', 
   f.api.restoreCompanySession(); f.performSecure('read'); f.api.logoutCompany(); f.performSecure('clear')
   f.networkChecks[0].success({ networkType: 'wifi' })
   assert.equal(f.requests.length, 0); assert.equal(f.persisted, null); assert.equal(f.session.authenticated, false)
+})
+
+check('temporary profile errors retry only the account lookup with the securely saved successor', () => {
+  for (const failure of ['network', '503', '429']) {
+    const f = fixture(); f.login(); f.advance(900000)
+    const errors = [], tokens = []
+    f.api.ensureAccessToken(false, t => tokens.push(t), e => errors.push(e))
+    f.exchange({ access_token:'next-access', refresh_token:'next-refresh' }); f.performSecure('write')
+    const count = f.requests.length
+    if (failure === 'network') f.last('/api/v1/me').fail({ errMsg:'timeout' })
+    else f.respond(f.last('/api/v1/me'), {code:'TEMPORARY'}, Number(failure))
+    assert.equal(f.session.authenticated, true); assert.equal(f.persisted.refreshToken, 'next-refresh')
+    assert.equal(tokens.length,0); assert.equal(errors.length,1)
+    f.api.ensureAccessToken(false, t => tokens.push(t), assert.fail)
+    assert.equal(f.requests.length,count+1); assert.ok(f.requests.at(-1).url.endsWith('/api/v1/me'))
+    f.profile(); assert.deepEqual(tokens,['next-access'])
+  }
+})
+
+check('a 401 checking the profile after suspension renews with the saved successor', () => {
+  const f = fixture(); f.login(); const owner = f.session.revision
+  f.api.ensureAccessToken(true, assert.fail, () => {})
+  f.exchange({refresh_token:'successor'}); f.performSecure('write')
+  f.respond(f.last('/api/v1/me'), {code:'UNAUTHORIZED'}, 401)
+  assert.equal(f.session.authenticated,true); assert.equal(f.session.revision,owner)
+  assert.equal(f.persisted.refreshToken,'successor')
+  f.api.ensureAccessToken(false, () => {}, assert.fail)
+  assert.equal(new URLSearchParams(f.last('/oauth2/token').data).get('refresh_token'),'successor')
+  f.exchange({refresh_token:'next'}); f.performSecure('write'); f.profile()
+  assert.equal(f.session.revision,owner); assert.equal(f.requests.filter(r => r.url.endsWith('/native-app/login')).length,1)
+})
+
+check('cold-start account lookup outage offers recovery without requiring a password', () => {
+  const f = fixture(); f.persisted=f.saved(); f.api.restoreCompanySession(); f.performSecure('read')
+  f.exchange({refresh_token:'cold-next'}); f.performSecure('write')
+  f.last('/api/v1/me').fail({errMsg:'timeout'})
+  assert.equal(f.session.authenticated,false); assert.equal(f.session.recoveryPending,true)
+  assert.equal(f.persisted.refreshToken,'cold-next')
+  f.api.restoreCompanySession(); f.profile()
+  assert.equal(f.session.authenticated,true); assert.equal(f.session.recoveryPending,false)
+  assert.equal(f.last('/native-app/login'),undefined)
+})
+
+check('keep-signed-in text toggles once and cannot change during login or restoration', () => {
+  const f = loginPageFixture(); const r = f.page.remember
+  assert.equal(r.rememberLogin.value, true)
+  r.toggleRememberLogin(); assert.equal(r.rememberLogin.value, false)
+  r.busy.value = true; r.toggleRememberLogin(); assert.equal(r.rememberLogin.value, false)
+  r.busy.value = false; f.session.restoring = true; r.toggleRememberLogin(); assert.equal(r.rememberLogin.value, false)
+  f.session.restoring = false; r.toggleRememberLogin(); assert.equal(r.rememberLogin.value, true)
 })

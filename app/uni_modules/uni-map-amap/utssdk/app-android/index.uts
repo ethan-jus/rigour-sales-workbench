@@ -153,6 +153,7 @@ function unregisterInternalMap(nodeId : string) {
  * 图片地址转换：网络地址原样保留（由原生层 Fresco 加载），本地路径转绝对路径
  */
 function convertImageUrl(src : string) : string {
+    if (src.startsWith("/static/")) return UTSAndroid.getResourcePath(src)
 	if (src.startsWith("http://") || src.startsWith("https://")) {
 		return src
 	}

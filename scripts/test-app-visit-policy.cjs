@@ -56,3 +56,11 @@ test('capture rules coalesce per visit and revalidate after expiry or account ch
  f.advance(600001);let next=f.visitCaptureRules('a/b');f.requests[1].success({maximumLocationAccuracyMeters:50});await next
  f.session.userId='two';next=f.visitCaptureRules('a/b');assert.equal(f.requests.length,3);f.requests[2].success({maximumLocationAccuracyMeters:30});await next
 })
+
+test('an action reads the latest published rule even while preload is pending', async () => {
+ const f=fixture(), preload=f.currentVisitEntryPolicy(), action=f.currentVisitEntryPolicy(true)
+ assert.equal(f.requests.length,2)
+ f.requests[1].success(policy('new',100));assert.equal((await action).radiusMeters,100)
+ f.requests[0].success(policy('old',500));await preload
+ assert.equal((await f.currentVisitEntryPolicy()).id,'new')
+})

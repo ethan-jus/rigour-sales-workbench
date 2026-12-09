@@ -157,7 +157,7 @@ export const useSalesStore = defineStore('sales', () => {
   const trackError = ref<string | null>(null);
   const recordingError = ref<string | null>(null);
   const evidenceLoading = ref(false);
-  const photoOperationStage = ref<'CAMERA' | 'LOCATION' | 'UPLOAD' | null>(null);
+  const photoOperationStage = ref<'CAMERA' | 'UPLOAD' | null>(null);
   const photoEvidenceError = ref<string | null>(null);
   const hasPendingStorefrontPhoto = ref(false);
   const summaryLoading = ref(false);
@@ -186,7 +186,6 @@ export const useSalesStore = defineStore('sales', () => {
   let pendingStorefrontPhoto: {
     visitId: string;
     photo: CapturedPhoto;
-    location: { latitude: number; longitude: number; accuracy: number; timestamp: number } | null;
   } | null = null;
 
   async function loadContext(force = false): Promise<SalesContextView | null> {
@@ -462,7 +461,7 @@ export const useSalesStore = defineStore('sales', () => {
     try {
       photoOperationStage.value = 'CAMERA';
       const photo = await adapter.captureStorefrontPhoto();
-      pendingStorefrontPhoto = { visitId, photo, location: null };
+      pendingStorefrontPhoto = { visitId, photo };
       hasPendingStorefrontPhoto.value = true;
       return await uploadPendingStorefrontPhoto();
     } catch (error) {
@@ -490,10 +489,6 @@ export const useSalesStore = defineStore('sales', () => {
     const pending = pendingStorefrontPhoto;
     if (!pending) return null;
     const adapter = getWorkbenchCapabilities();
-    if (!pending.location) {
-      photoOperationStage.value = 'LOCATION';
-      pending.location = await getCurrentLocation(30_000);
-    }
     photoOperationStage.value = 'UPLOAD';
     const target = buildUploadRequest(`/sales/me/visits/${pending.visitId}/evidence/photos`);
     await adapter.uploadPhoto(pending.photo, {
@@ -502,9 +497,6 @@ export const useSalesStore = defineStore('sales', () => {
         clientEvidenceId: pending.photo.localPhotoId,
         captureSource: 'APP_CAMERA',
         capturedAt: new Date(pending.photo.capturedAt).toISOString(),
-        longitude: String(pending.location.longitude),
-        latitude: String(pending.location.latitude),
-        accuracyMeters: String(pending.location.accuracy),
       },
       fileName: `${pending.photo.localPhotoId}.jpg`,
     });

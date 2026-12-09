@@ -11,7 +11,14 @@
         <view class="v-search-row"><view class="v-search"><image class="v-icon" src="/static/customers/search.svg" /><input class="v-search-input" v-model="keyword" placeholder="搜索门店" confirm-type="search" @input="searchChanged" @confirm="search" /></view><view class="v-filter-control" @click="chooseFilter"><image class="v-icon" src="/static/customers/filter.svg" /></view></view>
         <view class="v-filter-row"><view class="v-date" @click="chooseFilter"><text class="v-small">{{ filterLabel }}</text><image class="v-arrow" src="/static/home/chevron-down.svg" /></view><text class="v-small">{{ totalLabel }}</text></view>
         <view v-if="error.length > 0" class="v-error"><text class="v-error-text">{{ error }}</text><button class="sw-text-button" @click="reload">重试</button></view>
-        <view v-for="row in rows" :key="row.id" class="v-record" hover-class="sw-pressed" @click="openRecord(row)"><view class="sw-row"><text class="v-name sw-grow" :lines="1">{{ row.name }}</text><view :class="row.tone == 'danger' ? 'v-badge v-badge-danger' : row.tone == 'accent' ? 'v-badge v-badge-accent' : 'v-badge'"><text :class="row.tone == 'danger' ? 'v-badge-text v-danger' : row.tone == 'accent' ? 'v-badge-text v-orange' : 'v-badge-text'">{{ row.label }}</text></view><image class="v-arrow" src="/static/home/chevron-right.svg" /></view><text class="v-address" :lines="2">{{ row.address }}</text><text class="v-small">{{ row.time }}</text></view>
+        <view v-for="row in rows" :key="row.id" class="v-record" hover-class="sw-pressed" @click="openRecord(row)">
+          <view class="sw-row">
+            <text class="v-name sw-grow" :lines="1">{{ row.name }}</text>
+            <visit-status-badge class="v-record-status" :status="row.state" :label="row.label" />
+            <image class="v-arrow" src="/static/home/chevron-right.svg" />
+          </view>
+          <text class="v-address" :lines="2">{{ row.address }}</text><text class="v-small">{{ row.time }}</text>
+        </view>
         <text v-if="loading" class="v-empty">加载中…</text><text v-if="loaded && !loading && rows.length == 0 && error.length == 0" class="v-empty">暂无拜访记录</text>
         <button v-if="rows.length < total && !loading" class="sw-text-button" @click="more">加载更多</button>
       </view>
@@ -59,7 +66,7 @@ function selectPeriod(value: string): void { period.value = value; dateMenu.valu
 function chooseMonth(e: UniPickerChangeEvent): void { month.value = e.detail.value as string; selectPeriod('custom') }
 function chooseDay(e: UniPickerChangeEvent): void { selectedDay.value = e.detail.value as string; selectPeriod('day') }
 function metric(value: string): void { kind.value = value; state.value = 'ALL'; reload() }
-function chooseFilter(): void { uni.showActionSheet({ itemList: ['全部状态','进行中','待提交','核验中','证据不足','处理异常','申诉中','有效','未通过','已撤销','已取消'], success: (r) => { const values = ['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','INVALID','VOID','CANCELLED']; state.value = values[r.tapIndex]; kind.value = 'all'; reload() } }) }
+function chooseFilter(): void { uni.showActionSheet({ itemList: ['全部状态','进行中','待提交','核验中','证据不足','处理异常','申诉中','拜访','沟通','有效','未通过','已撤销','已取消'], success: (r) => { const values = ['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','VISITED','COMMUNICATED','EFFECTIVE','INVALID','VOID','CANCELLED']; state.value = values[r.tapIndex]; kind.value = 'all'; reload() } }) }
 function search(): void { clearTimeout(searchTimer); reload() }
 function searchChanged(): void { clearTimeout(searchTimer); searchTimer = setTimeout(() => { reload() }, 350) }
 function openRecord(row: VisitBoardRow): void { openVisitBoardRow(row) }
@@ -73,7 +80,7 @@ onLoad((query) => {
     else if (from == previousMonth.from && to == previousMonth.to) period.value = 'lastMonth'
   }
   if (['all','effective','first'].includes(selectedKind)) kind.value = selectedKind
-  if (['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','INVALID','VOID','CANCELLED'].includes(selectedState)) state.value = selectedState
+  if (['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','VISITED','COMMUNICATED','EFFECTIVE','INVALID','VOID','CANCELLED'].includes(selectedState)) state.value = selectedState
 })
 onShow(() => { visible = true; today.value = visitToday(); reload() })
 onHide(() => { visible = false; clearTimeout(searchTimer) })
@@ -85,4 +92,5 @@ watch((): number => visitRefresh.revision, (_revision: number) => { if (visible)
 @import "../../styles/workbench-ui.css";
 @import "../../styles/visits.css";
 .v-history-page { flex: 1; background-color: #ffffff; }
+.v-record-status { margin-left: 8px; }
 </style>

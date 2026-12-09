@@ -17,7 +17,7 @@
       </view>
       <view v-else>
         <view class="recording-row" hover-class="sw-pressed" @click="togglePlay"><image class="audio-icon" src="/static/visits/mic.svg" /><view class="sw-grow"><text class="evidence-subtitle">本次拜访完整录音</text><text class="evidence-small">{{ durationLabel }}</text></view><image class="audio-arrow" src="/static/home/chevron-right.svg" /></view>
-        <text class="evidence-muted evidence-recording-note">分段录音会连续播放，可拖动下方进度条定位。</text>
+        <text class="evidence-muted evidence-recording-note">可拖动进度条，或点击原文定位到对应录音。</text>
       </view>
     </view></scroll-view>
     <view v-if="clips.length > 0" class="audio-panel"><view class="audio-inner">
@@ -28,72 +28,47 @@
   </view>
 </template>
 <script setup lang="uts">
-import { readRecordingReview, downloadRecording, removePlaybackFile, recordingClock, recordingDuration, recordingPosition, recordingTranscript, ReviewClip, TranscriptLine } from '../../services/recording-review.uts'
+import { readRecordingReview, downloadRecording, removePlaybackFile, recordingClock, recordingTranscript, ReviewClip, TranscriptLine } from '../../services/recording-review.uts'
 import { crmOwner, crmMessage } from '../../services/crm.uts'
 const visit = ref(''); const store = ref('本次拜访'); const timeText = ref(''); const tab = ref('原文'); const tabs = ['原文', '录音']
 const clips = ref<ReviewClip[]>([]); const enabled = ref(false); const loading = ref(false); const error = ref('')
 const position = ref(0); const playing = ref(false); const downloading = ref(false)
-let audio: InnerAudioContext | null = null; let path = ''; let generation = 0; let visible = true; let currentIndex = -1
-let nextIndex = -1; let nextPath = ''; let nextDownload: Promise<string> | null = null; let prefetchRevision = 0
+let audio: InnerAudioContext | null = null; let path = ''; let generation = 0; let visible = true
+const playbackVersion = ref(''); const totalMs = ref(0)
 const lines = computed((): TranscriptLine[] => recordingTranscript(clips.value))
 const plain = computed((): string => clips.value.map((clip: ReviewClip): string => clip.transcript).filter((value: string): boolean => value.length > 0).join('\n'))
 const clock = computed((): string => recordingClock(position.value))
-const duration = computed((): number => Math.max(1, recordingDuration(clips.value)))
-const durationLabel = computed((): string => (clips.value.some((clip: ReviewClip): boolean => clip.durationEstimated) ? '约 ' : '') + recordingClock(recordingDuration(clips.value)))
+const duration = computed((): number => Math.max(1, totalMs.value))
+const durationLabel = computed((): string => recordingClock(totalMs.value))
 const transcriptEmpty = computed((): string => !enabled.value ? '暂未启用转写' : clips.value.some((clip: ReviewClip): boolean => clip.status == 'FAILED') ? '转写失败，原录音已保留' : clips.value.length > 0 && clips.value.every((clip: ReviewClip): boolean => clip.status == 'SUCCEEDED') ? '未识别到清晰语音' : '原文处理中')
-function clearPrefetch(): void { prefetchRevision++; removePlaybackFile(nextPath); nextPath = ''; nextIndex = -1; nextDownload = null }
-function stopAudio(): void { audio?.stop(); audio?.destroy(); audio = null; removePlaybackFile(path); path = ''; currentIndex = -1; playing.value = false }
-function dispose(): void { generation++; stopAudio(); clearPrefetch(); downloading.value = false }
-function prefetch(index: number): void {
-  clearPrefetch()
-  if (index >= clips.value.length) return
-  nextIndex = index; const revision = prefetchRevision; const owner = crmOwner()
-  nextDownload = downloadRecording(visit.value, clips.value[index].id).then((file: string): string => {
-    if (revision != prefetchRevision || owner != crmOwner() || !visible) { removePlaybackFile(file); return '' }
-    nextPath = file; return file
-  }).catch((_e): string => { return '' })
-}
+function stopAudio(): void { audio?.stop(); audio?.destroy(); audio = null; removePlaybackFile(path); path = ''; playing.value = false }
+function dispose(): void { generation++; stopAudio(); downloading.value = false }
 async function load(): Promise<void> {
   dispose(); position.value = 0; const version = generation; const owner = crmOwner(); loading.value = true; error.value = ''
-  try { const result = await readRecordingReview(visit.value); if (version != generation || owner != crmOwner()) return; clips.value = result.clips; enabled.value = result.enabled; error.value = result.analysisError }
+  try { const result = await readRecordingReview(visit.value); if (version != generation || owner != crmOwner()) return; clips.value = result.clips; playbackVersion.value = result.version; totalMs.value = result.durationMs; enabled.value = result.enabled; error.value = result.analysisError }
   catch (e) { if (version == generation) { clips.value = []; error.value = crmMessage(e) } }
   finally { if (version == generation) loading.value = false }
 }
 async function playAt(ms: number): Promise<void> {
-  if (downloading.value || !visible) return
-  const target = recordingPosition(clips.value, ms); if (target == null) return
-  error.value = ''; position.value = target.localMs + target.offsetMs
-  if (audio != null && currentIndex == target.index) { audio!.seek(target.localMs / 1000); audio!.play(); return }
-  const version = ++generation; const owner = crmOwner(); stopAudio(); downloading.value = true
+  if (downloading.value || !visible || playbackVersion.value.length == 0) return
+  const target = Math.max(0, Math.min(totalMs.value, ms))
+  error.value = ''; position.value = target
+  if (audio != null) { audio!.seek(target / 1000); audio!.play(); return }
+  const version = ++generation; const owner = crmOwner(); downloading.value = true
   try {
-    let file = ''
-    if (nextIndex == target.index && nextDownload != null) { file = await nextDownload!; if (version != generation || owner != crmOwner() || !visible) return; nextPath = ''; nextIndex = -1; nextDownload = null }
-    else clearPrefetch()
-    if (file.length == 0) file = await downloadRecording(visit.value, clips.value[target.index].id)
+    const file = await downloadRecording(visit.value, playbackVersion.value)
     if (version != generation || owner != crmOwner() || !visible) { removePlaybackFile(file); return }
-    path = file; currentIndex = target.index; audio = uni.createInnerAudioContext(); let prepared = false
+    path = file; audio = uni.createInnerAudioContext(); let prepared = false
     audio!.onCanplay(() => {
       if (version != generation || !visible || audio == null || prepared) return
-      prepared = true
-      if (audio!.duration > 0) { clips.value[target.index].durationMs = audio!.duration * 1000; clips.value[target.index].durationEstimated = false }
-      audio!.seek(target.localMs / 1000); audio!.play()
+      prepared = true; audio!.seek(target / 1000); audio!.play()
     })
     audio!.onPlay(() => { if (version == generation) playing.value = true })
     audio!.onPause(() => { if (version == generation) playing.value = false })
-    audio!.onEnded(() => {
-      if (version != generation) return
-      playing.value = false
-      const next = target.index + 1
-      if (next < clips.value.length) playAt(target.offsetMs + clips.value[target.index].durationMs)
-      else position.value = recordingDuration(clips.value)
-    })
-    audio!.onTimeUpdate(() => {
-      if (version != generation || audio == null) return
-      if (audio!.duration > 0 && clips.value[target.index].durationEstimated) { clips.value[target.index].durationMs = audio!.duration * 1000; clips.value[target.index].durationEstimated = false }
-      position.value = target.offsetMs + Math.min(clips.value[target.index].durationMs, audio!.currentTime * 1000)
-    })
+    audio!.onEnded(() => { if (version == generation) { playing.value = false; position.value = totalMs.value } })
+    audio!.onTimeUpdate(() => { if (version == generation && audio != null) position.value = Math.min(totalMs.value, audio!.currentTime * 1000) })
     audio!.onError((_e) => { if (version == generation) { dispose(); error.value = '录音播放失败，请重试' } })
-    audio!.src = path; prefetch(target.index + 1)
+    audio!.src = path
   } catch (e) { if (version == generation) error.value = crmMessage(e) }
   finally { if (version == generation) downloading.value = false }
 }

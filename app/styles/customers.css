@@ -98,3 +98,6 @@
 .c-money,
 .c-bottom-button { font-family: sans-serif; }
 /* #endif */
+
+.c-claim-notice { margin-top: 12px; padding: 12px; border-radius: 8px; background-color: #fff2ea; }
+.c-claim-message { font-size: 14px; line-height: 22px; color: #a64320; }

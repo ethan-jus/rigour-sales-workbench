@@ -1,0 +1,14 @@
+// Native errors can include file paths and server messages. Only the category leaves the device.
+export function workDiagnosticReason(error: any): string {
+  const message = error instanceof Error ? error.message.toLowerCase() : typeof error == 'string' ? (error as string).toLowerCase() : ''
+  if (message.includes('取消') || message.includes('cancel')) return 'CANCELLED'
+  if (message.includes('请到店后') || message.includes('不在门店允许的范围') || message.includes('超过规则允许') || (message.includes('超出') && message.includes('范围'))) return 'OUTSIDE_RADIUS'
+  if (message.includes('精度') || message.includes('误差')) return 'ACCURACY'
+  if (message.includes('超时') || message.includes('timeout')) return 'TIMEOUT'
+  if (message.includes('未授权') || message.includes('权限') || message.includes('permission')) return 'PERMISSION'
+  if (message.includes('断网') || message.includes('网络') || message.includes('上传中断') || message.includes('network')) return 'NETWORK'
+  if (message.includes('定位') || message.includes('gps')) return 'LOCATION'
+  if (message.includes('保存失败') || message.includes('目录') || message.includes('索引')) return 'STORAGE'
+  if (message.includes('服务暂时不可用') || message.includes('服务正忙')) return 'SERVER'
+  return 'UNKNOWN'
+}

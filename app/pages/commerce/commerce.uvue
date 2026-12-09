@@ -6,7 +6,7 @@
 
     <view v-else-if="view == 'customer'">
       <view class="customer-hero"><view class="hero-avatar"><text class="hero-letter">客</text></view><text class="tiny-tag">{{ customer.status == 'ACTIVE' ? '启用客户' : customer.status == 'INACTIVE' ? '已停用' : '客户档案' }}</text><text class="hero-name">{{ customer.name }}</text><text class="muted centered">{{ customer.address.length > 0 ? customer.address : '地址待完善' }}</text></view>
-      <button class="primary" :disabled="customer.id.length == 0 || customer.status == 'INACTIVE'" @click="startOrder">为客户建草稿</button>
+      <button class="primary" :disabled="!canBuildDraft || customer.id.length == 0 || customer.status == 'INACTIVE'" @click="startOrder">为客户建草稿</button>
       <view class="section"><text class="section-title">联系信息</text><view class="info-row"><text class="label">联系人</text><text class="value">{{ customer.contact.length > 0 ? customer.contact : '未填写' }}</text></view><view class="info-row" @click="callCustomer"><text class="label">联系电话</text><text class="link">{{ customer.phone.length > 0 ? customer.phone : '未填写' }}</text></view><view class="info-row"><text class="label">客户地址</text><text class="value address-value">{{ customer.address.length > 0 ? customer.address : '未填写' }}</text></view></view>
       <view class="section"><text class="section-title">业务跟进</text><view class="action-row" @click="customerOrders"><view><text class="row-title">搜索客户名称的订单</text><text class="muted">按当前名称查询，结果可能包含同名客户</text></view><text class="chevron">›</text></view><view class="action-row" @click="goVisits"><view><text class="row-title">拜访打卡</text><text class="muted">前往拜访，选择现场门店</text></view><text class="chevron">›</text></view></view>
     </view>
@@ -17,7 +17,7 @@
       <view class="search"><input class="search-input" v-model="query" placeholder="搜索商品名称" confirm-type="search" @confirm="searchProducts"/><button class="search-button" @click="searchProducts">搜索</button></view>
       <text class="list-caption">商品参考价 · 下单价格待平台确认</text><text v-if="commerce.productsLoading" class="muted">正在加载商品…</text>
       <view v-if="commerce.productsError.length > 0" class="notice"><text class="notice-copy">{{ commerce.productsError }}</text><button class="secondary" @click="searchProducts">重试</button></view>
-      <view v-for="item in commerce.products" :key="item.id" class="product-row"><view class="product-image-box" @click="openProduct(item)"><image v-if="item.imageUrl.length > 0" class="product-image" :src="item.imageUrl" mode="aspectFit" @error="hideBrokenImage(item)"/><text v-else class="no-image">暂无图片</text></view><view class="product-copy"><text class="product-name" @click="openProduct(item)">{{ item.name }}</text><text class="muted">{{ item.spec.length > 0 ? item.spec : item.sku }}</text><view class="product-bottom"><view><text class="price">{{ money(item.price) }}</text><text class="reference">参考价{{ item.unit.length > 0 ? ' / ' + item.unit : '' }}</text></view><button class="add" @click="add(item)">＋</button></view></view></view>
+      <view v-for="item in visibleProducts" :key="item.id" class="product-row"><view class="product-image-box" @click="openProduct(item)"><image v-if="item.imageUrl.length > 0" class="product-image" :src="item.imageUrl" mode="aspectFit" @error="hideBrokenImage(item)"/><text v-else class="no-image">暂无图片</text></view><view class="product-copy"><text class="product-name" @click="openProduct(item)">{{ item.name }}</text><text class="muted">{{ item.spec.length > 0 ? item.spec : item.sku }}</text><view class="product-bottom"><view><text class="price">{{ money(item.price) }}</text><text class="reference">参考价{{ item.unit.length > 0 ? ' / ' + item.unit : '' }}</text></view><button class="add" @click="add(item)">＋</button></view></view></view>
       <view v-if="!commerce.productsLoading && commerce.productsError.length == 0 && commerce.products.length == 0" class="empty"><text class="empty-icon">▢</text><text class="row-title">暂无匹配商品</text><text class="muted centered">调整名称搜索，或检查平台商品权限。</text></view>
       <button v-if="commerce.products.length < commerce.productsTotal" class="secondary" :disabled="commerce.productsLoading" @click="moreProducts">{{ commerce.productsLoading ? '加载中…' : '加载更多商品' }}</button>
       <button v-if="cartCount > 0" class="primary" @click="open('cart')">查看购物草稿 · {{ cartCount }} 件</button>
@@ -58,8 +58,8 @@
 </template>
 
 <script setup lang="uts">
-import { session, requireSession } from '../../services/session.uts'
-import { commerce, loadDrafts, loadProducts, loadCustomerDetail, loadProductDetail, loadOrderDetail, findCustomer, findProduct, findOrder, currentDraft, selectOrderCustomer, addToCart, cartQuantity, changeCartQuantity, removeCartLine, saveCheckout, formatMoney, orderStatusLabel, paymentStatusLabel, outboundStatusLabel } from '../../services/commerce.uts'
+import { session, requireSession, hasPermission } from '../../services/session.uts'
+import { commerce, commerceOwnerCurrent, canCreateCommerceDraft, loadDrafts, loadProducts, loadCustomerDetail, loadProductDetail, loadOrderDetail, findCustomer, findProduct, findOrder, currentDraft, selectOrderCustomer, addToCart, cartQuantity, changeCartQuantity, removeCartLine, saveCheckout, formatMoney, orderStatusLabel, paymentStatusLabel, outboundStatusLabel } from '../../services/commerce.uts'
 import type { Customer, Product, SalesOrder, CartDraft, CartLine, OrderLine } from '../../services/commerce.uts'
 const view = ref('products')
 const id = ref('')
@@ -73,6 +73,9 @@ const customer = computed((): Customer => findCustomer(id.value) ?? { id: '', na
 const product = computed((): Product => findProduct(id.value) ?? { id: '', name: '', sku: '', spec: '', unit: '', imageUrl: '', price: null, stock: null } as Product)
 const draft = computed((): CartDraft => currentDraft() ?? { customerId: '', customerName: '', address: '', note: '', lines: [] as CartLine[], updatedAt: 0 } as CartDraft)
 const order = computed((): SalesOrder => findOrder(id.value.length > 0 ? id.value : commerce.selectedOrderId) ?? { id: '', number: '', customerId: '', customerName: '', status: '', time: '', total: null, address: '', note: '', lines: [] as OrderLine[], paymentStatus: '', outboundStatus: '', paidAmount: null, unpaidAmount: null } as SalesOrder)
+const canBuildDraft = computed((): boolean => canCreateCommerceDraft())
+const visibleProducts = computed((): Product[] => commerceOwnerCurrent() && hasPermission('erp:product:read') ? commerce.products : [] as Product[])
+watch((): string => commerce.draftOwner, (_owner: string, previous: string) => { if (previous.length > 0) { address.value = ''; note.value = '' } })
 const cartCount = computed((): number => cartQuantity())
 function setTitle(): void {
   let title = '商品'

@@ -12,8 +12,8 @@ function object(value) {
 }
 function fixture() {
   const session=reactive({authenticated:true,revision:1,permissions:['sales:visit:own:read','crm:store:history-read','sales:visit-plan:own:read']})
-  const calls=[],hooks={},navigation=[],owner=()=>session.revision+':'+session.permissions.join(',')
-  const service={exports:{},uni:{switchTab:v=>navigation.push(v.url),navigateTo:v=>navigation.push(v.url)},require:n=>n==='vue'?{reactive}:n==='./visits.uts'?{apiVisitTime:s=>new Date(Date.parse(s)+8*3600000).toISOString().replace('T',' ').substring(0,16)}:{}}
+  const calls=[],hooks={},navigation=[],diagnostics=[],owner=()=>session.revision+':'+session.permissions.join(',')
+  const service={exports:{},uni:{switchTab:v=>navigation.push(v.url),navigateTo:v=>{navigation.push(v.url);v.success?.({})}},require:n=>n==='vue'?{reactive}:n==='./crm.uts'?{crmOwner:owner}:n==='./work-diagnostics.uts'?{recordWorkDiagnostic:(action,stage,data)=>diagnostics.push({action,stage,...data})}:n==='./visits.uts'?{apiVisitTime:s=>new Date(Date.parse(s)+8*3600000).toISOString().replace('T',' ').substring(0,16)}:{}}
   vm.runInNewContext(compile(fs.readFileSync(root+'/services/visit-workbench.uts','utf8')),service)
   const wb={exports:{},require:()=>({})};vm.runInNewContext(compile(fs.readFileSync(root+'/services/workbench.uts','utf8')),wb)
   const modules={
@@ -28,10 +28,19 @@ function fixture() {
   const ctx={exports:{},require:n=>modules[n],ref,computed,watch,setTimeout,clearTimeout,
     onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,uni:{showActionSheet:()=>{},navigateTo:v=>navigation.push(v.url)}}
   vm.runInNewContext(compile(source+'\nexports.view={rows,total,loaded,loading,visits,effective,error,period,kind,state};exports.actions={reload,selectPeriod,metric};'),ctx)
-  return {...ctx.exports,session,calls,hooks,service:service.exports,navigation}
+  return {...ctx.exports,session,calls,hooks,service:service.exports,navigation,diagnostics}
 }
 const flush=()=>new Promise(setImmediate)
 const response=(id='one',status='SUBMITTED')=>object({items:[{id,storeId:'100',captureId:'capture',name:'门店',address:'四川省成都市武侯区',status,visitedAt:'2026-11-12T01:00:00Z',checkedOutAt:'2026-11-12T01:20:00Z'}],total:1,summary:{totalVisitCount:1,effectiveVisitCount:0,firstVisitCount:1},active:null})
+test('opening the active visit on the workbench records the capture ID while historical views are excluded',()=>{
+ const f=fixture()
+ for(const status of ['SUBMITTED','IN_PROGRESS']){
+   const row=f.service.parseVisitBoardRow(response('one',status).getArray('items')[0])
+   f.service.openVisitBoardRow(row)
+ }
+ assert.equal(f.navigation.length,2)
+ assert.deepEqual(f.diagnostics.map(e=>[e.action,e.stage,e.visitId]),[['VISIT_CONTINUE','STARTED','capture'],['VISIT_CONTINUE','SUCCEEDED','capture']])
+})
 test('history uses the current period and ignores superseded responses and hidden account changes',async()=>{
  const f=fixture();f.hooks.show();f.actions.selectPeriod('month')
  assert.equal(f.calls[1].args[0],'2026-11-01')
@@ -64,11 +73,11 @@ test('historical capture summary survives a denied CRM customer-material request
  const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
  const ast=ts.createSourceFile('visit.ts',source,ts.ScriptTarget.Latest,true)
  const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='reload')
- const fields=['loading','error','ready','baseLoaded','captureId','storeId','storeAddress','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending']
+ const fields=['loading','error','recordingProblem','ready','baseLoaded','interrupted','captureId','storeId','storeAddress','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending']
  const state=Object.fromEntries(fields.map(k=>[k,{value:''}]))
  state.captureId.value='capture';state.storeId.value='old-store'
  let materialRequests=0,title=''
- const ctx={...state,exports:{},generation:0,Error,crmOwner:()=> 'owner',emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},visitId:{value:'visit'},
+ const ctx={...state,exports:{},generation:0,distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=> 'owner',emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},visitId:{value:'visit'},
    visitCaptureRules:async()=>({automaticRecording:false,automaticCheckout:false}),
    crmCall:async()=>object({targetSnapshot:{storeName:'历史门店',storeAddress:'北京市朝阳区'},checkedInAt:'start',checkedOutAt:'end',status:'CHECKED_OUT',resultSubmittedAt:'submitted',resultNote:'真实历史摘要'}),
    crmObject:r=>r,visitBoardTime:()=> '10:00–10:20 · 20分钟',crmEndingVisit:()=>false,
@@ -76,7 +85,8 @@ test('historical capture summary survives a denied CRM customer-material request
    crmContacts:async()=>{throw new Error('must not request current contacts for submitted history')},
    crmReception:async()=>[],crmVisitRecords:async()=>[],
    crmMessage:e=>e.message,apiErrorMessage:()=> 'forbidden',uni:{setNavigationBarTitle:v=>title=v.title}}
- vm.runInNewContext(compile(node.getText(ast)+'\nexports.reload=reload;'),ctx)
+ const timing=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='applyRecordingTime')
+ vm.runInNewContext(compile(timing.getText(ast)+'\n'+node.getText(ast)+'\nexports.reload=reload;'),ctx)
  await ctx.exports.reload()
  assert.equal(materialRequests,1);assert.equal(title,'拜访详情')
  assert.equal(state.storeName.value,'历史门店');assert.equal(state.note.value,'真实历史摘要')
@@ -88,19 +98,23 @@ function capturePageFixture(){
  const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
  const ast=ts.createSourceFile('visit.ts',source,ts.ScriptTarget.Latest,true)
  const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='reload')
- const fields=['loading','error','ready','baseLoaded','captureId','storeId','visitId','storeAddress','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending','reviewStatus','reviewReason','contacts','selected','receptionText','outcome','intention','minimumClipSeconds','recordingText','draftSaved','fieldwork','dictionaries','syncStatus','remoteRecordingTimes']
+ const fields=['loading','error','recordingProblem','ready','baseLoaded','interrupted','captureId','storeId','visitId','storeAddress','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending','reviewStatus','reviewReason','contacts','selected','receptionText','outcome','intention','minimumClipSeconds','recordingText','draftSaved','fieldwork','dictionaries','syncStatus','remoteRecordingTimes','confirmedRecordingTotal','recordingEstimated']
  const state=Object.fromEntries(fields.map(k=>[k,{value:''}]))
  state.captureId.value='capture';state.storeId.value='store';state.visitId.value='visit'
- const calls=[],recordings=[];let owner='owner'
+ const calls=[],recordings=[],photoRecoveries=[];let owner='owner'
  const load=key=>new Promise((resolve,reject)=>calls.push({key,resolve,reject,done:false}))
- const ctx={...state,exports:{},generation:0,Error,crmOwner:()=>owner,emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},
+ const stored = new Map()
+ const ctx={...state,exports:{},generation:0,editedNoteKey:'',owner,validationAttempted:{value:false},distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=>owner,emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},
   emptyVisitFieldwork:()=>({storeRevision:0}),loadVisitFieldwork:()=>load('fieldwork'),visitCaptureRules:()=>load('rules'),crmCall:load,crmObject:r=>r,visitBoardTime:()=> '10:00',crmEndingVisit:()=>false,
-  crmEnsureAutomaticRecording:id=>recordings.push(id),ensureCrmDeparture:()=>load('departure'),
+  crmRecoverVisitPhotos:id=>photoRecoveries.push(id),crmEnsureAutomaticRecording:id=>recordings.push(id),ensureCrmDeparture:()=>load('departure'),
   crmContacts:()=>load('contacts'),crmReception:()=>load('reception'),crmVisitRecords:()=>load('visits'),
   crmVisitStatus:s=>s,crmVisitReason:s=>s,applyPhotoStatus:()=>{},refreshMedia:()=>{},draftKey:()=> 'draft',
-  crmMessage:e=>e.message,apiErrorMessage:()=> 'forbidden',uni:{setNavigationBarTitle:()=>{},getStorageSync:()=>''}}
- vm.runInNewContext(compile(node.getText(ast)+'\nexports.reload=reload;'),ctx)
- return {state,calls,recordings,reload:ctx.exports.reload,switchOwner:()=>{owner='other'},invalidate:()=>{ctx.generation++},
+  crmMessage:e=>e.message,apiErrorMessage:()=> 'forbidden',uni:{setNavigationBarTitle:()=>{},getStorageSync:k=>stored.get(k)??'',setStorageSync:(k,v)=>stored.set(k,v)},
+  JSON:{stringify:JSON.stringify,parse:s=>object(JSON.parse(s))}}
+ const timing=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='applyRecordingTime')
+ const edits=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['editNote','saveDraft'].includes(n.name.text))
+ vm.runInNewContext(compile([timing,node,...edits].map(n=>n.getText(ast)).join('\n')+'\nexports.reload=reload;exports.editNote=editNote;'),ctx)
+ return {state,calls,recordings,photoRecoveries,stored,editNote:ctx.exports.editNote,reload:ctx.exports.reload,switchOwner:()=>{owner='other'},invalidate:()=>{ctx.generation++},
   resolve:(key,value)=>{const call=calls.find(c=>c.key===key&&!c.done);assert.ok(call,key);call.done=true;call.resolve(object(value))}}
 }
 test('visit page loads base and materials in parallel and does not hold the form behind departure setup',async()=>{
@@ -108,16 +122,57 @@ test('visit page loads base and materials in parallel and does not hold the form
  assert.deepEqual(f.calls.map(c=>c.key),['rules','/sales/me/visits/capture'])
  f.resolve('rules',{automaticRecording:true,automaticCheckout:true})
  f.resolve('/sales/me/visits/capture',{status:'CHECKED_IN',targetSnapshot:{storeName:'当前门店'},resultNote:''});await flush()
- assert.equal(f.state.baseLoaded.value,true);assert.equal(f.state.storeName.value,'当前门店');assert.deepEqual(f.recordings,['capture'])
+ assert.equal(f.state.baseLoaded.value,true);assert.equal(f.state.storeName.value,'当前门店');assert.deepEqual(f.recordings,['capture']);assert.deepEqual(f.photoRecoveries,['capture'])
  assert.deepEqual(f.calls.slice(2).map(c=>c.key),['departure','fieldwork','/sales/me/visits/capture/fieldwork','contacts','reception','/sales/me/visits/capture/evidence','/sales/me/visits/capture/recordings','visits'])
  f.resolve('fieldwork',{storeRevision:1,businessStatus:'OPEN',businessTypeCode:'CONFIRMED_TYPE',businesses:[],dictionaries:[],syncStatus:'NONE',visitStatus:'IN_PROGRESS'});f.resolve('/sales/me/visits/capture/fieldwork',{})
  f.resolve('contacts',[{id:'person',name:'接待人',role:'店长',status:'ACTIVE'}]);f.resolve('reception',[{id:'person',name:'接待人',role:'店长'}])
- f.resolve('/sales/me/visits/capture/evidence',{storefrontPhotoCount:0});f.resolve('/sales/me/visits/capture/recordings',{recordingEnabled:true,minimumClipSeconds:30,minimumRecordingSeconds:0,verifiedTotalDurationMs:12345,clips:[{clientClipId:'native',clientDurationMs:null,durationMs:12345}]})
+ f.resolve('/sales/me/visits/capture/evidence',{storefrontPhotoCount:0});f.resolve('/sales/me/visits/capture/recordings',{recordingEnabled:true,minimumClipSeconds:30,minimumRecordingSeconds:0,verifiedTotalDurationMs:598000,recordingDurationMs:602000,clips:[{clientClipId:'native',durationMs:301000,durationEstimated:false},{clientClipId:'second',durationMs:301000,durationEstimated:false}]})
  await flush();assert.equal(f.state.ready.value,false)
  f.resolve('visits',[{id:'visit',status:'IN_PROGRESS',reviewReason:''}]);await pending
- assert.equal(f.state.remoteRecordingTimes.value[0].durationMs,12345);assert.equal(f.state.ready.value,true);assert.equal(f.state.loading.value,false);assert.deepEqual(Array.from(f.state.selected.value),['person'])
+ assert.equal(f.state.confirmedRecordingTotal.value,602000);assert.equal(f.state.remoteRecordingTimes.value[0].durationMs,301000);assert.equal(f.state.ready.value,true);assert.equal(f.state.loading.value,false);assert.deepEqual(Array.from(f.state.selected.value),['person'])
  assert.equal(f.calls.find(c=>c.key==='departure').done,false)
  f.resolve('departure',null);await flush()
+})
+test('editing writes the latest visit note to its draft and a refresh cannot replace it with older text', async () => {
+ for (const text of ['OK了呀，周五联系', '']) {
+  const f=capturePageFixture()
+  f.state.ready.value=true;f.state.note.value='上一段文字';f.state.fieldwork.value={}
+  f.editNote(text)
+  assert.equal(JSON.parse(f.stored.get('draft')).note,text)
+  f.stored.set('draft',JSON.stringify({note:'过期的草稿',outcome:'CONTACTED',selected:[]}))
+  const loading=f.reload()
+  f.resolve('rules',{});f.resolve('/sales/me/visits/capture',{status:'CHECKED_IN',resultNote:'服务器旧备注'});await flush()
+  assert.equal(f.state.note.value,text)
+  f.resolve('fieldwork',{storeRevision:1,dictionaries:[],businesses:[]})
+  f.resolve('/sales/me/visits/capture/fieldwork',{})
+  f.resolve('contacts',[]);f.resolve('reception',[]);f.resolve('visits',[])
+  f.resolve('/sales/me/visits/capture/evidence',{});f.resolve('/sales/me/visits/capture/recordings',{})
+  await loading
+  assert.equal(f.state.ready.value,true)
+  assert.equal(f.state.note.value,text)
+  f.switchOwner();f.editNote('另一个账号')
+  assert.equal(f.state.note.value,text)
+ }
+})
+test('the visit editor seeds native text once and passes the input and blur payloads through unchanged', () => {
+ const component=fs.readFileSync(root+'/components/visit-note-input/visit-note-input.uvue','utf8')
+ const template=component.split('<template>')[1].split('</template>')[0]
+ // The iOS v-model directive writes the old value on every parent render, including during marked text.
+ assert.doesNotMatch(template,/v-model|:value\s*=/)
+ const events=[],writes=[],props={initialValue:'本地草稿'}
+ let mounted
+ const editor={setAttribute:(name,value)=>writes.push([name,value])}
+ const ctx={exports:{},defineProps:()=>props,defineEmits:()=> (...args)=>events.push(args),onMounted:fn=>{mounted=fn},ref:()=>({value:editor})}
+ const source=component.split('<script setup lang="uts">')[1].split('</script>')[0]
+ vm.runInNewContext(compile(source+'\nexports.edit={onInput,onBlur}'),ctx)
+ mounted()
+ for(const [event,value] of [['input','OK了呀'],['input','OK了呀，周五联系'],['blur','']]){
+  const fn=template.match(new RegExp('@'+event+'="(\\w+)"'))[1]
+  ctx.exports.edit[fn]({detail:{value}})
+  props.initialValue=value
+ }
+ assert.deepEqual(writes,[['value','本地草稿']])
+ assert.deepEqual(events,[['edit','OK了呀'],['edit','OK了呀，周五联系'],['edit','']])
 })
 test('a changed account or unloaded page cannot apply delayed base data or start capture services',async()=>{
  for(const action of ['switchOwner','invalidate']){
@@ -155,4 +210,13 @@ test('receipt refresh is bounded and cannot contaminate another account or a fil
  const f=receiptFixture();f.api.rememberVisitReceipt('capture','CANCELLED','2026-11-16T09:00:00Z')
  for(let i=0;i<8;i++){f.set(delayedBoard('IN_PROGRESS'));const r=await f.read('IN_PROGRESS');assert.equal(r.items.length,0);assert.equal(r.total,0);if(i<f.timers.length)f.timers[i]()}
  assert.equal(f.timers.length,6);f.switchOwner();f.set(delayedBoard('IN_PROGRESS'));assert.equal((await f.read()).items[0].status,'IN_PROGRESS')
+})
+
+test('history exposes each visit state and its label independently of verification detail',()=>{
+ const f=fixture()
+ for(const [status,label] of [['VISITED','拜访'],['COMMUNICATED','沟通'],['EFFECTIVE','有效'],['CANCELLED','已取消']]){
+  const row=response('short-visit',status).getArray('items')[0];row.reviewReason='RECORDING_TOO_SHORT'
+  const parsed=f.service.parseVisitBoardRow(row)
+  assert.equal(parsed.state,status);assert.equal(parsed.label,label);assert.equal(parsed.reason,'RECORDING_TOO_SHORT')
+ }
 })

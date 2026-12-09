@@ -7,7 +7,12 @@
       <text v-if="loading && result == null" class="vr-loading">正在读取核验结果…</text>
       <template v-if="result != null">
         <view class="vr-state"><text :class="symbolClass">{{ symbol }}</text><text class="vr-heading sw-grow">{{ result!.label }}</text></view>
-        <view class="vr-section"><text class="vr-heading">核验说明</text><text class="vr-body vr-reason">{{ result!.reason.length > 0 ? result!.reason : '暂无补充说明' }}</text><text v-if="result!.state == 'ERROR'" class="vr-muted vr-reason">系统处理未完成，请稍后刷新，原始录音已保留。</text></view>
+        <view class="vr-section"><text class="vr-heading">核验说明</text>
+          <text v-if="recording != null" class="vr-body vr-reason">已核验录音 {{ recording!.duration }}　要求 {{ recording!.required }}</text>
+          <text v-if="recording != null && recording!.detail.length > 0" class="vr-body vr-reason">{{ recording!.detail }}</text>
+          <text v-if="recordingError.length > 0" class="vr-muted vr-reason">{{ recordingError }}</text>
+          <text v-if="result!.reason.length > 0" class="vr-body vr-reason">{{ result!.reason }}</text>
+          <text v-if="result!.state == 'ERROR'" class="vr-muted vr-reason">系统处理未完成，请稍后刷新，原始录音已保留。</text></view>
       </template>
       <view v-if="capture.length > 0" class="vr-row" hover-class="sw-pressed" @click="evidence"><text class="vr-body">录音与原文</text><text class="vr-value">查看</text><image class="vr-arrow" src="/static/home/chevron-right.svg" /></view>
       <view v-if="appeals.length > 0" class="vr-form"><text class="vr-heading">申诉记录</text>
@@ -19,9 +24,11 @@
 </template>
 <script setup lang="uts">
 import { crmOwner, crmMessage } from '../../services/crm.uts'
-import { readVisitVerification, VisitVerification, VisitAppeal } from '../../services/visit-verification.uts'
+import { readVisitVerification, readVisitRecordingCheck, VisitRecordingCheck, VisitVerification, VisitAppeal } from '../../services/visit-verification.uts'
 const result = ref<VisitVerification | null>(null); const error = ref(''); const loading = ref(false); const capture = ref('')
 const storeName = ref('本次拜访'); const timeText = ref('')
+const recording = ref<VisitRecordingCheck | null>(null)
+const recordingError = ref('')
 const appeals = computed((): VisitAppeal[] => result.value?.appeals ?? [] as VisitAppeal[])
 const symbol = computed((): string => result.value?.state == 'PASSED' ? '✓' : result.value?.state == 'FAILED' ? '!' : '·')
 const symbolClass = computed((): string => result.value?.state == 'PASSED' ? 'vr-symbol vr-passed' : result.value?.state == 'FAILED' ? 'vr-symbol vr-failed' : 'vr-symbol')
@@ -29,7 +36,20 @@ let store = ''; let visit = ''; let owner = ''; let disposed = false
 async function load(): Promise<void> {
   if (loading.value || disposed || store.length == 0 || visit.length == 0) return
   loading.value = true; error.value = ''; const current = owner
-  try { const value = await readVisitVerification(store, visit); if (!disposed && current == crmOwner()) result.value = value }
+  try {
+    const value = await readVisitVerification(store, visit)
+    if (disposed || current != crmOwner()) return
+    result.value = value
+    recording.value = null; recordingError.value = ''
+    if (capture.value.length > 0) {
+      try {
+        const check = await readVisitRecordingCheck(capture.value)
+        if (!disposed && current == crmOwner()) recording.value = check
+      } catch (_) {
+        if (!disposed && current == crmOwner()) recordingError.value = '暂时无法读取录音时长，请稍后刷新。'
+      }
+    }
+  }
   catch (e) { if (!disposed && current == crmOwner()) error.value = crmMessage(e) } finally { loading.value = false }
 }
 function evidence(): void { uni.navigateTo({ url: '/pages/visit-evidence/visit-evidence?visit=' + encodeURIComponent(capture.value) + '&store=' + encodeURIComponent(storeName.value) + '&time=' + encodeURIComponent(timeText.value) }) }

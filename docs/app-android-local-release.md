@@ -1,6 +1,6 @@
 # Android 本地正式打包
 
-原生工程使用 `app/`，HBuilderX 5.26.2026091802、VDOM；仓库根目录 `android/` 是旧 Capacitor 工程，不能用于本 App 发布。
+原生工程使用 `app/`，HBuilderX 5.38.2026113003、VDOM；仓库根目录 `android/` 是旧 Capacitor 工程，不能用于本 App 发布。
 
 ## 日常命令
 
@@ -13,12 +13,20 @@ pnpm app:install:android
 
 产物位于 `outputs/android-local/rigour-sales-<manifest版本>.apk`。版本号统一读 `app/manifest.json`；生产地址从现有 `app/services/config.uts` 校验。整个流程不调用云打包，不上传应用代码或签名材料。
 
+## 本地开发基座
+
+```sh
+python3 scripts/build-android-local.py --debug-base
+```
+
+按官方原生联调配置加入调试模块，使用同一包名和既有签名，生成 `app/unpackage/debug/android_debug.apk`，旧基座按摘要备份在 `outputs/android-local/`。开发基座包含当前代码与原生模块，HBuilderX 启动时同步后续修改；不上传源码。导出资源要求 HBuilderX 已登录。该产物仅用于开发，不能作为销售正式安装包分发。
+
 ## 本机依赖与签名
 
-- HBuilderX 5.26.2026091802；可用 `HBUILDERX_CLI` 指定 CLI。
+- HBuilderX 5.38.2026113003；可用 `HBUILDERX_CLI` 指定 CLI。
 - JDK 21、Android SDK（默认 `~/Library/Android/sdk`，可设置 `ANDROID_HOME`）、build-tools 36.1.0、platform android-36。
 - Gradle 8.14.3，默认复用本机 HBuilderX 已配置的安装路径；其他机器用 `RIGOUR_GRADLE` 指定可执行文件。
-- 官方 VDOM SDK `Android-uni-app-x-SDK@15075-5.26`，首次自动下载到 `outputs/android-local` 并校验固定 SHA-256。SDK 与编译器必须配套，不自动升级。
+- 官方 VDOM SDK `Android-uni-app-x-SDK@15236-5.38`，首次自动下载到 `outputs/android-local` 并校验固定 SHA-256。SDK 与编译器必须配套，不自动升级。
 - 私密配置 `outputs/android-local/signing.local.json`（权限 600，已被 `outputs/` 忽略），也可用 `RIGOUR_SIGNING_CONFIG` 指向本机文件。字段为 `packagename`、`certfile`、`certalias`、`storepassword`、`certpassword`、`certificateSha256`。后者固定为现有可信正式 APK 的签名证书 SHA-256，不是 APK 文件摘要。不得提交私钥或密码，不在命令参数里填写密码。
 
 `app/AndroidManifest.xml` 保留现有高德客户端 Key，本地构建会合并它及源码原生插件的清单；不复制官方示例的测试权限、广告、支付或推送模块。平台 SDK 根据导出 manifest 模块清单装入，源码地图插件的依赖读取其 `config.json`。

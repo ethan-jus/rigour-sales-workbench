@@ -14,24 +14,25 @@ function object(value) {
 }
 const plain = value => JSON.parse(JSON.stringify(value))
 function fixture(storage = new Map(), date = Date) {
-  const requests = [], locations = [], session = { authenticated: true, tenantId: 'tenant', userId: 'user', revision: 1, permissions: [] }
+  const requests = [], locations = [], diagnostics = [], session = { authenticated: true, tenantId: 'tenant', userId: 'user', revision: 1, permissions: [] }
   let handler = () => ({ code: 'OK', data: {} })
   const apiErrorMessage = code => code === 'SALES_VISIT_NOT_FOUND' ? '拜访记录不存在' : code === 'SALES_WORK_DAY_NOT_FOUND' ? '当天尚未上班签到' : code
   const modules = {
+    './work-diagnostics.uts': {recordWorkDiagnostic: (action,stage,details) => diagnostics.push({action,stage,...details})},
     './customer-cache.uts': { refreshCustomerSnapshot: (_path, load) => load(), invalidateCustomerCache: () => {}, readCustomerSnapshot: () => null },
     './session.uts': { session }, './customer-cache.uts': { readCustomerSnapshot: () => null, refreshCustomerSnapshot: (_path, load) => load(), invalidateCustomerCache: () => {} }, './api.uts': { apiErrorMessage, requestApi: (url, method, body, success, fail) => {
       requests.push({ url, method, body: plain(body) })
       Promise.resolve().then(() => handler(url, method, body)).then(result => success(object(result)), e => fail(e.message))
     } },
     './sales-profile.uts': { requestSalesApi: (_url, success) => success(object({ data: {} })) },
-    './location.uts': { requestDeviceLocation: success => { locations.push(true); success({ longitude: 120, latitude: 30, accuracy: 12, coordinateSystem: 'WGS84' }) } },
+    './location.uts': { requestDeviceLocation: success => { locations.push(true); success({ longitude: 120, latitude: 30, accuracy: 12, coordinateSystem: 'WGS84', requestedAt: Date.now(), observedAt: Date.now(), receivedAt: Date.now() }) } },
   }
   const source = fs.readFileSync(path.join(__dirname, '../app/services/crm.uts'), 'utf8')
   const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
   const ctx = { exports: {}, require: name => modules[name], JSON: { parse: text => object(JSON.parse(text)), stringify: JSON.stringify }, uni: { getStorageSync: key => storage.get(key) ?? '', setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key) }, Error }
   ctx.Date = date
   vm.runInNewContext(compiled, ctx)
-  return { crm: ctx.exports, requests, locations, session, storage, respond: next => { handler = next }, apiErrorMessage }
+  return { crm: ctx.exports, requests, locations, diagnostics, session, storage, respond: next => { handler = next }, apiErrorMessage }
 }
 test('empty or invalid deadlines do not crash native rendering when switching pools', () => {
   class AndroidDate extends Date {
@@ -42,6 +43,21 @@ test('empty or invalid deadlines do not crash native rendering when switching po
   assert.equal(f.crm.crmTime('invalid'), '暂无')
   assert.equal(f.crm.crmTime('2026-11-11T06:32:30.123456Z'), '11-11 14:32')
 })
+test('claim rechecks the public record and never submits an old revision or a cooling store', async () => {
+  const f = fixture()
+  const eligible = { id: '100', poolType: 'PUBLIC', revision: 8 }
+  let store = { ...eligible, claimBlockedReason: '本人冷却中', cooldownUntil: '2026-12-06T08:00:29.760Z' }
+  f.respond((_url, method) => ({ data: method === 'GET' ? store : {} }))
+  await assert.rejects(f.crm.crmClaimStore('100', 7, () => true), /本人认领冷却中[\s\S]*16:00:30/)
+  store = eligible
+  await assert.rejects(f.crm.crmClaimStore('100', 7, () => true), /状态已变化/)
+  await assert.rejects(f.crm.crmClaimStore('100', 8, () => false), /已取消/)
+  assert.equal(f.requests.filter(r => r.method === 'POST').length, 0)
+  await f.crm.crmClaimStore('100', 8, () => true)
+  assert.equal(f.requests.at(-2).url, '/crm/stores/100?view=PUBLIC')
+  assert.equal(f.requests.at(-1).url, '/crm/stores/100/claim')
+  assert.equal(f.requests.at(-1).body.revision, 8)
+})
 test('CRM pending review stays distinct from effective and explains server reasons', async () => {
   const f = fixture()
   f.respond(() => ({ data: [{ id: '300', captureRef: 'capture', ownershipId: '200', salespersonId: '20', status: 'SUBMITTED', reviewReason: 'RECORDING_TOO_SHORT,AI_PENDING' }] }))
@@ -51,6 +67,8 @@ test('CRM pending review stays distinct from effective and explains server reaso
   assert.equal(f.crm.crmVisitStatus(record.status), '自动核验中')
   assert.equal(f.crm.crmVisitReason(record.reviewReason), '录音时长不足；内容核验中')
   assert.equal(f.crm.crmVisitStatus('EFFECTIVE'), '有效拜访')
+  assert.equal(f.crm.crmVisitStatus('CANCELLED'), '已取消')
+  assert.equal(f.crm.crmVisitStatus('CHECKED_OUT'), '已结束')
   assert.equal(f.crm.crmVisitStatus('future-status'), '核验状态待刷新')
 })
 function visitHandler(url) {
@@ -75,6 +93,14 @@ test('contact retries keep request id; successful later edits get a new id', asy
   assert.notEqual(f.requests[1].body.requestId, f.requests[2].body.requestId)
   assert.equal(body.requestId, undefined)
 })
+test('fix rejection metadata is scoped to the initiating operator and excludes arbitrary context fields',()=>{
+  const f=fixture(), context=object({storeId:'100',operationId:'crm-ab-cd',extra:'private'})
+  const report=f.crm.workFixTimeoutReporter('VISIT_ARRIVED',context)
+  report(object({reason:'ACCURACY',count:2,requestedAt:100,sampledAt:110,accuracyMeters:90}))
+  f.session.revision++;report(object({reason:'TIMEOUT',count:0}))
+  assert.equal(f.diagnostics.length,1)
+  assert.deepEqual(f.diagnostics[0],{action:'VISIT_ARRIVED',stage:'FIX_REJECTED',reason:'ACCURACY',count:2,requestedAt:100,sampledAt:110,accuracyMeters:90,storeId:'100',operationId:'crm-ab-cd'})
+})
 test('account change rejects delayed contact data', async () => {
   const f = fixture(); let finish
   f.respond(() => new Promise(resolve => { finish = resolve }))
@@ -90,7 +116,7 @@ test('native GPS must be normalized before being sent as visit evidence', async 
   f.respond(() => ({ data: { longitude: 120, latitude: 30, coordinateSystem: 'WGS84' } }))
   await assert.rejects(f.crm.crmLocation(), /坐标转换/)
 })
-test('partially created CRM visit reuses the persisted whole command after restart', async () => {
+test('partially created CRM visit preserves identity but acquires a fresh fix after restart', async () => {
   const storage = new Map(), first = fixture(storage)
   first.respond(url => { if (url === '/sales/work/store-visits') throw new Error('network'); return visitHandler(url) })
   await assert.rejects(first.crm.crmStartVisit('100'), /network/)
@@ -103,7 +129,13 @@ test('partially created CRM visit reuses the persisted whole command after resta
   const result = await second.crm.crmStartVisit('100')
   assert.equal(result.captureId, 'capture')
   assert.deepEqual(first.requests.find(r => r.url === '/sales/work/store-visits').body, second.requests.find(r => r.url === '/sales/work/store-visits').body)
-  assert.equal(second.locations.length, 0)
+  assert.equal(second.locations.length, 1)
+  for (const f of [first,second]) {
+    const [fix] = f.diagnostics
+    assert.equal(fix.stage,'FIX_ACQUIRED');assert.equal(fix.action,'VISIT_START');assert.ok(fix.sampledAt >= fix.requestedAt)
+    assert.equal(fix.operationId,f.requests.find(r=>r.url==='/sales/work/store-visits').body.requestId)
+    assert.equal(fix.accuracyMeters,12);assert.equal(fix.storeId,'100');assert.equal('longitude' in fix,false)
+  }
   assert.equal(storage.size, 0)
 })
 test('active capture resumes without collecting location or creating another visit', async () => {
@@ -152,25 +184,31 @@ test('lost ownership or denied history never creates a new capture', async () =>
 })
 
 
-function mediaFixture(storage = new Map()) {
+function mediaFixture(storage = new Map(), visit = {}) {
+  const diagnostics = []
   const uploads = [], commands = [], copies = [], session = { authenticated: true, tenantId: 'tenant', userId: 'one', revision: 1, permissions: [] }
   let onChange, loadClips, uploadFails = false, locationFails = false, cameras = 0, cameraRequest = null, ruleCalls = 0, locationCalls = 0
-  const failingUploadFiles = new Set()
+  const failingUploadFiles = new Set(), responses = new Map()
   const intervals = new Map(), delayed = [], starts = [], protection = []; let nextTimer = 0
   let recentPoint = null
+  const startErrors = []
   const validator = fixture(); validator.session.userId = 'one'
   const clip = { id: 'clip-one', fileName: 'clip-one.aac', createdAt: 1000, savedAt: 62000, activeDurationEstimateMs: 61000, interrupted: false }
   let state = { phase: 'idle', message: '', activeDurationEstimateMs: 0, temporaryPath: '', savedPath: '' }
   const crm = {
     crmOwner: () => session.tenantId + ':' + session.userId + ':' + session.revision,
     crmId: () => 'photo-one',
+    crmObject: response => response.getJSON('data'),
     crmRecentVisitLocation: validator.crm.crmRecentVisitLocation,
-    crmCall: async (url, method, body) => { commands.push({ url, method, body }); return object({ code: 'OK' }) },
+    crmCall: async (url, method, body) => { commands.push({ url, method, body }); return object({ code: 'OK', data: visit }) },
     crmLocation: async () => { locationCalls++; if (locationFails) throw new Error('坐标转换失败'); return object({ longitude: 120, latitude: 30, accuracyMeters: 10 }) },
   }
   const modules = {
+    './work-diagnostics.uts': {recordWorkDiagnostic: (...event) => diagnostics.push(event)},
+    './work-diagnostic-reason.uts': {workDiagnosticReason:()=> 'UNKNOWN'},
+    './work-request-diagnostics.uts': {reportWorkRequest:()=>{}},
     vue: { reactive: v => v, watch: () => {} }, './customer-cache.uts': { refreshCustomerSnapshot: (_path, load) => load(), invalidateCustomerCache: () => {}, readCustomerSnapshot: () => null },
-    './session.uts': { session }, './crm.uts': crm, './attendance.uts': { attendance: { serverOffset: -120000 } },
+    './session.uts': { session }, './crm.uts': crm, './attendance.uts': { attendance: { serverOffset: -120000, businessDate: '2026-12-05' }, refreshAttendance: async () => {} },
     './customer-nearby.uts': { customerNearbyVisitLocation: () => recentPoint },
     './recording-background.uts': { retainVisitRecording: () => protection.push('retain'), releaseVisitRecording: () => protection.push('release') },
     './auth.uts': { ensureAccessToken: (_retry, success) => success('test-token') },
@@ -180,8 +218,12 @@ function mediaFixture(storage = new Map()) {
     './capture.uts': {
       savedClipPath: c => '/files/' + c.fileName,
       loadSavedClips: success => { loadClips = success },
-      createCaptureSession: (callback, binding, maximumDuration) => { onChange = callback; starts.push({ binding, maximumDuration }); return {
-        start: () => { state = { ...state, phase: 'recording' }; callback(state) },
+      createVisitCaptureSession: (callback, binding, maximumDuration) => { onChange = callback; starts.push({ binding, maximumDuration }); return {
+        start: () => {
+          const code = startErrors.shift() ?? 0
+          state = { phase: code ? 'error' : 'recording', message: code ? '录音启动失败' : '', activeDurationEstimateMs: 0, savedPath: '', startErrorCode: code }
+          callback(state)
+        },
         snapshot: () => state, stop: () => {}, retrySave: () => {}, dispose: () => {},
       } },
     },
@@ -194,13 +236,18 @@ function mediaFixture(storage = new Map()) {
     chooseImage: request => { cameras++; cameraRequest = request; assert.deepEqual(plain(request.sourceType), ['camera']) },
     getImageInfo: request => request.success({ type: 'jpeg' }),
     getFileSystemManager: () => ({ access: request => request.success(), copyFile: request => { copies.push(request); request.success() } }),
-    uploadFile: request => { uploads.push(request); if (uploadFails || failingUploadFiles.has(path.basename(request.filePath))) request.fail({}); else request.success({ statusCode: 200, data: '{"code":"OK"}' }) },
+    uploadFile: request => { uploads.push(request); const response = responses.get(path.basename(request.filePath)); if(typeof response==='function') response(request); else if(response) request.success(response); else if (uploadFails || failingUploadFiles.has(path.basename(request.filePath))) request.fail({}); else request.success({ statusCode: 200, data: JSON.stringify({code:'OK',data:{durationMs:59800,durationEstimated:false,uploadStatus:'STORED'}}) }) },
   } }
+  const uploader = { ...ctx, exports: {} }
+  const uploadSource = fs.readFileSync(path.join(__dirname, '../app/services/field-media-upload.uts'), 'utf8')
+  vm.runInNewContext(ts.transpileModule(uploadSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, uploader)
+  modules['./field-media-upload.uts'] = uploader.exports
   vm.runInNewContext(compiled, ctx)
-  return { media: ctx.exports, storage, uploads, commands, copies, session, clip, starts, delayed, protection, failingUploadFiles, tick: () => { for (const { fn, delay } of [...intervals.values()]) if (delay === 100) fn() },
+  return { diagnostics, media: ctx.exports, storage, uploads, commands, copies, session, clip, starts, startErrors, delayed, protection, failingUploadFiles, responses, tick: () => { for (const { fn, delay } of [...intervals.values()]) if (delay === 100) fn() },
     recentLocation: value => { recentPoint = value == null ? null : object(value) },
     failedUpload: value => { uploadFails = value }, failedLocation: () => { locationFails = true }, cameras: () => cameras, ruleCalls: () => ruleCalls, locationCalls: () => locationCalls, camera: () => cameraRequest,
-    saveRecording: () => { state = { ...state, phase: 'saved', savedPath: '/files/clip-one.aac' }; onChange(state) },
+    saveRecording: (clipToSave = clip) => { state = { ...state, phase: 'saved', savedPath: '/files/' + clipToSave.fileName }; onChange(state) },
+    recordingEvent: (phase, savedClip = null) => { state = { ...state, phase, savedClip }; onChange(state) },
     finishIndex: clips => loadClips(clips),
   }
 }
@@ -216,15 +263,16 @@ test('failed recording association blocks new recordings and preserves the saved
   assert.throws(() => f.media.crmStartRecording('next-capture'), /上一段录音尚未关联/)
   f.media.crmRetryRecording(); f.finishIndex([f.clip]); assert.equal(f.media.crmMedia('capture').recordings.length, 1)
 })
-test('audio upload retry keeps the clip id and local original; short audio sends metadata only', async () => {
+test('audio upload retry keeps the clip id and local original; short native tails upload their complete original', async () => {
   const f = mediaFixture(); f.failedUpload(true); f.media.crmStartRecording('capture'); f.saveRecording(); f.finishIndex([f.clip])
   await assert.rejects(f.media.crmUpload('capture', 30), /本机文件已保留/)
   assert.equal(f.media.crmMedia('capture').recordings[0].uploaded, false)
   f.failedUpload(false); await f.media.crmUpload('capture', 30)
   assert.equal(f.uploads[0].formData.clientClipId, f.uploads[1].formData.clientClipId)
   assert.equal(f.media.crmMedia('capture').recordings[0].clip.fileName, 'clip-one.aac')
+  assert.equal(f.media.crmMedia('capture').recordings[0].verifiedDurationMs,59800)
   const short = mediaFixture(); short.media.crmStartRecording('capture'); short.saveRecording(); short.finishIndex([{ ...short.clip, activeDurationEstimateMs: 5000 }]); await short.media.crmUpload('capture', 30)
-  assert.equal(short.uploads.length, 0); assert.equal(short.commands[0].body.reason, 'TOO_SHORT')
+  assert.equal(short.uploads.length, 1); assert.equal(short.commands.length, 0)
   assert.equal(short.media.crmMedia('capture').recordings.length, 1)
 })
 test('a failed photo and recording do not block the next original recording', async () => {
@@ -251,15 +299,15 @@ test('a failed photo and recording do not block the next original recording', as
   assert.equal(f.media.crmMedia('capture').recordings[0].uploaded, true)
   assert.equal(f.media.crmMedia('capture').photos[0].uploaded, true)
 })
-test('camera opens immediately without waiting for rules or GPS; failed location never becomes evidence', async () => {
+test('camera opens and saves even when a new location fix is unavailable', async () => {
   const f = mediaFixture(); f.failedLocation()
   const pending = f.media.crmTakePhoto('capture')
   assert.equal(f.cameras(), 1)
   assert.equal(f.ruleCalls(), 0); assert.equal(f.locationCalls(), 0)
   f.camera().success({ tempFilePaths: ['/temporary/photo.jpg'] })
-  await assert.rejects(pending, /坐标转换失败/)
-  assert.equal(f.ruleCalls(), 1); assert.equal(f.locationCalls(), 1)
-  assert.equal(f.storage.size, 0); assert.equal(f.uploads.length, 0)
+  await pending
+  assert.equal(f.ruleCalls(), 0); assert.equal(f.locationCalls(), 0)
+  assert.equal(f.media.crmMedia('capture').photos.length, 1)
 })
 
 test('definite outside-radius rejection takes fresh GPS on retry while unknown failures retain the command', async () => {
@@ -348,13 +396,37 @@ test('Android storage type metadata never prevents recovery of later pending vis
 test('automatic recorder uses bounded segments and completion waits for durable association', async () => {
   const f = mediaFixture(); f.media.crmStartRecording('capture', true)
   assert.equal(f.starts[0].maximumDuration, 300000)
-  assert.deepEqual(plain(f.starts[0].binding), { owner: 'tenant:one', captureId: 'capture' })
+  assert.deepEqual(plain(f.starts[0].binding), { owner: 'tenant:one', captureId: 'capture', clockOffsetMs: -120000 })
   let completed = false; const finishing = f.media.crmFinishRecording('capture').then(() => { completed = true })
   f.saveRecording(); f.tick(); await Promise.resolve(); assert.equal(completed, false)
   f.finishIndex([f.clip]); f.tick(); await finishing
   assert.equal(completed, true); assert.equal(f.delayed.length, 0)
   assert.equal(f.media.crmEndingVisit('capture'), true)
   assert.equal(f.media.crmMedia('capture').recordings.length, 1)
+})
+test('continuous iOS audio queues each native file once while the same microphone carries on and waits for the final close', async () => {
+  const f = mediaFixture()
+  f.failedUpload(true)
+  f.media.crmStartRecording('capture', true)
+  const first = { ...f.clip, id: 'first', fileName: 'first.m4a', owner: 'tenant:one', captureId: 'capture' }
+  const last = { ...first, id: 'last', fileName: 'last.m4a' }
+  f.recordingEvent('segment', first)
+  f.recordingEvent('segment', first)
+  f.recordingEvent('recording')
+  assert.equal(f.protection.filter(action => action === 'retain').length, 1)
+  let finished = false
+  const finish = f.media.crmFinishRecording('capture').then(() => { finished = true })
+  f.recordingEvent('segment', last)
+  f.tick()
+  await Promise.resolve()
+  assert.equal(finished, false)
+  f.recordingEvent('closed')
+  f.tick()
+  await finish
+  assert.equal(f.starts.length, 1)
+  assert.equal(f.delayed.length, 0)
+  assert.deepEqual(plain(f.media.crmMedia('capture').recordings.map(item => item.clip.id)), ['first', 'last'])
+  assert.deepEqual(JSON.parse(f.storage.get('rigour.crm.upload.v1.tenant%3Aone')), ['capture'])
 })
 test('customer addresses preserve province city county without duplicate prefixes', () => {
  const {crm} = fixture()
@@ -378,7 +450,7 @@ test('public pagination and count use the same server-side region filters', asyn
 
 test('recent same-account normalized location avoids a second GPS request but server still receives visit command',async()=>{
  const f=fixture();f.respond(visitHandler)
- const point={owner:f.crm.crmOwner(),requestedAt:Date.now()-5000,receivedAt:Date.now()-2000,location:object({longitude:120.004,latitude:30.002,accuracyMeters:12,source:'APP_NATIVE'})}
+ const point={owner:f.crm.crmOwner(),requestedAt:Date.now()-5000,observedAt:Date.now()-3000,receivedAt:Date.now()-2000,location:object({longitude:120.004,latitude:30.002,accuracyMeters:12,source:'APP_NATIVE'})}
  const stages=[];await f.crm.crmStartVisit('100',100,point,s=>stages.push(s))
  assert.equal(f.locations.length,0);assert.equal(f.requests.some(r=>r.url.endsWith('/location/normalize')),false)
  assert.deepEqual(f.requests.find(r=>r.url==='/sales/work/store-visits').body.location,plain(point.location))
@@ -386,7 +458,7 @@ test('recent same-account normalized location avoids a second GPS request but se
 })
 test('a work-day receipt avoids duplicate day reads while creation still reaches the authoritative endpoint',async()=>{
  const f=fixture();f.respond(visitHandler)
- const point={owner:f.crm.crmOwner(),requestedAt:Date.now()-5000,receivedAt:Date.now()-2000,location:object({longitude:120.004,latitude:30.002,accuracyMeters:12,source:'APP_NATIVE'})}
+ const point={owner:f.crm.crmOwner(),requestedAt:Date.now()-5000,observedAt:Date.now()-3000,receivedAt:Date.now()-2000,location:object({longitude:120.004,latitude:30.002,accuracyMeters:12,source:'APP_NATIVE'})}
  await f.crm.crmStartVisit('100',100,point,null,null,'read-day')
  assert.equal(f.requests.some(r=>r.url.includes('/work-days/')),false)
  const command=f.requests.find(r=>r.url==='/sales/work/store-visits')
@@ -395,9 +467,9 @@ test('a work-day receipt avoids duplicate day reads while creation still reaches
  await assert.rejects(f.crm.crmStartVisit('100',100,point,null,null,'read-day'),/工作日已结束/)
 })
 test('stale, clock-invalid, inaccurate or foreign-account prepared locations cannot be reused',async()=>{
- const f=fixture();const now=Date.now(),base={owner:f.crm.crmOwner(),requestedAt:now-5000,receivedAt:now-2000,location:object({longitude:120.004,latitude:30.002,accuracyMeters:12,source:'APP_NATIVE'})}
- for(const bad of [{...base,owner:'other'},{...base,requestedAt:now-31000},{...base,receivedAt:now+60000},{...base,requestedAt:NaN},{...base,location:object({longitude:120,latitude:30,accuracyMeters:200,source:'APP_NATIVE'})}]) assert.equal(f.crm.crmRecentVisitLocation(bad,100),null)
- f.respond(visitHandler);await f.crm.crmStartVisit('100',100,{...base,requestedAt:now-31000});assert.equal(f.locations.length,1)
+ const f=fixture();const now=Date.now(),base={owner:f.crm.crmOwner(),requestedAt:now-5000,observedAt:now-3000,receivedAt:now-2000,location:object({longitude:120.004,latitude:30.002,accuracyMeters:12,source:'APP_NATIVE'})}
+ for(const bad of [{...base,owner:'other'},{...base,requestedAt:now-32000,observedAt:now-31000},{...base,receivedAt:now+60000},{...base,requestedAt:NaN},{...base,location:object({longitude:120,latitude:30,accuracyMeters:200,source:'APP_NATIVE'})}]) assert.equal(f.crm.crmRecentVisitLocation(bad,100),null)
+ f.respond(visitHandler);await f.crm.crmStartVisit('100',100,{...base,requestedAt:now-32000,observedAt:now-31000});assert.equal(f.locations.length,1)
 })
 test('visit preparation fetches independent context in parallel and stops before any write after cancellation',async()=>{
  const f=fixture();let current=true;const finish=[]
@@ -407,18 +479,19 @@ test('visit preparation fetches independent context in parallel and stops before
  await assert.rejects(pending,/作业已取消/);assert.equal(f.locations.length,0);assert.equal(f.requests.some(r=>r.method==='POST'),false)
 })
 
-test('successful photo keeps camera source and validated coordinates, saves locally before upload', async () => {
+test('successful photo keeps camera source and capture time, saves locally and uploads without coordinates', async () => {
   const f = mediaFixture()
   const pending = f.media.crmTakePhoto('capture')
   f.camera().success({ tempFilePaths: ['/temporary/photo.jpg'] })
   await pending
   const photo = f.media.crmMedia('capture').photos[0]
   assert.equal(photo.captureSource, 'APP_CAMERA')
-  assert.equal(photo.longitude, 120); assert.equal(photo.latitude, 30); assert.equal(photo.accuracyMeters, 10)
+  assert.equal(photo.longitude, undefined); assert.equal(photo.latitude, undefined); assert.equal(photo.accuracyMeters, undefined)
   assert.equal(f.copies[0].srcPath, '/temporary/photo.jpg')
   assert.ok(Math.abs(Date.parse(photo.capturedAt) - (Date.now() - 120000)) < 5000)
   await f.media.crmUploadPhotos('capture')
   assert.equal(f.uploads[0].formData.captureSource, 'APP_CAMERA')
+  assert.deepEqual(Object.keys(f.uploads[0].formData).sort(), ['captureSource', 'capturedAt', 'clientEvidenceId'])
   assert.equal(f.media.crmMedia('capture').photos[0].uploaded, true)
 })
 test('switching account while the camera is open cannot save or locate for the new owner', async () => {
@@ -430,28 +503,6 @@ test('switching account while the camera is open cannot save or locate for the n
 })
 
 
-test('photo returns with a fresh same-account location without another GPS or normalization request', async () => {
-  const f = mediaFixture()
-  const pending = f.media.crmTakePhoto('capture')
-  assert.equal(f.ruleCalls(), 0)
-  f.recentLocation({ owner: 'tenant:one:1:', requestedAt: Date.now() - 1000, receivedAt: Date.now(), location: { longitude: 121, latitude: 31, accuracyMeters: 15, source: 'APP_NATIVE' } })
-  f.camera().success({ tempFilePaths: ['/temporary/photo.jpg'] })
-  await pending
-  assert.equal(f.locationCalls(), 0)
-  assert.equal(f.media.crmMedia('capture').photos[0].longitude, 121)
-})
-test('photo rechecks cached location after camera return and rejects stale, imprecise or foreign fixes', async () => {
-  for (const change of [ { requestedAt: Date.now() - 31000 }, { owner: 'tenant:other:1' }, { accuracyMeters: 101 } ]) {
-    const f = mediaFixture()
-    const pending = f.media.crmTakePhoto('capture')
-    f.recentLocation({ owner: change.owner ?? 'tenant:one:1:', requestedAt: change.requestedAt ?? Date.now() - 1000, receivedAt: Date.now(), location: { longitude: 121, latitude: 31, accuracyMeters: change.accuracyMeters ?? 15, source: 'APP_NATIVE' } })
-    f.camera().success({ tempFilePaths: ['/temporary/photo.jpg'] })
-    await pending
-    assert.equal(f.locationCalls(), 1)
-    assert.equal(f.media.crmMedia('capture').photos[0].longitude, 120)
-  }
-})
-
 test('microphone foreground service stays active between automatic segments and stops after explicit finish', async () => {
   const f = mediaFixture(); f.media.crmStartRecording('capture', true)
   assert.ok(f.protection.includes('retain'))
@@ -461,4 +512,206 @@ test('microphone foreground service stays active between automatic segments and 
   await f.media.crmFinishRecording('capture')
   assert.equal(f.protection.at(-1), 'release')
   f.delayed.shift()(); assert.equal(f.starts.length, 1)
+})
+
+test('two consecutive segment boundaries recover a temporary native start failure without a page visit', () => {
+  const f = mediaFixture()
+  f.media.crmStartRecording('capture', true)
+  for (let index = 1; index <= 2; index++) {
+    const clip = { ...f.clip, id: 'clip-' + index, fileName: index + '.aac', activeDurationEstimateMs: 300000 }
+    f.startErrors.push(1107604)
+    f.saveRecording(clip)
+    f.finishIndex([clip])
+    f.delayed.shift()()
+    assert.equal(f.media.crmRecorder.phase, 'restarting')
+    f.media.crmEnsureAutomaticRecording('capture')
+    assert.equal(f.delayed.length, 1)
+    f.delayed.shift()()
+    assert.equal(f.media.crmRecorder.phase, 'recording')
+  }
+  assert.equal(f.media.crmMedia('capture').recordings.length, 2)
+  assert.equal(f.starts.length, 5)
+})
+
+test('permission denial has one recovery action and never starts a retry loop', () => {
+  const f = mediaFixture()
+  f.media.crmStartRecording('capture', true)
+  f.startErrors.push(1107601)
+  f.saveRecording(); f.finishIndex([f.clip]); f.delayed.shift()()
+  assert.equal(f.media.crmRecorder.phase, 'error')
+  assert.doesNotThrow(() => f.media.crmEnsureAutomaticRecording('capture'))
+  assert.equal(f.delayed.length, 0)
+  assert.equal(f.starts.length, 2)
+})
+
+test('a persistent microphone start failure stops after three retries and an account change cancels a queued retry', () => {
+  const f = mediaFixture()
+  f.media.crmStartRecording('capture', true)
+  f.startErrors.push(1107604, 1107604, 1107604, 1107604)
+  f.saveRecording(); f.finishIndex([f.clip])
+  for (let attempt = 0; attempt < 4; attempt++) f.delayed.shift()()
+  assert.equal(f.starts.length, 5)
+  assert.equal(f.delayed.length, 0)
+  assert.equal(f.media.crmRecorder.phase, 'error')
+  f.media.resumeCrmUploadQueue()
+  assert.equal(f.delayed.length, 1)
+  f.session.userId = 'another'
+  f.delayed.shift()()
+  assert.equal(f.starts.length, 5)
+})
+
+test('ending a visit during native start recovery preserves the sealed clip and cancels the next attempt', async () => {
+  const f = mediaFixture()
+  f.media.crmStartRecording('capture', true)
+  f.startErrors.push(1107604)
+  f.saveRecording(); f.finishIndex([f.clip]); f.delayed.shift()()
+  assert.equal(f.media.crmRecorder.phase, 'restarting')
+  await f.media.crmFinishRecording('capture')
+  for (const run of f.delayed) run()
+  assert.equal(f.starts.length, 2)
+  assert.equal(f.media.crmMedia('capture').recordings.length, 1)
+})
+
+test('camera files rejected only for distance or accuracy by an old version recover without retaking', async () => {
+  const f = mediaFixture(), key = 'rigour.crm.media.v1.tenant%3Aone.capture'
+  const first = { id:'first', fileName:'first.jpg', capturedAt:'2026-12-04T13:02:00Z', longitude:120.01, latitude:30.02, accuracyMeters:114, uploaded:false, rejection:'拍照位置距离门店 114 米，超过规则允许的 100 米' }
+  const second = { ...first, id:'second', fileName:'second.jpg', rejection:'定位精度不足' }
+  f.storage.set(key, JSON.stringify({photos:[first, second], recordings:[]}))
+  await f.media.crmUploadPhotos('capture')
+  assert.equal(f.uploads.length, 0, 'background sync must leave completed historical visits alone')
+  f.media.crmRecoverVisitPhotos('capture')
+  assert.ok(f.media.crmMedia('capture').photos.every(p => f.media.crmPhotoPending(p) || p.uploaded))
+  await f.media.crmUploadPhotos('capture')
+  assert.deepEqual(f.uploads.map(u => u.formData.clientEvidenceId), ['first', 'second'])
+  assert.equal(f.uploads[0].formData.longitude, '120.01')
+  assert.equal(f.uploads[0].formData.capturedAt, first.capturedAt)
+  assert.ok(JSON.parse(f.storage.get(key)).photos.every(p => p.uploaded))
+  const restored = mediaFixture(f.storage)
+  await restored.media.crmUploadPhotos('capture')
+  assert.equal(restored.uploads.length, 0); assert.equal(f.locationCalls(), 0)
+})
+
+test('joining photo upload includes a new photo saved while the previous batch was in flight', async()=>{
+ const f=mediaFixture(), key='rigour.crm.media.v1.tenant%3Aone.capture'
+ const first={id:'one',fileName:'one.jpg',capturedAt:'',longitude:120,latitude:30,accuracyMeters:5,uploaded:false}
+ const second={...first,id:'two',fileName:'two.jpg'}
+ f.storage.set(key,JSON.stringify({photos:[first],recordings:[]}))
+ let release
+ f.responses.set('one.jpg',req=>{release=()=>req.success({statusCode:200,data:JSON.stringify({code:'OK',data:{}})})})
+ const uploading=f.media.crmUploadPhotos('capture')
+ f.storage.set(key,JSON.stringify({photos:[first,second],recordings:[]}))
+ const joined=f.media.crmUploadPhotos('capture')
+ release();await Promise.all([uploading,joined])
+ assert.deepEqual(f.uploads.map(u=>u.formData.clientEvidenceId),['one','two'])
+ assert.ok(JSON.parse(f.storage.get(key)).photos.every(p=>p.uploaded))
+})
+test('multiple waiting visit uploads cannot start twice or release another live upload',async()=>{
+ const f=mediaFixture()
+ const mediaKey='rigour.crm.media.v1.tenant%3Aone.'
+ for(const id of ['first','second']) {
+   const clip={...f.clip,id,fileName:id+'.aac'}
+   f.storage.set(mediaKey+id,JSON.stringify({photos:[],recordings:[{clip,uploaded:false,captureSource:'APP_RECORDER'}]}))
+ }
+ const receipts=[]
+ for(const id of ['first','second']) f.responses.set(id+'.aac',request=>receipts.push(()=>request.success({statusCode:200,data:JSON.stringify({code:'OK',data:{durationMs:60000,durationEstimated:false,uploadStatus:'STORED'}})})))
+ const first=f.media.crmUpload('first'), second=f.media.crmUpload('second'), duplicate=f.media.crmUpload('second')
+ assert.equal(f.uploads.length,1);receipts[0]();await first;await new Promise(setImmediate)
+ assert.deepEqual(f.uploads.map(u=>u.formData.clientClipId),['first','second'])
+ receipts[1]();await Promise.all([second,duplicate])
+})
+
+test('submitting a different checked-out visit preserves automatic recording of the active visit',async()=>{
+ const f=mediaFixture();f.media.crmStartRecording('active',true)
+ await f.media.crmFinishRecording('previous')
+ f.saveRecording();f.finishIndex([f.clip])
+ assert.equal(f.delayed.length,1);f.delayed.shift()()
+ assert.equal(f.starts.length,2)
+})
+
+function editorFixture() {
+ const code=fs.readFileSync(path.join(__dirname,'../app/pages/crm/crm.uvue'),'utf8').match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1]
+ const compiled=ts.transpileModule(code+'\npageVisible=true; owner=crmOwner(); editorOnly.value=true; storeId.value="test-store"; store.value={id:"test-store",name:"门店",businessStatus:"OPEN",revision:2}; exports.api={store,mode,reason,businessStatus,save,searchSource,sourceKeyword,sourceStores};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+ let owner='original';const hooks={},writes=[],modals=[],navigation=[],searches=[]
+ const crm={crmOwner:()=>owner,crmMessage:e=>e.message,crmMutation:(path,method,body)=>new Promise(r=>writes.push({path,method,body,resolve:r})),crmList:()=>new Promise(r=>searches.push(r))}
+ const ctx={exports:{},require:k=>k.includes('session')?{session:{authenticated:true}}:crm,ref:value=>({value}),computed:get=>({get value(){return get()}}),watch:()=>{},onLoad:fn=>hooks.load=fn,onShow:fn=>hooks.show=fn,onHide:fn=>hooks.hide=fn,onUnload:fn=>hooks.unload=fn,nextTick:fn=>fn(),uni:{showModal:modal=>modals.push(modal),showToast:()=>navigation.push('toast'),navigateBack:()=>navigation.push('back')}}
+ vm.runInNewContext(compiled,ctx)
+ return {api:ctx.exports.api,change:()=>owner='another',hooks,writes,modals,navigation,searches}
+}
+
+for(const mode of ['release','business']) test('pending '+mode+' confirmation cannot mutate the store after an account switch',async()=>{
+ const f=editorFixture();f.api.mode.value=mode;f.api.reason.value='门店调整';f.api.businessStatus.value='CLOSED'
+ const action=f.api.save();assert.equal(f.modals.length,1)
+ f.change();f.modals[0].success({confirm:true});await new Promise(setImmediate)
+ if(f.writes.length)f.writes[0].resolve({})
+ await action;assert.equal(f.writes.length,0);assert.deepEqual(f.navigation,[])
+})
+test('a saved customer release received after leaving cannot navigate back from a different page',async()=>{
+ const f=editorFixture();f.api.mode.value='release';f.api.reason.value='移交门店'
+ const action=f.api.save();f.modals[0].success({confirm:true});await new Promise(setImmediate)
+ assert.equal(f.writes.length,1);f.hooks.hide();f.writes[0].resolve({});await action
+ assert.deepEqual(f.navigation,[])
+})
+test('a slower source-customer search cannot overwrite the results of a newer search or an exited editor',async()=>{
+ const f=editorFixture();f.api.mode.value='link';f.api.sourceKeyword.value='旧';const old=f.api.searchSource()
+ f.api.sourceKeyword.value='新';const latest=f.api.searchSource()
+ f.searches[1]({items:[{id:'new'}]});await latest;f.searches[0]({items:[{id:'stale'}]});await old
+ assert.equal(f.api.sourceStores.value[0].id,'new')
+ const hidden=f.api.searchSource();f.hooks.hide();f.searches[2]({items:[{id:'late'}]});await hidden
+ assert.equal(f.api.sourceStores.value[0].id,'new')
+})
+
+test('visit recorder emits one start despite repeated snapshots and associates a saved clip only with its owner', () => {
+  const f = mediaFixture()
+  f.media.crmStartRecording('capture'); f.saveRecording(); f.finishIndex([f.clip])
+  assert.deepEqual(f.diagnostics.map(event => event.slice(0,2)), [['RECORDING','STARTED'],['RECORDING','SAVED']])
+  assert.equal(f.diagnostics[1][2].operationId,f.clip.id)
+  assert.equal(f.diagnostics[1][2].fileName,undefined)
+  const switched = mediaFixture()
+  switched.media.crmStartRecording('capture'); switched.saveRecording()
+  switched.session.userId='other'; switched.finishIndex([switched.clip])
+  assert.equal(switched.diagnostics.length,1)
+})
+
+test('legacy range rejection repairs original clip once; a restart after losing the receipt replays identical evidence',async()=>{
+  const from=Date.parse('2026-12-05T05:49:54Z')
+  const visit={checkedInAt:new Date(from).toISOString(),checkedOutAt:new Date(from+20000).toISOString()}
+  const f=mediaFixture(new Map(),visit)
+  const clip={...f.clip,createdAt:from+122000,savedAt:from+136000}
+  const key='rigour.crm.media.v1.tenant%3Aone.capture'
+  f.storage.set(key,JSON.stringify({photos:[],recordings:[{clip,uploaded:false}]}))
+  f.responses.set(clip.fileName,request=>{
+    if(f.uploads.length===1)request.success({statusCode:400,data:JSON.stringify({code:'SALES_RECORDING_INVALID',message:'录音结束时间超出本次拜访范围'})})
+    else request.fail({})
+  })
+  await assert.rejects(f.media.crmUpload('capture'),/上传中断/)
+  assert.equal(f.uploads.length,2)
+  const original=f.uploads[0],retry=f.uploads[1]
+  assert.equal(original.filePath,retry.filePath)
+  assert.equal(retry.formData.clientClipId,clip.id)
+  assert.equal(retry.formData.recordedFrom,new Date(from+2000).toISOString())
+  assert.equal(retry.formData.recordedTo,new Date(from+16000).toISOString())
+  assert.equal(f.media.crmMedia('capture').recordings[0].uploaded,false)
+  const b=mediaFixture(f.storage,visit)
+  await b.media.crmUpload('capture')
+  assert.deepEqual(plain(b.uploads[0].formData),plain(retry.formData))
+  assert.equal(b.media.crmMedia('capture').recordings[0].uploaded,true)
+})
+
+test('a measured silent upload counts its decoded duration and retains the recording with a microphone warning', async () => {
+  const f=mediaFixture()
+  f.responses.set(f.clip.fileName, {statusCode:200,data:JSON.stringify({code:'OK',data:{clientClipId:f.clip.id,verifyStatus:'VERIFIED',uploadStatus:'RECEIVED',durationMs:60544,durationEstimated:false,verifiedDurationMs:60544,silentDurationMs:60544}})})
+  f.media.crmStartRecording('capture'); f.saveRecording(); f.finishIndex([f.clip])
+  await f.media.crmUpload('capture')
+  const saved=f.media.crmMedia('capture').recordings[0]
+  assert.equal(saved.verifiedDurationMs,60544); assert.equal(saved.recordingDurationMs,60544)
+  assert.equal(saved.recordingIssue,'NO_AUDIO_SIGNAL'); assert.equal(saved.uploaded,true); assert.equal(saved.clip.fileName,f.clip.fileName)
+})
+test('duplicate acknowledgements from current and older servers keep the local original and count zero', async () => {
+  for (const data of [{uploadStatus:'DUPLICATE_NOT_COUNTED',clientClipId:'clip-one',verifiedDurationMs:0}, {uploadStatus:'RECEIVED',clientClipId:'other',verifiedDurationMs:61000}]) {
+    const f=mediaFixture()
+    f.responses.set(f.clip.fileName,{statusCode:200,data:JSON.stringify({code:'OK',data})})
+    f.media.crmStartRecording('capture'); f.saveRecording(); f.finishIndex([f.clip]); await f.media.crmUpload('capture')
+    const saved=f.media.crmMedia('capture').recordings[0]
+    assert.equal(saved.verifiedDurationMs,0); assert.equal(saved.recordingDurationMs,0); assert.equal(saved.recordingIssue,'DUPLICATE'); assert.equal(saved.uploaded,true); assert.equal(saved.clip.id,f.clip.id)
+  }
 })

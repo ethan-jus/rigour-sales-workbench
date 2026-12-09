@@ -15,6 +15,7 @@ export function parseCaptureRules(value: UTSJSONObject): CaptureRules {
 type CaptureRuleSnapshot = { captureId: string, savedAt: number, rules: CaptureRules }
 let policyGeneration = 0; let policyOwner = ''; let currentPolicy: VisitEntryPolicy | null = null; let currentSavedAt = 0
 let currentRequest: Promise<VisitEntryPolicy> | null = null
+let currentRead = 0
 let captures: CaptureRuleSnapshot[] = []
 const captureRequests = new Map<string, Promise<CaptureRules>>()
 let preloadStarted = false; let preloadTimer = 0
@@ -29,7 +30,7 @@ function alignPolicyOwner(): string {
   return next
 }
 function freshPolicy(savedAt: number, maximumAge: number): boolean { const age = Date.now() - savedAt; return savedAt > 0 && age >= 0 && age < maximumAge }
-async function readCurrentPolicy(owner: string, version: number): Promise<VisitEntryPolicy> {
+async function readCurrentPolicy(owner: string, version: number, read: number): Promise<VisitEntryPolicy> {
   try {
     const data = await new Promise<UTSJSONObject>((resolve, reject) => {
       requestSalesApi('/sales/me/visit-policy', (response) => { const value = response.getJSON('data'); if (value == null) reject(new Error('拜访规则尚未加载，请重试')); else resolve(value) }, (message) => reject(new Error(message)))
@@ -38,17 +39,17 @@ async function readCurrentPolicy(owner: string, version: number): Promise<VisitE
     const id = data.getString('id') ?? ''; const radius = data.getNumber('radiusMeters'); const rules = data.getJSON('captureRules')
     if (id.length == 0 || radius == null || !Number.isFinite(radius!) || radius! <= 0 || rules == null) throw new Error('拜访范围规则尚未加载，请重试')
     const result = { id: id, radiusMeters: radius!, captureRules: parseCaptureRules(rules!) } as VisitEntryPolicy
-    currentPolicy = result; currentSavedAt = Date.now(); return result
-  } catch (e) { if (owner == alignPolicyOwner() && version == policyGeneration) { currentPolicy = null; currentSavedAt = 0 }; throw e }
-  finally { if (owner == alignPolicyOwner() && version == policyGeneration) currentRequest = null }
+    if (read == currentRead) { currentPolicy = result; currentSavedAt = Date.now() }; return result
+  } catch (e) { if (read == currentRead && owner == alignPolicyOwner() && version == policyGeneration) { currentPolicy = null; currentSavedAt = 0 }; throw e }
+  finally { if (read == currentRead && owner == alignPolicyOwner() && version == policyGeneration) currentRequest = null }
 }
 // One account-scoped published snapshot for every entry; no page owns a second policy cache.
 export function currentVisitEntryPolicy(force: boolean = false): Promise<VisitEntryPolicy> {
   const owner = alignPolicyOwner()
   if (owner.length == 0 || !hasPermission('sales:context:read')) return new Promise<VisitEntryPolicy>((_, reject) => reject(new Error('当前账号不能读取拜访规则')))
   if (!force && currentPolicy != null && freshPolicy(currentSavedAt, 300000)) return Promise.resolve(currentPolicy!)
-  if (currentRequest != null) return currentRequest!
-  currentRequest = readCurrentPolicy(owner, policyGeneration); return currentRequest!
+  if (!force && currentRequest != null) return currentRequest!
+  currentRead++; currentRequest = readCurrentPolicy(owner, policyGeneration, currentRead); return currentRequest!
 }
 export async function currentCaptureRules(): Promise<CaptureRules> { return (await currentVisitEntryPolicy()).captureRules }
 async function readCaptureRules(capture: string, owner: string, version: number): Promise<CaptureRules> {
@@ -98,12 +99,12 @@ export function requestVisitMicrophone(): Promise<void> {
     // #ifdef APP-HARMONY
     permission = 'ohos.permission.MICROPHONE'
     // #endif
-    uni.requestSystemPermission({ permissions: [permission], success: (result) => { if (result.grantedList.includes(permission)) resolve(); else reject(new Error('开始拜访需要麦克风权限，请在系统设置中允许后重试')) }, fail: (error) => reject(new Error('麦克风授权失败：' + error.errMsg)) })
+    uni.requestSystemPermission({ permissions: [permission], success: (result) => { if (result.grantedList.includes(permission)) resolve(); else reject(new Error('外勤作业需要麦克风权限，请在系统设置中允许后重试')) }, fail: (error) => reject(new Error('麦克风授权失败：' + error.errMsg)) })
     // #endif
     // #ifdef APP-IOS
     requestVisitRecordPermission((allowed: boolean) => {
       if (allowed) resolve()
-      else reject(new Error('请在系统设置中允许麦克风，才能开始拜访'))
+      else reject(new Error('请在系统设置中允许麦克风，再继续外勤作业'))
     })
     // #endif
     // #ifndef APP

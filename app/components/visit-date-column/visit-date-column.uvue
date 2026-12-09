@@ -1,0 +1,69 @@
+<template>
+  <view class="dc-column">
+    <text class="dc-label">{{ label }}</text>
+    <view class="dc-window">
+      <view class="dc-band" />
+      <scroll-view class="dc-list" direction="vertical" :show-scrollbar="false" :bounces="false" :scroll-top="targetTop" :aria-label="label" @touchstart="begin" @scroll="scroll" @scrollend="settle">
+        <view class="dc-space" />
+        <view v-for="n in values" :key="n" class="dc-row" hover-class="sw-pressed" @click="pick(n)">
+          <text :class="n == selected ? 'dc-number dc-selected' : 'dc-number'">{{ n }}{{ unit }}</text>
+        </view>
+        <view class="dc-space" />
+      </scroll-view>
+    </view>
+  </view>
+</template>
+<script setup lang="uts">
+const props = defineProps<{ values: number[], selected: number, label: string, unit: string }>()
+const emit = defineEmits<{ (event: 'pick', value: number): void }>()
+const rowHeight = 44
+function offset(value: number): number { return Math.max(0, props.values.indexOf(value)) * rowHeight }
+const targetTop = ref(offset(props.selected))
+let observedTop = targetTop.value
+let dragging = false
+function align(value: number): void {
+  const top = offset(value)
+  // A gesture moves the native view without changing the bound scroll-top.
+  if (targetTop.value == top && Math.abs(observedTop - top) >= 1) {
+    targetTop.value = observedTop
+    nextTick(() => { if (!dragging) targetTop.value = offset(props.selected) })
+  } else targetTop.value = top
+}
+function begin(): void { dragging = true }
+function valueAt(top: number): number {
+  const i = Math.max(0, Math.min(props.values.length - 1, Math.round(top / rowHeight)))
+  return props.values[i]
+}
+function scroll(e: UniScrollEvent): void {
+  observedTop = e.detail.scrollTop
+  if (dragging) {
+    const value = valueAt(observedTop)
+    if (value != props.selected) emit('pick', value)
+  }
+}
+function pick(value: number): void {
+  dragging = false
+  emit('pick', value)
+  align(value)
+}
+function settle(e: UniScrollEvent): void {
+  observedTop = e.detail.scrollTop
+  if (dragging) pick(valueAt(observedTop))
+}
+watch((): number => props.selected, (value: number) => { if (!dragging) align(value) })
+watch((): number[] => props.values, () => {
+  dragging = false
+  nextTick(() => { align(props.selected) })
+})
+</script>
+<style>
+.dc-column { flex: 1; }
+.dc-label { line-height: 24px; text-align: center; font-size: 13px; color: var(--sw-muted); }
+.dc-window { height: 220px; }
+.dc-band { position: absolute; top: 88px; left: 0; right: 0; height: 44px; background-color: var(--sw-accent-soft); }
+.dc-list { height: 220px; }
+.dc-space { height: 88px; flex-shrink: 0; }
+.dc-row { height: 44px; flex-shrink: 0; align-items: center; justify-content: center; }
+.dc-number { color: var(--sw-muted); font-size: 18px; }
+.dc-selected { color: var(--sw-ink); font-weight: bold; }
+</style>

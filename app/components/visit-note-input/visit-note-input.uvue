@@ -1,0 +1,20 @@
+<template>
+  <textarea ref="editor" class="visit-note-input" :disabled="disabled" :placeholder="placeholder" maxlength="1024" @input="onInput" @blur="onBlur" />
+</template>
+
+<script setup lang="uts">
+const props = defineProps<{ initialValue: string, disabled: boolean, placeholder: string }>()
+const emit = defineEmits<{ (event: 'edit', value: string): void }>()
+const editor = ref<UniElement | null>(null)
+
+// Seed a newly opened editor once. Reassigning value during a render cancels marked text on iOS.
+onMounted(() => {
+  if (props.initialValue.length > 0) editor.value?.setAttribute('value', props.initialValue)
+})
+function onInput(event: UniInputEvent): void { emit('edit', event.detail.value) }
+function onBlur(event: UniTextareaBlurEvent): void { emit('edit', event.detail.value) }
+</script>
+
+<style>
+.visit-note-input { width: 100%; height: 104px; padding: 12px; margin-top: 8px; background-color: var(--sw-surface); border-radius: 8px; font-size: 15px; line-height: 24px; color: var(--sw-ink); }
+</style>

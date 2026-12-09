@@ -1,13 +1,19 @@
 import { reactive } from 'vue'
-import { crmCall, crmObject, crmOwner, crmToday, crmId, crmLocation, crmSalesReady, crmMessage } from './crm.uts'
+import { capturePunchPhoto, punchPhotoPath, discardPunchPhoto } from './attendance-photo.uts'
+import { uploadFieldFile } from './field-media-upload.uts'
+import { crmCall, crmObject, crmOwner, crmToday, crmId, crmLocationEvidence, workFixTimeoutReporter, normalizeFieldFix, crmSalesReady, crmMessage } from './crm.uts'
+import { requireWorkBackgroundLocation } from './location.uts'
+import { requestVisitMicrophone } from './visit-policy.uts'
+import { recordWorkDiagnostic } from './work-diagnostics.uts'
+import { workDiagnosticReason } from './work-diagnostic-reason.uts'
 import { apiErrorMessage } from './api.uts'
 import { session, hasPermission } from './session.uts'
 import { fieldStorageScope, readFieldValue, writeFieldValue, clearFieldValue, fieldStorageDurable } from './field-storage.uts'
 
 export type WorkPeriod = { startedAt: string, endedAt: string, reason: string }
 export type WorkDay = { id: string, date: string, status: string, checkedInAt: string, checkedOutAt: string, sessionId: string, confirmedTrack: boolean, pointCount: number, interruptionCount: number, workMinutes: number, periods: WorkPeriod[], adjustmentAllowed: boolean }
-type AttendanceState = { businessDate: string, captureUntil: number, serverOffset: number, locationEnabled: boolean, allowResume: boolean, pendingResumeReason: string, sampleIntervalSeconds: number, uploadIntervalSeconds: number, maximumAccuracyMeters: number | null, offlineDeadline: number, busy: boolean, phase: string, day: WorkDay | null, pending: boolean, error: string, revision: number }
-export const attendance = reactive({ businessDate: '', captureUntil: 0, serverOffset: 0, locationEnabled: false, allowResume: false, pendingResumeReason: '', sampleIntervalSeconds: 0, uploadIntervalSeconds: 0, maximumAccuracyMeters: null, offlineDeadline: 0, busy: false, phase: '', day: null, pending: false, error: '', revision: 0 } as AttendanceState)
+type AttendanceState = { businessDate: string, captureUntil: number, serverOffset: number, locationEnabled: boolean, allowResume: boolean, checkInPhotoRequired: boolean, checkOutPhotoRequired: boolean, pendingPhoto: boolean, photoNeedsRetake: boolean, lastReceipt: string, pendingResumeReason: string, sampleIntervalSeconds: number, uploadIntervalSeconds: number, maximumAccuracyMeters: number | null, offlineDeadline: number, busy: boolean, phase: string, day: WorkDay | null, pending: boolean, error: string, revision: number }
+export const attendance = reactive({ businessDate: '', captureUntil: 0, serverOffset: 0, locationEnabled: false, allowResume: false, checkInPhotoRequired: false, checkOutPhotoRequired: false, pendingPhoto: false, photoNeedsRetake: false, lastReceipt: '', pendingResumeReason: '', sampleIntervalSeconds: 0, uploadIntervalSeconds: 0, maximumAccuracyMeters: null, offlineDeadline: 0, busy: false, phase: '', day: null, pending: false, error: '', revision: 0 } as AttendanceState)
 let readOwner = ''
 let readAt = 0
 let readPromise: Promise<WorkDay | null> | null = null
@@ -30,7 +36,7 @@ export function attendanceClock(value: string): string {
 }
 export function resetAttendance(): void {
   generation++; readOwner = ''; readAt = 0; readPromise = null
-  attendance.businessDate = ''; attendance.captureUntil = 0; attendance.serverOffset = 0; attendance.locationEnabled = false; attendance.allowResume = false; attendance.pendingResumeReason = ''
+  attendance.businessDate = ''; attendance.captureUntil = 0; attendance.serverOffset = 0; attendance.locationEnabled = false; attendance.allowResume = false; attendance.checkInPhotoRequired = false; attendance.checkOutPhotoRequired = false; attendance.pendingPhoto = false; attendance.photoNeedsRetake = false; attendance.lastReceipt = ''; attendance.pendingResumeReason = ''
   attendance.day = null; attendance.pending = false; attendance.error = ''; attendance.phase = ''
   // An in-flight mutation keeps its lock until its own finally, even on logout.
 }
@@ -38,6 +44,12 @@ export async function readWorkDay(date: string = crmToday()): Promise<WorkDay | 
   try { return parseDay(crmObject(await crmCall('/sales/me/work-days/' + date))) }
   catch (e) { if (crmMessage(e) == apiErrorMessage('SALES_WORK_DAY_NOT_FOUND', 404)) return null; throw e }
 }
+async function clearPunchDraft(scope: string, key: string, draft: UTSJSONObject): Promise<void> {
+  const file = draft.getString('photoFile') ?? ''
+  if (file.length > 0) await discardPunchPhoto(file)
+  await clearFieldValue(scope, key)
+}
+
 export function refreshAttendance(force: boolean = false): Promise<WorkDay | null> {
   const owner = crmOwner()
   if (readOwner != owner) { resetAttendance(); readOwner = owner }
@@ -64,16 +76,22 @@ export function refreshAttendance(force: boolean = false): Promise<WorkDay | nul
     const pendingOut = await readFieldValue(scope, 'punch:' + date + ':out')
     const pendingResume = await readFieldValue(scope, 'punch:' + date + ':resume')
     const signInPending = pendingIn != null && day == null
-    const resumePending = pendingResume != null && day?.status == 'FINISHED' && day!.sessionId == (pendingResume!.getString('priorSessionId') ?? '')
-    const signOutPending = pendingOut != null && day?.status == 'ACTIVE' && day!.sessionId == (pendingOut!.getString('priorSessionId') ?? '')
+    const resumePending = pendingResume != null && day?.status == 'FINISHED' && day!.sessionId == (pendingResume!.getString('priorSessionId') ?? '') && (pendingResume!.getNumber('priorPeriod') == null || pendingResume!.getNumber('priorPeriod') == day!.periods.length)
+    const signOutPending = pendingOut != null && day?.status == 'ACTIVE' && day!.sessionId == (pendingOut!.getString('priorSessionId') ?? '') && (pendingOut!.getNumber('priorPeriod') == null || pendingOut!.getNumber('priorPeriod') == day!.periods.length)
     // A command from an earlier segment cannot be replayed against a reopened segment.
     try {
-      if (pendingIn != null && !signInPending) await clearFieldValue(scope, 'punch:' + date + ':in')
-      if (pendingResume != null && !resumePending) await clearFieldValue(scope, 'punch:' + date + ':resume')
-      if (pendingOut != null && !signOutPending) await clearFieldValue(scope, 'punch:' + date + ':out')
+      if (pendingIn != null && !signInPending) await clearPunchDraft(scope, 'punch:' + date + ':in', pendingIn!)
+      if (pendingResume != null && !resumePending) await clearPunchDraft(scope, 'punch:' + date + ':resume', pendingResume!)
+      if (pendingOut != null && !signOutPending) await clearPunchDraft(scope, 'punch:' + date + ':out', pendingOut!)
     } catch (_) {}
     assertOwner(identity)
     if (readOwner == owner && version == generation) {
+      if (attendance.businessDate != date) attendance.lastReceipt = ''
+      attendance.checkInPhotoRequired = data.getBoolean('checkInPhotoRequired') == true
+      attendance.checkOutPhotoRequired = data.getBoolean('checkOutPhotoRequired') == true
+      const draft = signOutPending ? pendingOut : resumePending ? pendingResume : signInPending ? pendingIn : null
+      attendance.pendingPhoto = (draft?.getString('photoFile') ?? '').length > 0
+      attendance.photoNeedsRetake = draft?.getBoolean('requiresRetake') == true
       attendance.day = day; attendance.businessDate = date; attendance.captureUntil = until
       attendance.serverOffset = serverOffset; attendance.locationEnabled = data.getBoolean('locationEnabled') ?? false; attendance.allowResume = data.getBoolean('allowResume') == true
       attendance.sampleIntervalSeconds = sampleInterval!
@@ -95,49 +113,141 @@ function installInstanceId(): string {
   if (typeof raw == 'string' && (raw as string).length > 0) return raw as string
   const id = 'app-' + crmId(); uni.setStorageSync(key, id); return id
 }
-async function performAttendance(checkOut: boolean, resumeReason: string | null): Promise<WorkDay> {
+async function performAttendance(checkOut: boolean, resumeReason: string | null, retake: boolean): Promise<WorkDay> {
   const resuming = resumeReason != null
   if (resuming && (resumeReason!.trim().length == 0 || resumeReason!.trim().length > 500)) throw new Error('请填写恢复作业原因（最多500字）')
-  if (!hasPermission('sales:work-day:write')) throw new Error('当前账号无打卡权限')
+  const action = resuming ? 'RESUME' : checkOut ? 'CHECK_OUT' : 'CHECK_IN'
+  if (!hasPermission('sales:work-day:write')) {
+    recordWorkDiagnostic(action, 'FAILED', { reason: 'PERMISSION' } as UTSJSONObject)
+    throw new Error('当前账号无打卡权限')
+  }
   if (attendance.busy) throw new Error('正在处理打卡，请稍候')
   const owner = crmOwner(); const scope = fieldStorageScope()
+  const startedAt = Date.now()
+  let operationId = ''
+  recordWorkDiagnostic(action, 'STARTED', { workDayId: attendance.day?.id ?? '' } as UTSJSONObject)
   actionOwner = owner; attendance.busy = true; attendance.error = ''; attendance.phase = '确认状态…'
   try {
     await crmSalesReady(); assertOwner(owner)
     const day = await refreshAttendance(true); assertOwner(owner)
     const key = 'punch:' + attendance.businessDate + ':' + (resuming ? 'resume' : checkOut ? 'out' : 'in')
     let saved = await readFieldValue(scope, key); assertOwner(owner)
+    operationId = saved?.getJSON('command')?.getString('idempotencyKey') ?? ''
     if ((!checkOut && day?.status == 'ACTIVE') || (checkOut && day?.status == 'FINISHED')) {
-      if (saved != null) await clearFieldValue(scope, key)
-      attendance.pending = false; return day!
+      if (saved != null) await clearPunchDraft(scope, key, saved!)
+      attendance.pending = false
+      if (owner == crmOwner()) recordWorkDiagnostic(action, 'REPLAYED', { workDayId: day!.id, operationId } as UTSJSONObject)
+      return day!
     }
     if (!checkOut && !resuming && day != null) throw new Error('当天已签退，请在拜访页面填写原因后恢复作业')
     if (resuming && (day?.status != 'FINISHED' || !attendance.allowResume)) throw new Error('当前状态或规则不允许恢复作业')
     if (checkOut && day == null) throw new Error('当天尚未签到')
     if (resuming && saved != null && saved!.getJSON('command')?.getString('reason') != resumeReason!.trim()) throw new Error('上次恢复请求尚待同步，请按原原因重试')
-    if (saved == null) {
-      attendance.phase = '定位中…'
-      const punchPoint = await crmLocation(null, 5000); assertOwner(owner)
-      const command = { idempotencyKey: crmId(), clientOccurredAt: new Date(Date.now() + attendance.serverOffset).toISOString(), location: punchPoint } as UTSJSONObject
-      if (!checkOut) command['clientInstanceId'] = installInstanceId()
+    attendance.phase = '检查麦克风权限…'
+    await requestVisitMicrophone(); assertOwner(owner)
+    attendance.phase = '检查后台定位权限…'
+    await requireWorkBackgroundLocation(); assertOwner(owner)
+    let file = saved?.getString('photoFile') ?? ''
+    if (file.length == 0 || retake || saved?.getBoolean('requiresRetake') == true) {
+      const previousFile = file
+      const draftPath = resuming ? '/sales/work-days/' + day!.id + '/resume' : checkOut ? '/sales/work-days/' + day!.id + '/check-out' : '/sales/work-days/check-in'
+      const id = crmId()
+      operationId = id
+      const draftCommand = { idempotencyKey: id } as UTSJSONObject
+      if (!checkOut) draftCommand['clientInstanceId'] = installInstanceId()
       // #ifdef APP
-      if (!checkOut) command['confirmedTrack'] = true
+      if (!checkOut) draftCommand['confirmedTrack'] = true
       // #endif
-      if (resuming) command['reason'] = resumeReason!.trim()
-      saved = { priorSessionId: day?.sessionId ?? '', path: resuming ? '/sales/work-days/' + day!.id + '/resume' : checkOut ? '/sales/work-days/' + day!.id + '/check-out' : '/sales/work-days/check-in', command } as UTSJSONObject
-      await writeFieldValue(scope, key, saved!); assertOwner(owner)
+      if (resuming) draftCommand['reason'] = resumeReason!.trim()
+      saved = { priorSessionId: day?.sessionId ?? '', priorPeriod: day?.periods.length ?? 0, path: draftPath, command: draftCommand } as UTSJSONObject
+      const measurement = { operationId: id, workDayId: day?.id ?? '' } as UTSJSONObject
+      const onFixTimeout = workFixTimeoutReporter(action, measurement)
+      if (previousFile.length > 0 || (checkOut ? attendance.checkOutPhotoRequired : attendance.checkInPhotoRequired)) {
+        attendance.phase = '定位并拍照…'
+        const capture = await capturePunchPhoto(id, attendance.serverOffset, attendance.maximumAccuracyMeters, onFixTimeout)
+        if (owner != crmOwner()) { await discardPunchPhoto(capture.fileName); assertOwner(owner) }
+        measurement['requestedAt'] = capture.requestedAt
+        measurement['sampledAt'] = capture.sampledAt
+        measurement['accuracyMeters'] = capture.rawFix.getNumber('accuracyMeters')
+        file = capture.fileName
+        saved!['photoFile'] = file; saved!['rawFix'] = capture.rawFix
+        draftCommand['clientOccurredAt'] = capture.capturedAt
+      } else {
+        attendance.phase = '定位中…'
+        const fix = await crmLocationEvidence(attendance.maximumAccuracyMeters, 12000, onFixTimeout)
+        assertOwner(owner)
+        measurement['requestedAt'] = fix.requestedAt
+        measurement['sampledAt'] = fix.observedAt
+        measurement['accuracyMeters'] = fix.location.getNumber('accuracyMeters')
+        draftCommand['location'] = fix.location
+        draftCommand['clientOccurredAt'] = new Date(Date.now() + attendance.serverOffset).toISOString()
+      }
+      recordWorkDiagnostic(action, 'FIX_ACQUIRED', measurement)
+      // UTS native JSON can copy nested values when assigning them to another object.
+      saved!['command'] = draftCommand
+      assertOwner(owner)
+      try { await writeFieldValue(scope, key, saved!) }
+      catch (e) { if (file.length > 0 && file != previousFile) await discardPunchPhoto(file); throw e }
+      // A foreground context read may have snapshotted storage before this capture was saved.
+      generation++; readPromise = null
+      attendance.photoNeedsRetake = false
+      if (previousFile.length > 0 && previousFile != file) {
+        try { await discardPunchPhoto(previousFile) } catch (_) {}
+      }
     }
-    attendance.phase = '提交中…'; attendance.pending = true
-    const result = parseDay(crmObject(await crmCall(saved!.getString('path')!, 'POST', saved!.getJSON('command'))))
+    assertOwner(owner)
+    attendance.pending = true; attendance.pendingPhoto = file.length > 0
+    const command = saved!.getJSON('command')!
+    const path = saved!.getString('path')!
+    if (file.length > 0 && command.getJSON('location') == null) {
+      attendance.phase = '核对打卡位置…'
+      const point = saved!.getJSON('rawFix')!
+      command['location'] = await normalizeFieldFix(point.getNumber('longitude')!, point.getNumber('latitude')!, point.getString('coordinateSystem')!, point.getNumber('accuracyMeters')!)
+      assertOwner(owner)
+      saved!['command'] = command
+      await writeFieldValue(scope, key, saved!)
+    }
+    assertOwner(owner)
+    attendance.phase = file.length > 0 ? '提交照片…' : '提交中…'
+    let data: UTSJSONObject
+    if (file.length > 0) {
+      let rejectionCode = ''
+      try {
+        data = await uploadFieldFile(path, punchPhotoPath(file), { command: JSON.stringify(command) } as UTSJSONObject, true, false, (status: number, code: string) => {
+          if (status == 409 && (code == 'LOCATION_ACCURACY_INSUFFICIENT' || code == 'SALES_VOICE_PROFILE_REQUIRED')) rejectionCode = code
+        }, operationId)
+      } catch (e) {
+        if (rejectionCode.length == 0) throw e
+        assertOwner(owner)
+        saved!['requiresRetake'] = true
+        await writeFieldValue(scope, key, saved!)
+        generation++; readPromise = null
+        attendance.photoNeedsRetake = true
+        if (rejectionCode == 'SALES_VOICE_PROFILE_REQUIRED') throw e
+        throw new Error('定位精度不足，请重新定位并拍照')
+      }
+    } else {
+      data = crmObject(await crmCall(path, 'POST', command))
+    }
+    const result = parseDay(data)
     assertOwner(owner)
     // A confirmed mutation supersedes any context read started before its receipt.
     generation++; readPromise = null
     // Commit the server receipt before cleaning the local retry envelope.
     attendance.day = result; readAt = Date.now(); attendance.pending = false; attendance.revision++; attendance.pendingResumeReason = ''
-    try { await clearFieldValue(scope, key) } catch (_) { attendance.error = '打卡已完成，本机同步记录待清理' }
+    attendance.pendingPhoto = false; attendance.photoNeedsRetake = false
+    const location = command.getJSON('location')
+    const lng = location?.getNumber('longitude'); const lat = location?.getNumber('latitude')
+    const received = checkOut ? result.checkedOutAt : result.periods.length > 0
+      ? result.periods[result.periods.length - 1].startedAt : result.checkedInAt
+    attendance.lastReceipt = lng != null && lat != null ? attendanceClock(received) + ' · ' + lat!.toFixed(5) + '，' + lng!.toFixed(5) : ''
+    try { await clearPunchDraft(scope, key, saved!) } catch (_) { attendance.error = '打卡已完成，本机同步记录待清理' }
+    if (owner == crmOwner()) recordWorkDiagnostic(action, 'SUCCEEDED', { workDayId: result.id, operationId, durationMs: Date.now() - startedAt } as UTSJSONObject)
     return result
   } catch (e) {
     if (owner == crmOwner()) {
+      recordWorkDiagnostic(action, 'FAILED', { workDayId: attendance.day?.id ?? '', operationId,
+        durationMs: Date.now() - startedAt, reason: workDiagnosticReason(e) } as UTSJSONObject)
       attendance.error = crmMessage(e)
       if (attendance.pending && !fieldStorageDurable()) attendance.error += '；请保持 App 打开后重试'
     }
@@ -148,8 +258,8 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null)
 }
 export async function attendanceStatus(): Promise<string> { const day = await refreshAttendance(true); return day == null ? 'NOT_STARTED' : day.status }
 
-export async function punchAttendance(checkOut: boolean): Promise<WorkDay> { return await performAttendance(checkOut, null) }
-export async function resumeAttendance(reason: string): Promise<WorkDay> { return await performAttendance(false, reason) }
+export async function punchAttendance(checkOut: boolean, retake: boolean = false): Promise<WorkDay> { return await performAttendance(checkOut, null, retake) }
+export async function resumeAttendance(reason: string, retake: boolean = false): Promise<WorkDay> { return await performAttendance(false, reason, retake) }
 export function workDurationLabel(day: WorkDay | null): string {
   if (day == null) return '—'
   const now = Date.now() + attendance.serverOffset

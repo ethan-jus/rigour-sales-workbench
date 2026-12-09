@@ -7,21 +7,23 @@ function object(value) {
   return result
 }
 function fixture(storage = new Map()) {
-  let account='tenant:user', revision=1, now=100000, onPoint=null, accountChanged=null, permission='authorized', failCheckout=false, ended=false
+  let account='tenant:user', revision=1, now=100000, onPoint=null, accountChanged=null, permission='authorized', failCheckout=false, ended=false, remoteStatus=''
   const requests=[], calls=[], intervals=[]
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])) } static now() { return now } }
   const modules={
+    './attendance.uts':{attendance:{serverOffset:0}},
     vue:{reactive:x=>x,watch:(_get,cb)=>{accountChanged=cb}},
     './crm.uts':{crmOwner:()=>account+':'+revision,crmId:()=> 'key',crmMessage:e=>e.message,crmObject:r=>object(r.data),crmCall:async(url,method,body)=>{
       requests.push({url,method,body})
       if(url.endsWith('/auto-departure-context')) return {data:{enabled:true,status:'CHECKED_IN',radiusMeters:500,maximumLocationAccuracyMeters:100,longitude:120,latitude:30}}
       if(url.endsWith('/normalize')) return {data:{longitude:body.longitude,latitude:body.latitude,coordinateSystem:'GCJ02'}}
       if(url.endsWith('/auto-check-out')) { calls.push('checkout'); if(failCheckout) throw new Error('offline'); ended=true; return {data:{status:'CHECKED_OUT'}} }
-      return {data:{status:ended?'CHECKED_OUT':'CHECKED_IN'}}
+      return {data:{status:remoteStatus || (ended?'CHECKED_OUT':'CHECKED_IN')}}
     }},
+    './visit-workbench.uts':{rememberVisitReceipt:()=>calls.push('receipt'),visitRefresh:{revision:0}},
     './crm-media.uts':{crmMediaOwner:()=>account,crmEndingVisit:()=>false,crmFinishRecording:async()=>calls.push('stop'),crmCompleteRecording:()=>calls.push('queue')}
   }
-  const uni={ getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),
+  const uni={ onNetworkStatusChange:()=>{},getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),
     onLocationChange:cb=>{onPoint=cb;return 1},offLocationChange:()=>{onPoint=null},onLocationChangeError:()=>2,offLocationChangeError:()=>{},
     startLocationUpdateBackground:o=>{calls.push('listen');o.success()},stopLocationUpdate:()=>calls.push('unlisten'),getAppAuthorizeSetting:()=>({locationAuthorized:permission}) }
   modules['./background-location.uts']={acquireBackgroundLocation:async(_key,point,error)=>{onPoint=point;calls.push('listen')},releaseBackgroundLocation:()=>{if(onPoint!=null)calls.push('unlisten');onPoint=null}}
@@ -29,8 +31,8 @@ function fixture(storage = new Map()) {
   const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText
   const ctx={exports:{},require:n=>modules[n],uni,Date:Clock,Math,Number,Error,JSON:{parse:s=>object(JSON.parse(s)),stringify:JSON.stringify},setInterval:fn=>{intervals.push(fn);return intervals.length}}
   vm.runInNewContext(compiled,ctx)
-  return {api:ctx.exports,requests,calls,storage,fail:value=>{failCheckout=value},permission:value=>{permission=value},switchAccount:()=>{account='tenant:other';revision++;accountChanged()},
-    point:async(longitude,accuracy=20,advance=20000)=>{now+=advance;onPoint?.({longitude,latitude:30,accuracy}); await new Promise(resolve=>setImmediate(resolve))},
+  return {api:ctx.exports,requests,calls,storage,fail:value=>{failCheckout=value},remoteStatus:value=>{remoteStatus=value},permission:value=>{permission=value},switchAccount:()=>{account='tenant:other';revision++;accountChanged()},
+    point:async(longitude,accuracy=20,advance=20000)=>{now+=advance;onPoint?.({longitude,latitude:30,accuracy,observedAt:now}); await new Promise(resolve=>setImmediate(resolve))},
     retry:async()=>{for(const fn of intervals)fn();await new Promise(resolve=>setImmediate(resolve))}}
 }
 test('departure ignores boundary jitter and poor accuracy, then stops before checkout and queues uploads',async()=>{
@@ -39,7 +41,7 @@ test('departure ignores boundary jitter and poor accuracy, then stops before che
  assert.equal(f.calls.includes('stop'),false)
  await f.point(120.02); assert.equal(f.calls.includes('stop'),false)
  await f.point(120.02)
- assert.deepEqual(f.calls.slice(-3),['stop','checkout','queue'])
+ assert.deepEqual(f.calls.slice(-4),['stop','checkout','queue','receipt'])
  assert.ok(f.calls.indexOf('stop')<f.calls.indexOf('checkout'))
  assert.equal(f.api.crmDeparture.completedRevision,1)
  assert.equal(f.requests.find(r=>r.url.endsWith('/auto-check-out')).body.location.source,'APP_NATIVE')
@@ -61,4 +63,20 @@ test('cold resume does not request location without prior permission',async()=>{
  const f=fixture();await f.api.ensureCrmDeparture('visit')
  const next=fixture(f.storage);next.permission('denied');await next.api.resumeCrmDeparture()
  assert.equal(next.calls.includes('listen'),false)
+})
+
+test('active visit reuses its subscription on a server refresh without a workday collector',async()=>{
+ const f=fixture();f.api.startCrmDeparture();await f.api.ensureCrmDeparture('visit');await f.retry();assert.equal(f.calls.filter(call=>call==='listen').length,1);assert.equal(f.calls.includes('unlisten'),false)
+})
+
+test('a pending offline departure stops retrying after the server closes the workday',async()=>{
+ const f=fixture();f.api.startCrmDeparture();await f.api.ensureCrmDeparture('visit');f.fail(true)
+ await f.point(120.02);await f.point(120.02)
+ const attempts=f.calls.filter(c=>c==='checkout').length
+ f.remoteStatus('PENDING_REVIEW');await f.retry();await f.retry()
+ assert.equal(f.calls.filter(c=>c==='checkout').length,attempts)
+ assert.equal(f.api.crmDeparture.completedRevision,1)
+ assert.ok(f.calls.includes('queue'))
+ assert.equal(f.storage.size,0)
+ assert.equal(f.calls.includes('receipt'),false)
 })

@@ -4,7 +4,7 @@ function object(v) {
  if(Array.isArray(v))return v.map(object)
  if(!v||typeof v!=='object')return v
  const r=Object.fromEntries(Object.entries(v).map(([k,v])=>[k,object(v)]))
- for(const [n,t] of [['getString','string'],['getNumber','number'],['getJSON','object'],['getArray','object']]) Object.defineProperty(r,n,{value:k=>typeof r[k]===t?r[k]:null})
+ for(const [n,t] of [['getBoolean','boolean'],['getString','string'],['getNumber','number'],['getJSON','object'],['getArray','object']]) Object.defineProperty(r,n,{value:k=>typeof r[k]===t?r[k]:null})
  return r
 }
 function fixture(module='store-intake'){
@@ -12,6 +12,7 @@ function fixture(module='store-intake'){
  const calls=[],navigation=[],gps=[]
  const call=async(...args)=>{calls.push(args);return object(await handler(...args))}
  const modules={
+ './field-media-upload.uts':{uploadFieldFile:call},
  './crm.uts':{crmCall:call,crmMutation:call,crmObject:r=>r.data,crmId:()=>String(++sequence),crmOwner:()=>owner},
  './customer-cache.uts':{invalidateCustomerCache:()=>invalidations++},
  './location.uts':{requestDeviceLocation:success=>gps.push(success)},
@@ -50,10 +51,44 @@ test('manual retry reuses request identity, resubmission preserves revision and 
  assert.equal(f.calls[0][2].proposal.requestId,f.calls[1][2].proposal.requestId);assert.equal(f.calls[1][2].revision,3);assert.equal(f.calls[1][1],'PUT');assert.equal(f.invalidations(),1)
  f.owner('tenant:other');await f.api.intakeSubmit(draft,'',0);assert.notEqual(f.calls[2][2].requestId,f.calls[1][2].proposal.requestId)
 })
+test('submitting a selected storefront photo is atomic, retryable and scoped to that proposal',async()=>{
+ const f=fixture(),draft={name:'新门店',areaCode:'330105'}
+ f.respond(()=>{throw new Error('断网')})
+ await assert.rejects(f.api.intakeSubmit(draft,'',0,'photo-a.jpg'))
+ f.respond(()=>({...lead,hasStorefrontPhoto:true}))
+ const result=await f.api.intakeSubmit(draft,'',0,'photo-a.jpg')
+ assert.equal(result.hasStorefrontPhoto,true)
+ assert.deepEqual(f.calls[1],f.calls[0])
+ assert.equal(f.calls[1][0],'/crm/stores/leads/with-photo')
+ await f.api.intakeSubmit(draft,'22',3,'photo-b.jpg')
+ const [path,file,form]=f.calls[2]
+ assert.equal(path,'/crm/stores/leads/22/with-photo');assert.equal(file,'photo-b.jpg')
+ assert.equal(JSON.parse(form.command).revision,3)
+ assert.equal(f.api.parseStoreLead(object(lead)).hasStorefrontPhoto,false)
+})
+test('only an explicit removal on a corrected proposal detaches its saved storefront photo', async () => {
+ const f = fixture(), draft = {name:'门店',areaCode:'330105'}
+ f.respond(() => { throw new Error('断网') })
+ await assert.rejects(f.api.intakeSubmit(draft,'22',3))
+ await assert.rejects(f.api.intakeSubmit(draft,'22',3,'',true))
+ f.respond(() => ({data:lead}))
+ await f.api.intakeSubmit(draft,'22',3,'',true)
+ assert.equal(f.calls[0][0],'/crm/stores/leads/22')
+ assert.equal(f.calls[1][0],'/crm/stores/leads/22/without-photo')
+ assert.equal(f.calls[1][1],'PUT')
+ assert.notEqual(f.calls[0][2].proposal.requestId,f.calls[1][2].proposal.requestId)
+ assert.deepEqual(f.calls[1],f.calls[2])
+ f.respond(() => ({...lead,hasStorefrontPhoto:true}))
+ await f.api.intakeSubmit(draft,'22',3,'replacement.jpg',true)
+ assert.equal(f.calls[3][0],'/crm/stores/leads/22/with-photo')
+ f.respond(() => ({data:lead}))
+ await f.api.intakeSubmit(draft,'',0,'',true)
+ assert.equal(f.calls[4][0],'/crm/stores/leads')
+})
 test('device fix uses WGS84 conversion and account changes discard a pending fix before any lookup',async()=>{
  const f=fixture();f.respond(()=>({data:{status:'RESOLVED',formattedAddress:'地址',adcode:'330105',amapLongitude:120.105,amapLatitude:30.202}}))
- let pending=f.api.intakeDevicePoint();f.gps[0]({longitude:120.1,latitude:30.2,accuracy:15});assert.equal((await pending).longitude,120.105);assert.match(f.calls[0][0],/coordinateSystem=WGS84/)
- pending=f.api.intakeDevicePoint();f.owner('tenant:other');f.gps[1]({longitude:120.1,latitude:30.2,accuracy:15});await assert.rejects(pending,/账号已变更/);assert.equal(f.calls.length,1)
+ let pending=f.api.intakeDevicePoint();f.gps[0]({longitude:120.1,latitude:30.2,accuracy:15,requestedAt:Date.now(),observedAt:Date.now()});assert.equal((await pending).longitude,120.105);assert.match(f.calls[0][0],/coordinateSystem=WGS84/)
+ pending=f.api.intakeDevicePoint();f.owner('tenant:other');f.gps[1]({longitude:120.1,latitude:30.2,accuracy:15,requestedAt:Date.now(),observedAt:Date.now()});await assert.rejects(pending,/账号已变更/);assert.equal(f.calls.length,1)
 })
 test('manual seed is consumed once and never crosses accounts',()=>{
  const f=fixture();f.api.intakeManual(poi);assert.equal(f.api.takeIntakeSeed().id,'B001');assert.equal(f.api.takeIntakeSeed(),null)

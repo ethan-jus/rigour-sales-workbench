@@ -1,4 +1,5 @@
 import DCloudUniappRuntime
+import unimoduleRigourLocationService
 import UIKit
 
 @main
@@ -9,9 +10,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
+        if launchOptions?[.location] != nil { WorkdayLocation.shared.resumeForLocationEvent() }
         UniAppXSDK.initSDK()
         UniAppXSDK.applicationDidFinishLaunchingWithOptions(application, launchOptions)
         return true
+    }
+
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        WorkdayUpload.shared.receiveBackgroundEvents(identifier, completion: completionHandler)
     }
 
     func application(

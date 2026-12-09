@@ -1,0 +1,74 @@
+import { DeviceLocation, requestDeviceLocation, openWorkPermissionSettings } from './location.uts'
+import { crmOwner } from './crm.uts'
+
+export type PunchCapture = { fileName: string, capturedAt: string, requestedAt: number, sampledAt: number, rawFix: UTSJSONObject }
+
+export function punchPhotoPath(fileName: string): string {
+  // #ifdef APP
+  return uni.env.USER_DATA_PATH + '/rigour-punch-photos/' + fileName
+  // #endif
+  // #ifndef APP
+  return ''
+  // #endif
+}
+
+export async function discardPunchPhoto(fileName: string): Promise<void> {
+  // #ifdef APP
+  if (fileName.length > 0) await new Promise<void>((resolve, reject) => {
+    const fs = uni.getFileSystemManager()
+    const path = punchPhotoPath(fileName)
+    fs.access({ path, fail: (_) => resolve(), success: () => fs.unlink({ filePath: path, success: () => resolve(), fail: (_) => reject(new Error('本机打卡照片待清理')) }) })
+  })
+  // #endif
+}
+
+export async function capturePunchPhoto(id: string, offset: number, maximumAccuracy: number | null, onFixTimeout: ((summary: UTSJSONObject) => void) | null = null): Promise<PunchCapture> {
+  // #ifdef APP
+  const owner = crmOwner()
+  const fix = (): Promise<DeviceLocation> => new Promise<DeviceLocation>((resolve, reject) => {
+    requestDeviceLocation(resolve, (message) => reject(new Error(message)), 12000, maximumAccuracy, onFixTimeout)
+  })
+  const source = await new Promise<string>((resolve, reject) => {
+    uni.chooseImage({ count: 1, sourceType: ['camera'],
+      success: (result) => {
+        if (result.tempFilePaths.length == 1) resolve(result.tempFilePaths[0])
+        else reject(new Error('请拍摄一张现场照片'))
+      },
+      fail: (error) => {
+        const cancelled = error.errCode == 1101001 || error.errMsg.toLowerCase().includes('cancel')
+        if (!cancelled && uni.getAppAuthorizeSetting().cameraAuthorized == 'denied') {
+          uni.showModal({ title: '打卡需要相机权限', content: '请允许销售工作台使用相机，返回后继续打卡。', confirmText: '去设置', success: (r) => { if (r.confirm) openWorkPermissionSettings() } })
+          reject(new Error('请开启相机权限后重新打卡'))
+        } else reject(new Error(cancelled ? '已取消拍照' : '未取得现场照片，可重新拍摄'))
+      } })
+  })
+  const at = Date.now()
+  if (owner != crmOwner()) throw new Error('账号已变更，请重新打卡')
+  const point = await fix()
+  if (owner != crmOwner()) throw new Error('账号已变更，请重新打卡')
+  const width = await new Promise<number>((resolve, reject) => {
+    uni.getImageInfo({ src: source, success: (info) => resolve(Math.min(info.width, 1920)),
+      fail: (_) => reject(new Error('读取现场照片失败，请重拍')) })
+  })
+  const compressed = await new Promise<string>((resolve, reject) => {
+    uni.compressImage({ src: source, quality: 82, compressedWidth: width,
+      success: (result) => resolve(result.tempFilePath), fail: (_) => reject(new Error('保存打卡照片失败，请重拍')) })
+  })
+  const format = await new Promise<string>((resolve, reject) => {
+    uni.getImageInfo({ src: compressed, success: (info) => resolve((info.type ?? '').toLowerCase()), fail: (_) => reject(new Error('读取现场照片失败，请重拍')) })
+  })
+  if (format != 'png' && format != 'jpeg' && format != 'jpg') throw new Error('请拍摄 JPEG 或 PNG 照片')
+  const fileName = id + (format == 'png' ? '.png' : '.jpg')
+  const fs = uni.getFileSystemManager()
+  const directory = uni.env.USER_DATA_PATH + '/rigour-punch-photos'
+  await new Promise<void>((resolve, reject) => fs.access({ path: directory, success: () => resolve(), fail: () =>
+    fs.mkdir({ dirPath: directory, recursive: true, success: () => resolve(), fail: (_) => reject(new Error('无法保存打卡照片')) }) }))
+  await new Promise<void>((resolve, reject) => fs.copyFile({ srcPath: compressed, destPath: punchPhotoPath(fileName),
+    success: () => resolve(), fail: (_) => reject(new Error('打卡照片保存失败，请重试')) }))
+  return { fileName, capturedAt: new Date(at + offset).toISOString(), requestedAt: point.requestedAt, sampledAt: point.observedAt,
+    rawFix: { longitude: point.longitude, latitude: point.latitude, accuracyMeters: point.accuracy, coordinateSystem: point.coordinateSystem } as UTSJSONObject } as PunchCapture
+  // #endif
+  // #ifndef APP
+  throw new Error('请在销售工作台 App 中现场拍照')
+  // #endif
+}

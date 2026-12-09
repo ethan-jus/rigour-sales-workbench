@@ -1,4 +1,4 @@
-// Same repository mirrors as the official 5.26 offline SDK template.
+// Same repository mirrors as the official offline SDK template.
 pluginManagement {
     repositories {
         maven { url 'https://maven.aliyun.com/repository/google' }
@@ -9,7 +9,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        flatDir { dirs('../sdk/Android-uni-app-x-SDK@15075-5.26/plugins') }
+        flatDir { dirs('../sdk/Android-uni-app-x-SDK@15236-5.38/plugins') }
         maven { url 'https://maven.aliyun.com/repository/google' }
         maven { url 'https://maven.aliyun.com/repository/public' }
         google(); mavenCentral(); maven { url 'https://jitpack.io' }

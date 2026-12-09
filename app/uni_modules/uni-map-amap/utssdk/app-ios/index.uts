@@ -241,12 +241,15 @@ function convertMarkerLabel(label : AmapMapMarkerLabel) : AmapMarkerLabelModel {
 	return model;
 }
 
+function mapImagePath(path: string): string {
+    if (path.startsWith('/static/')) return UTSiOS.getResourcePath(path)
+    if (path.length == 0 || path.startsWith('https://') || path.startsWith('http://') || path.startsWith('file://')) return path
+    return UTSiOS.convert2AbsFullPath(path)
+}
+
 function convertMarkers(markers : Array<AmapMarker>) : Array<AmapMarkerModel> {
 	return markers.map((marker : AmapMarker) : AmapMarkerModel => {
-		let iconPath = marker.iconPath ?? "";
-		if (!iconPath.startsWith("http://") && !iconPath.startsWith("https://")) {
-			iconPath = UTSiOS.convert2AbsFullPath(iconPath);
-		}
+		const iconPath = mapImagePath(marker.iconPath ?? "");
 
 		const model = new AmapMarkerModel(
 			id = marker.id.toInt(),
@@ -292,11 +295,7 @@ function convertPolylines(polylines : Array<Polyline>) : Array<AmapPolylineModel
 		model.dottedLine = polyline.dottedLine ?? false;
 		model.arrowLine = polyline.arrowLine ?? false;
 		if (polyline.arrowIconPath != null && polyline.arrowIconPath!.length > 0) {
-			var arrowIconPath = polyline.arrowIconPath!;
-			if (!arrowIconPath.startsWith("http://") && !arrowIconPath.startsWith("https://")) {
-				arrowIconPath = UTSiOS.convert2AbsFullPath(arrowIconPath);
-			}
-			model.arrowIconPath = arrowIconPath;
+			model.arrowIconPath = mapImagePath(polyline.arrowIconPath!);
 		}
 		if (polyline.borderColor != null) {
 			model.borderColor = UTSiOS.colorWithString(polyline.borderColor!);
@@ -1000,4 +999,8 @@ export function convertGpsMapPoint(latitude: number, longitude: number): AmapLoc
 
 export function openMapPrivacy(): void {
     RigourMapSupport.openPrivacy()
+}
+
+export function fieldBadgeImage(labels: string, kind: string): string {
+    return RigourMapSupport.badgeImage(labels, kind)
 }

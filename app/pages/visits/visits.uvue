@@ -1,24 +1,45 @@
 <template>
-  <view class="sw-page">
-    <scroll-view class="v-page" direction="vertical">
+  <view class="sw-page v-work-page">
+    <scroll-view class="v-work-scroll" direction="vertical">
       <view class="v-content">
-        <view class="v-header"><text class="v-title">拜访</text><view v-if="canReadHistory" class="v-history"><image class="v-icon" src="/static/customers/clock.svg" aria-hidden="true" @click="history" /><button class="v-history-button" aria-label="查看拜访历史" @click="history">历史</button></view></view>
-        <text class="v-day-label">{{ dayLabel }}</text>
+        <view class="v-header v-attendance-header">
+          <view><text class="v-title">拜访</text><text class="v-day-label">{{ dayLabel }}</text></view>
+          <view v-if="canReadHistory" class="v-history" aria-role="button" aria-label="查看拜访历史" @click="history">
+            <image class="v-history-icon" src="/static/customers/clock.svg" mode="aspectFit" aria-hidden="true" />
+            <text class="v-history-label">拜访历史</text>
+          </view>
+        </view>
         <view v-if="canReadAttendance" class="v-attendance">
-          <view :class="finished ? 'v-attendance-heading v-attendance-heading-finished' : 'v-attendance-heading'"><text class="v-work-state">{{ workStateLabel }}</text><view v-if="checkedIn" class="v-work-duration"><text class="v-small">今日工作时长</text><text class="v-duration-value">{{ workDuration }}</text></view></view>
-          <view v-if="finished" class="v-punch v-punch-finished"><image class="v-complete-icon" src="/static/visits/check-success.svg" /><text class="v-complete-label">本次作业已结束</text></view>
-          <view v-else class="v-punch"><button :class="canPunch ? 'v-punch-button' : 'v-punch-button v-punch-disabled'" :disabled="!canPunch" :aria-label="punchLabel" @click="punch">{{ punchLabel }}</button><text class="v-punch-clock" aria-hidden="true" @click="punch">{{ clockLabel }}</text></view>
-          <text v-if="!working" class="v-small">{{ attendance.locationEnabled ? '签到需要定位权限。作业期间含锁屏时记录轨迹，签退后停止。' : '签到需要定位权限，用于核验签到位置。' }}</text>
+          <view :class="checkedIn ? 'v-attendance-heading v-heading-with-time' : 'v-attendance-heading'"><text class="v-work-state">{{ workStateLabel }}</text><view v-if="checkedIn" class="v-work-duration"><text class="v-small">今日工作时长</text><text class="v-duration-value">{{ workDuration }}</text></view></view>
+          <view v-if="finished && !attendance.pending" class="v-punch v-punch-finished"><image class="v-complete-icon" src="/static/visits/check-success.svg" /><text class="v-complete-label">本次作业已结束</text></view>
+          <view v-else-if="showPunch" :class="canPunch ? 'v-punch v-punch-active' : 'v-punch v-punch-disabled'">
+            <text class="v-punch-title" aria-hidden="true">{{ punchLabel }}</text>
+            <text v-if="!attendance.pending && !attendance.busy" class="v-punch-clock" aria-hidden="true">{{ clockLabel }}</text>
+            <button class="v-punch-button" :aria-label="punchLabel" :disabled="!canPunch" @click="punch"></button>
+          </view>
+          <view v-if="ready && attendance.pending && !attendance.busy" class="v-pending-note">
+            <view class="sw-grow">
+              <text class="v-note-title">{{ attendance.photoNeedsRetake ? '请重新定位并拍照' : attendance.pendingPhoto ? '现场照片已保存' : '等待打卡结果' }}</text>
+              <text v-if="attendanceError.length > 0 && !visitConflict" class="v-punch-error">{{ attendanceError }}</text>
+            </view>
+            <button v-if="attendance.pendingPhoto && !attendance.photoNeedsRetake && (canPunch || canResume)" class="sw-text-button v-retake" @click="retakePhoto">重拍</button>
+          </view>
+          <view v-else-if="attendanceError.length > 0 && !visitConflict" class="v-error">
+            <text class="v-error-text">{{ attendanceError }}</text>
+            <button v-if="!ready" class="sw-text-button" @click="loadAttendance">刷新状态</button>
+          </view>
+          <text v-if="attendance.busy" class="v-small v-punch-hint">{{ attendance.phase }}</text>
+          <text v-else-if="ready && (!checkedIn || working) && !showPunch" class="v-small v-punch-hint">当前账号暂无打卡权限</text>
+          <text v-if="visitConflict" class="v-punch-error">请先完成或取消当前拜访，再签退</text>
           <view v-if="checkedIn" class="v-punch-times"><text class="v-time-label">签到</text><text class="v-time-value">{{ checkInTime }}</text><text class="v-time-divider">|</text><template v-if="finished"><text class="v-time-label">签退</text><text class="v-time-value">{{ checkOutTime }}</text></template><button v-else class="v-field-records v-field-records-inline" @click="fieldwork">今日外勤记录 ›</button></view>
-          <button v-if="!checkedIn || finished" class="v-field-records" @click="fieldwork">今日外勤记录 ›</button>
+          <text v-if="ready && !attendance.pending && attendance.lastReceipt.length > 0" class="v-small v-punch-hint">最近打卡 {{ attendance.lastReceipt }}</text>
+          <button v-if="ready && (!checkedIn || finished)" class="v-field-records" @click="fieldwork">今日外勤记录 ›</button>
           <button v-if="canResume && !resumeOpen" class="v-field-records" :disabled="attendance.busy" @click="resumeOpen = true">恢复作业</button>
           <view v-if="canResume && resumeOpen" class="v-resume-form">
             <text class="v-name">恢复作业原因</text>
-            <textarea v-model="resumeReason" class="v-resume-input" placeholder="例如：客户临时追加拜访" :maxlength="500" :disabled="attendance.busy" />
-            <view class="sw-row"><button class="v-field-records sw-grow" :disabled="attendance.busy" @click="resumeOpen = false">取消</button><button class="v-resume-submit" :disabled="attendance.busy" @click="resumeWork">{{ attendance.busy ? attendance.phase : '确认恢复' }}</button></view>
+            <textarea v-model="resumeReason" class="v-resume-input" placeholder="例如：客户临时追加拜访" :maxlength="500" :disabled="attendance.busy || attendance.pending" />
+            <view class="sw-row"><button v-if="!attendance.pending" class="v-field-records sw-grow" :disabled="attendance.busy" @click="resumeOpen = false">取消</button><button class="v-resume-submit sw-grow" :disabled="attendance.busy" @click="resumeWork()">{{ attendance.busy ? '处理中' : attendance.pending ? '重试恢复' : '确认恢复' }}</button></view>
           </view>
-          <view v-if="attendanceError.length > 0" class="v-error"><text class="v-error-text">{{ attendanceError }}</text><button class="sw-text-button" :disabled="attendance.busy" @click="loadAttendance">重试</button></view>
-          <text v-if="visitConflict" class="v-error-text">请先完成或取消当前拜访，再签退</text>
         </view>
         <text v-else class="v-empty">当前账号没有打卡状态查看权限</text>
         <view v-if="hasReturnStore" class="v-resume"><view class="sw-grow"><text class="v-name">{{ visitReturn.name }}</text><text class="v-small">{{ working ? '已签到，可返回门店开始拜访' : '签到后返回这家门店' }}</text></view><button class="v-field-records" @click="returnToStore">返回门店</button></view>
@@ -43,6 +64,8 @@ import { crmCall, crmObject, crmMessage, crmOwner } from '../../services/crm.uts
 import { crmRecording, crmUploadState, crmRunUploadQueue } from '../../services/crm-media.uts'
 import { visitToday, visitReadKey } from '../../services/visits.uts'
 import { visitReturn, visitReturnReady, returnToVisitStore, clearVisitReturn } from '../../services/visit-return.uts'
+import { openWorkVoiceEnrollment, takeEnrolledAction } from '../../services/voice-profile.uts'
+import { apiErrorMessage } from '../../services/api.uts'
 import { attendance, refreshAttendance, punchAttendance, resumeAttendance, workDurationLabel, attendanceClock } from '../../services/attendance.uts'
 import { visitRefresh, VisitBoardRow, VisitPlanRow, visitNavigation, parseVisitBoardRow, loadVisitBoard, openVisitBoardRow, showVisitRecords } from '../../services/visit-workbench.uts'
 const today = ref(visitToday()); const planDate = ref(today.value); const clockLabel = ref('—')
@@ -61,11 +84,17 @@ const canResume = computed((): boolean => ready.value && attendance.day?.status 
 const finished = computed((): boolean => ready.value && attendance.day?.status == 'FINISHED')
 const checkedIn = computed((): boolean => ready.value && attendance.day != null)
 const working = computed((): boolean => ready.value && attendance.day?.status == 'ACTIVE')
-const canPunch = computed((): boolean => ready.value && (attendance.day == null || working.value) && !attendance.busy && hasPermission('sales:work-day:write'))
+const showPunch = computed((): boolean => ready.value && (attendance.day == null || working.value) && hasPermission('sales:work-day:write'))
+const canPunch = computed((): boolean => showPunch.value && !attendance.busy)
 const recording = computed((): boolean => crmRecording())
 const visitDisabled = computed((): boolean => active.value == null && !recording.value && (!canCreate.value || !working.value))
-const workStateLabel = computed((): string => !ready.value ? attendanceLoading.value ? '正在更新' : '状态待确认' : attendance.pending ? '待同步' : attendance.day?.status == 'MISSING_CHECK_OUT' ? '缺签退' : finished.value ? '已签退' : working.value ? '作业中' : '未签到')
-const punchLabel = computed((): string => attendance.busy ? attendance.phase : !ready.value ? '确认状态中' : !hasPermission('sales:work-day:write') ? '暂无打卡权限' : attendance.pending ? '重试打卡' : working.value ? '签退' : '签到')
+const workStateLabel = computed((): string => {
+  if (!ready.value) return attendanceLoading.value ? '正在更新' : '状态待确认'
+  if (attendance.pending) return finished.value ? '恢复作业待确认' : working.value ? '签退待确认' : '签到待确认'
+  if (attendance.day?.status == 'MISSING_CHECK_OUT') return '缺签退'
+  return finished.value ? '已签退' : working.value ? '作业中' : '未签到'
+})
+const punchLabel = computed((): string => attendance.busy ? '处理中' : (attendance.pending ? '重试' : '') + (working.value ? '签退' : '签到'))
 const workDuration = computed((): string => clockLabel.value.length > 0 ? workDurationLabel(attendance.day) : '—')
 const dayLabel = computed((): string => {
   const date = ready.value && attendance.businessDate.length > 0 ? attendance.businessDate : today.value
@@ -109,17 +138,24 @@ async function loadPlans(): Promise<void> {
   } catch (e) { if (version == planRequest && owner == visitReadKey()) planError.value = crmMessage(e) }
   finally { if (version == planRequest) plansLoading.value = false }
 }
-async function submitPunch(checkOut: boolean, owner: string): Promise<void> {
+function offerEnrollment(message: string, intent: string): void {
+  if (message != apiErrorMessage('SALES_VOICE_PROFILE_REQUIRED',409)) return
+  const owner = crmOwner()
+  uni.showModal({ title: '需要登记本人声音', content: '完成声音登记后将返回这里继续本次作业。', confirmText: '去登记',
+    success: (r) => { if (r.confirm && owner == crmOwner()) openWorkVoiceEnrollment(intent) } })
+}
+async function submitPunch(checkOut: boolean, owner: string, retake: boolean = false): Promise<void> {
   if (owner != crmOwner() || !canPunch.value) return
   attendanceError.value = ''; visitConflict.value = false
   if (checkOut && (active.value != null || crmRecording() || recording.value)) { visitConflict.value = true; return }
   try {
-    await punchAttendance(checkOut)
+    await punchAttendance(checkOut, retake)
     if (owner != crmOwner()) return
     ready.value = true; loadCurrentVisit(); if (!checkOut && visitReturnReady()) returnToVisitStore()
   } catch (e) {
     if (owner != crmOwner()) return
     attendanceError.value = crmMessage(e)
+    offerEnrollment(attendanceError.value, checkOut ? 'work-out' : 'work-in')
     if (attendanceError.value.includes('进行中的拜访') || attendanceError.value.includes('先完成当前拜访')) visitConflict.value = true
   }
 }
@@ -130,14 +166,19 @@ function punch(): void {
   if (active.value != null || crmRecording() || recording.value) { visitConflict.value = true; return }
   submitPunch(true, owner)
 }
-async function resumeWork(): Promise<void> {
+async function resumeWork(retake: boolean = false): Promise<void> {
   if (!canResume.value || attendance.busy) return
   const owner = crmOwner(); attendanceError.value = ''
   try {
-    await resumeAttendance(resumeReason.value)
+    await resumeAttendance(resumeReason.value, retake)
     if (owner != crmOwner()) return
     resumeOpen.value = false; resumeReason.value = ''; ready.value = true; loadCurrentVisit(); if (visitReturnReady()) returnToVisitStore()
-  } catch (e) { if (owner == crmOwner()) attendanceError.value = crmMessage(e) }
+   } catch (e) { if (owner == crmOwner()) { attendanceError.value = crmMessage(e); offerEnrollment(attendanceError.value,'work-resume') } }
+}
+function retakePhoto(): void {
+  if (!ready.value || !attendance.pendingPhoto || !attendance.pending || attendance.busy) return
+  if (finished.value) resumeWork(true)
+  else submitPunch(working.value, crmOwner(), true)
 }
 function history(): void { if (canReadHistory.value) showVisitRecords(today.value, today.value, 'all') }
 function fieldwork(): void { if (ready.value) uni.navigateTo({ url: '/pages/fieldwork/fieldwork?date=' + attendance.businessDate }) }
@@ -171,38 +212,61 @@ function actOnPlan(plan: VisitPlanRow): void {
 function choosePlanDay(e: UniPickerChangeEvent): void { planDate.value = e.detail.value as string; loadPlans() }
 function pending(): void { uni.navigateTo({ url: '/pages/visit-uploads/visit-uploads' }) }
 function updateClock(): void {
-  clockLabel.value = attendanceClock(new Date(Date.now() + attendance.serverOffset).toISOString())
-  if (ready.value && attendance.captureUntil > 0 && Date.now() + attendance.serverOffset >= attendance.captureUntil) { loadAttendance(); loadCurrentVisit() }
+  clearTimeout(timer)
+  if (!visible) return
+  const now = Date.now() + attendance.serverOffset
+  clockLabel.value = attendanceClock(new Date(now).toISOString())
+  timer = setTimeout(() => {
+    if (ready.value && attendance.captureUntil > 0 && Date.now() + attendance.serverOffset >= attendance.captureUntil) { loadAttendance(); loadCurrentVisit() }
+    updateClock()
+  }, 60000 - now % 60000)
 }
 function reset(): void { resumeOpen.value = false; resumeReason.value = '';  attendanceRequest++; activeRequest++; planRequest++; ready.value = false; attendanceLoading.value = false; attendanceError.value = ''; visitConflict.value = false; active.value = null; activeError.value = ''; plans.value = []; plansLoaded.value = false; plansLoading.value = false; planError.value = '' }
 onShow(() => {
   visible = true; if (!visitReturnReady()) clearVisitReturn(); if (!requireSession()) { reset(); return }
   const previousToday = today.value; today.value = visitToday(); if (planDate.value == previousToday) planDate.value = today.value
   if (navRevision != visitNavigation.revision) { navRevision = visitNavigation.revision; if (visitNavigation.tab == 'plans') planDate.value = visitNavigation.date }
-  visitConflict.value = false; loadAttendance(); loadCurrentVisit(); loadPlans(); updateClock(); clearInterval(timer); timer = setInterval(() => { updateClock() }, 30000)
+  visitConflict.value = false; loadAttendance().then(() => {
+    if (!visible) return
+    updateClock()
+    if (takeEnrolledAction('work-in')) submitPunch(false, crmOwner(), true)
+    else if (takeEnrolledAction('work-out')) submitPunch(true, crmOwner(), true)
+    else if (takeEnrolledAction('work-resume')) resumeWork(true)
+  }); loadCurrentVisit(); loadPlans(); updateClock()
 })
-onHide(() => { visible = false; clearInterval(timer) })
-onUnload(() => { visible = false; clearInterval(timer); reset() })
+onHide(() => { visible = false; clearTimeout(timer) })
+onUnload(() => { visible = false; clearTimeout(timer); reset() })
 watch((): string => visitReadKey(), () => { reset(); if (visible && requireSession()) { loadAttendance(); loadCurrentVisit(); loadPlans() } })
 watch((): number => visitRefresh.revision, (_revision: number) => { if (visible) loadCurrentVisit() })
 </script>
 <style>
 @import "../../styles/workbench-ui.css";
 @import "../../styles/visits.css";
-.v-history { flex-direction: row; align-items: center; min-height: 48px; padding-left: 8px; }
-.v-history-button { background-color: transparent; border-width: 0; margin: 0; padding: 0 0 0 6px; height: 48px; line-height: 48px; color: #252a31; font-size: 15px; }
-.v-day-label { color: #626970; font-size: 14px; line-height: 22px; }
-.v-attendance { padding-top: 20px; padding-bottom: 12px; }
-.v-attendance-heading { min-height: 44px; flex-direction: row; justify-content: center; align-items: center; margin-bottom: 12px; }
-.v-attendance-heading-finished { justify-content: space-between; }
+.v-work-page { padding-top: var(--uni-safe-area-inset-top); }
+.v-work-scroll { flex: 1; }
+.v-attendance-header { height: 82px; }
+.v-history { flex-direction: row; align-items: center; height: 48px; padding: 0 4px 0 8px; }
+.v-history-icon { width: 18px; height: 18px; margin-right: 6px; }
+.v-history-label { color: #454b52; font-size: 14px; }
+.v-day-label { color: #626970; font-size: 13px; line-height: 20px; }
+.v-attendance { padding-top: 4px; padding-bottom: 12px; }
+.v-attendance-heading { min-height: 36px; flex-direction: row; justify-content: center; align-items: center; margin-bottom: 12px; }
+.v-heading-with-time { justify-content: space-between; }
 .v-work-state { color: #252a31; font-size: 20px; line-height: 28px; font-weight: 600; }
 .v-work-duration { align-items: flex-end; margin-left: 16px; }
 .v-duration-value { color: #252a31; font-size: 20px; line-height: 28px; font-weight: 600; }
-.v-punch { width: 160px; height: 160px; align-self: center; position: relative; }
-.v-punch-button { width: 160px; height: 160px; border-radius: 80px; border-width: 0; margin: 0; padding: 48px 0 0; line-height: 30px; color: #ffffff; font-size: 22px; font-weight: 600; background-color: #c64c1c; }
+.v-punch { flex-direction: column; width: 144px; height: 144px; border-radius: 72px; align-self: center; align-items: center; justify-content: center; position: relative; }
+.v-punch-active { background-color: #c64c1c; }
 .v-punch-disabled { background-color: #c2a08f; }
-.v-punch-clock { position: absolute; top: 85px; left: 0; width: 160px; text-align: center; color: #ffffff; font-size: 19px; line-height: 28px; }
-.v-punch-finished { border-radius: 80px; background-color: #e2f5e9; align-items: center; justify-content: center; }
+.v-punch-title { color: #ffffff; font-size: 22px; line-height: 32px; font-weight: 600; }
+.v-punch-clock { color: #ffffff; font-size: 17px; line-height: 24px; margin-top: 6px; }
+.v-punch-button { position: absolute; top: 0; left: 0; width: 144px; height: 144px; border-radius: 72px; border-width: 0; margin: 0; padding: 0; background-color: transparent; }
+.v-punch-finished { background-color: #e2f5e9; }
+.v-punch-hint { margin-top: 8px; text-align: center; }
+.v-pending-note { margin-top: 16px; padding: 12px 14px; border-radius: 10px; background-color: #fff4ed; flex-direction: row; align-items: center; }
+.v-note-title { color: #593a29; font-size: 14px; line-height: 22px; font-weight: bold; }
+.v-retake { margin-left: 8px; min-width: 48px; padding: 12px 6px; }
+.v-punch-error { color: #b42318; font-size: 13px; line-height: 20px; margin-top: 6px; }
 .v-complete-icon { width: 38px; height: 38px; margin-bottom: 12px; }
 .v-complete-label { color: #2f7351; font-size: 18px; line-height: 26px; font-weight: 600; }
 .v-punch-times { margin-top: 22px; flex-direction: row; align-items: center; justify-content: center; }
@@ -219,9 +283,9 @@ watch((): number => visitRefresh.revision, (_revision: number) => { if (visible)
 .v-plan-calendar { width: 20px; height: 20px; margin-left: 8px; }
 .v-plan-complete { margin-left: 12px; color: #626970; font-size: 13px; line-height: 22px; }
 /* #ifdef APP-ANDROID */
-.v-work-state,.v-duration-value,.v-punch-button,.v-complete-label,.v-section-title,.v-main-action { font-family: sans-serif; }
+.v-work-state,.v-duration-value,.v-punch-title,.v-complete-label,.v-section-title,.v-main-action { font-family: sans-serif; }
 /* #endif */
 .v-resume-form { margin-top: 12px; padding: 14px; background-color: #f5f6f7; border-radius: 10px; }
 .v-resume-input { margin-top: 10px; padding: 10px; height: 90px; font-size: 13px; background-color: #ffffff; border-radius: 6px; color: #252a31; }
-.v-resume-submit { margin: 10px 0 0; padding: 0 18px; line-height: 40px; height: 40px; font-size: 13px; background-color: #2263d6; color: #ffffff; border-width: 0; border-radius: 8px; }
+.v-resume-submit { margin: 10px 0 0; padding: 0 12px; line-height: 48px; height: 48px; font-size: 15px; background-color: #c64c1c; color: #ffffff; border-width: 0; border-radius: 8px; }
 </style>
