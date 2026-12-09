@@ -38,6 +38,7 @@
           <text class="login-remember-text" @click="toggleRememberLogin">保持登录</text>
         </view>
       </checkbox-group>
+      <text v-if="session.loginNotice.length > 0 && errorText.length == 0" class="sw-secondary login-error">{{ session.loginNotice }}</text>
       <view v-if="errorText.length > 0" class="sw-error-panel login-error">
         <text class="sw-error">{{ errorText }}</text>
       </view>

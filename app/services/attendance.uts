@@ -1,3 +1,4 @@
+import { installInstanceId } from './workbench-installation.uts'
 import { reactive } from 'vue'
 import { capturePunchPhoto, punchPhotoPath, discardPunchPhoto } from './attendance-photo.uts'
 import { uploadFieldFile } from './field-media-upload.uts'
@@ -107,12 +108,6 @@ export function refreshAttendance(force: boolean = false): Promise<WorkDay | nul
   readPromise = pending
   return pending
 }
-function installInstanceId(): string {
-  // An install identifier is correlation evidence, not verified device attestation.
-  const key = 'rigour.field.install.v1'; const raw = uni.getStorageSync(key)
-  if (typeof raw == 'string' && (raw as string).length > 0) return raw as string
-  const id = 'app-' + crmId(); uni.setStorageSync(key, id); return id
-}
 async function performAttendance(checkOut: boolean, resumeReason: string | null, retake: boolean): Promise<WorkDay> {
   const resuming = resumeReason != null
   if (resuming && (resumeReason!.trim().length == 0 || resumeReason!.trim().length > 500)) throw new Error('请填写恢复作业原因（最多500字）')
@@ -154,7 +149,7 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null,
       const id = crmId()
       operationId = id
       const draftCommand = { idempotencyKey: id } as UTSJSONObject
-      if (!checkOut) draftCommand['clientInstanceId'] = installInstanceId()
+      draftCommand['clientInstanceId'] = installInstanceId()
       // #ifdef APP
       if (!checkOut) draftCommand['confirmedTrack'] = true
       // #endif

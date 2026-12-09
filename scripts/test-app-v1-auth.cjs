@@ -78,6 +78,7 @@ function fixture({ ios = false, android = !ios, supported = android || ios, meta
         url, data: form, native: true, success: ({ statusCode, data }) => done(statusCode, data),
       }),
     },
+    './workbench-installation.uts': { installInstanceId: () => 'app-crm-testphone-abcdef01' },
     './config.uts': config, './session.uts': sessionModule, './json.uts': parser,
     './secure-session.uts': {
       secureSessionSupported: () => supported,
@@ -158,6 +159,76 @@ function fixture({ ios = false, android = !ios, supported = android || ios, meta
     advance: amount => { now += amount }, failRandom: () => { randomFails = true },
   }
 }
+
+check('password change accepts the IAM empty 204 response and clears the local session', () => {
+  const f = fixture()
+  f.login()
+  f.api.changeCompanyPassword('Old!4927', 'New!4927', assert.fail)
+  const request = f.last('/api/v1/scdp/password')
+  assert.equal(request.url, f.env.gatewayOrigin + '/api/v1/scdp/password')
+  assert.equal(request.method, 'POST')
+  assert.equal(request.header.Authorization, 'Bearer fixture-access-1')
+  assert.deepEqual({ ...request.data }, { currentPassword: 'Old!4927', newPassword: 'New!4927' })
+  f.respond(request, '', 204)
+  assert.equal(f.session.authenticated, false)
+  f.performSecure('clear')
+  assert.equal(f.vault.value, null)
+  assert.equal(f.session.loginError, '')
+  assert.match(f.session.loginNotice, /新密码/)
+})
+
+check('an incorrect current password keeps the login and a network failure never replays the change', () => {
+  const f = fixture()
+  f.login()
+  const errors = []
+  const submit = () => f.api.changeCompanyPassword('Old!4927', 'New!4927', message => errors.push(message))
+  submit()
+  f.respond(f.last('/scdp/password'), { code: 'VALIDATION_FAILED', message: '原密码不正确' }, 400)
+  assert.equal(errors[0], '原密码不正确')
+  submit()
+  f.last('/scdp/password').fail({})
+  assert.match(errors[1], /未收到改密结果/)
+  assert.equal(f.requests.filter(r => r.url.endsWith('/scdp/password')).length, 2)
+  assert.equal(f.session.authenticated, true)
+})
+
+check('password form checks both entries, protects ongoing recordings and submits only once', () => {
+  const f = fixture()
+  f.login()
+  let recording = false
+  let unload
+  const source = fs.readFileSync(path.join(__dirname, '../app/pages/change-password/change-password.uvue'), 'utf8')
+    .split('<script setup lang="uts">')[1].split('</script>')[0]
+  const page = runModule(source + '\nexport { currentPassword, newPassword, confirmation, message, submit }', {
+    ref: value => ({ value }), onLoad() {}, onUnload: fn => { unload = fn },
+    require: name => ({
+      '../../services/auth.uts': f.api,
+      '../../services/session.uts': { requireSession: () => f.session.authenticated },
+      '../../services/crm-media.uts': { crmRecording: () => recording },
+    })[name],
+  })
+  page.currentPassword.value = 'Old!4927'
+  for (const [next, repeat, reason] of [
+    ['Too!2', 'Too!2', /长度/], ['NoDigits!', 'NoDigits!', /须含/],
+    ['Old!4927', 'Old!4927', /相同/], ['New!4927', 'New!4928', /不一致/],
+  ]) {
+    page.newPassword.value = next
+    page.confirmation.value = repeat
+    page.submit()
+    assert.match(page.message.value, reason)
+  }
+  page.confirmation.value = page.newPassword.value
+  recording = true
+  page.submit()
+  assert.match(page.message.value, /录音/)
+  assert.equal(f.last('/scdp/password'), undefined)
+  recording = false
+  page.submit()
+  page.submit()
+  assert.equal(f.requests.filter(r => r.url.endsWith('/scdp/password')).length, 1)
+  unload()
+  assert.deepEqual([page.currentPassword.value, page.newPassword.value, page.confirmation.value], ['', '', ''])
+})
 
 check('native lifecycle restores the company session on launch', () => {
   const app = fs.readFileSync(path.join(__dirname, '../app/App.uvue'), 'utf8')
@@ -296,7 +367,8 @@ check('native credentials use JSON with real S256 proof and independent cryptogr
   assert.equal(request.url, f.env.issuer + '/api/v1/auth/native-app/login')
   assert.equal(request.method, 'POST'); assert.equal(request.dataType, 'text'); assert.equal(request.timeout, 20000)
   assert.equal(request.header['Content-Type'], 'application/json')
-  assert.deepEqual(Object.keys(request.data).sort(), ['clientId', 'redirectUri', 'codeChallenge', 'codeChallengeMethod', 'state', 'username', 'password'].sort())
+  assert.deepEqual(Object.keys(request.data).sort(), ['clientId', 'redirectUri', 'codeChallenge', 'codeChallengeMethod', 'state', 'username', 'password', 'clientInstanceId'].sort())
+  assert.equal(request.data.clientInstanceId, 'app-crm-testphone-abcdef01')
   assert.equal(request.data.username, 'sales-user'); assert.equal(request.data.password, 'fixture password')
   assert.equal(request.data.clientId, f.env.clientId); assert.equal(request.data.redirectUri, f.env.redirectUri)
   assert.equal(request.data.codeChallengeMethod, 'S256'); assert.match(request.data.state, /^[A-Za-z0-9_-]{43}$/)
