@@ -1,0 +1,16 @@
+// Shared across sales accounts in this installation, including after signing out.
+export function installInstanceId(): string {
+  const key = 'rigour.field.install.v1'
+  try {
+    const saved = uni.getStorageSync(key)
+    if (typeof saved == 'string') {
+      const value = saved as string
+      if (/^app-crm-[0-9a-z]{1,16}-[0-9a-z]{1,32}$/.test(value)) return value
+    }
+    const id = 'app-crm-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 12) + Math.random().toString(36).substring(2, 12)
+    uni.setStorageSync(key, id)
+    return uni.getStorageSync(key) == id ? id : 'unavailable'
+  } catch (_) {
+    return 'unavailable'
+  }
+}

@@ -1,6 +1,7 @@
 // #ifdef APP-ANDROID || APP-IOS
 import { disarmWorkday, sendWorkdayIdentity } from '../uni_modules/rigour-location-service'
 // #endif
+import { installInstanceId } from './workbench-installation.uts'
 import { appEnvironment, environmentReady } from './config.uts'
 import { session, clearSession } from './session.uts'
 import { parseApiJson, rawJsonDataType } from './json.uts'
@@ -236,7 +237,7 @@ export function beginCompanyLogin(username: string, password: string, success: (
       header: { 'Content-Type': 'application/json', 'Accept-Language': 'zh-CN' },
       data: { clientId: appEnvironment.clientId, redirectUri: appEnvironment.redirectUri,
         codeChallenge: currentProof.challenge, codeChallengeMethod: 'S256', state: currentProof.state,
-        username: username.trim(), password },
+        username: username.trim(), password, clientInstanceId: installInstanceId() },
       success: (response) => {
         if (generation != current) return
         const body = response.data == null ? null : parseApiJson(response.data!)
@@ -371,6 +372,37 @@ export function ensureAccessToken(forceRefresh: boolean, success: (token: string
   waiters.push({ success, fail })
   rotateSession({ refreshToken, issuer: appEnvironment.issuer, clientId: appEnvironment.clientId,
     userId: session.userId, tenantId: session.tenantId }, generation, fromService)
+}
+
+export function changeCompanyPassword(currentPassword: string, newPassword: string, fail: (message: string) => void): void {
+  const current = generation
+  ensureAccessToken(false, (token: string) => {
+    if (generation != current) return
+    // A lost response can still mean the password changed. Never automatically resend passwords.
+    uni.request<string>({
+      url: appEnvironment.gatewayOrigin + '/api/v1/scdp/password', method: 'POST',
+      header: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+      data: { currentPassword, newPassword }, dataType: rawJsonDataType(), timeout: 20000,
+      success: (response) => {
+        if (generation != current) return
+        if (response.statusCode == 204) {
+          invalidateCompanySession('')
+          session.loginNotice = '密码已修改，请使用新密码重新登录。'
+          return
+        }
+        if (response.statusCode == 401) { invalidateCompanySession('登录已失效，请重新登录。'); return }
+        const body = response.data == null ? null : parseApiJson(response.data!)
+        if (response.statusCode == 400 && body?.getString('code') == 'VALIDATION_FAILED') {
+          fail(body?.getString('message') ?? '请检查原密码和新密码。'); return
+        }
+        if (response.statusCode == 429) { fail('尝试次数过多，请稍后再试。'); return }
+        fail('修改密码失败，请稍后重试。')
+      },
+      fail: (_) => {
+        if (generation == current) fail('未收到改密结果。请检查网络，如果原密码已不能登录，请使用新密码。')
+      }
+    })
+  }, fail)
 }
 
 export function restoreCompanySession(fromService: boolean = false): void {

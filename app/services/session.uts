@@ -16,6 +16,7 @@ export type SessionState = {
   restoring: boolean,
   refreshing: boolean,
   recoveryPending: boolean,
+  loginNotice: string,
   loginError: string,
   logoutState: string,
   logoutError: string
@@ -25,7 +26,7 @@ export type SessionState = {
 export const session = reactive({
   authenticated: false, displayName: '', username: '', userId: '', tenantId: '',
   tenantName: '', roles: [] as string[], permissions: [] as string[], accessToken: '', expiresAt: 0, revision: 0,
-  tokenVersion: 0, restoring: false, refreshing: false, recoveryPending: false, loginError: '',
+  tokenVersion: 0, restoring: false, refreshing: false, recoveryPending: false, loginNotice: '', loginError: '',
   logoutState: 'idle', logoutError: ''
 } as SessionState)
 
@@ -45,6 +46,7 @@ export function clearSession(): void {
   session.restoring = false
   session.refreshing = false
   session.recoveryPending = false
+  session.loginNotice = ''
   session.loginError = ''
   session.logoutState = 'idle'
   session.logoutError = ''

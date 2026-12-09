@@ -12,6 +12,22 @@ function json(value) {
   Object.defineProperty(result,'getArray',{value:key=>Array.isArray(result[key])?result[key]:null})
   return result
 }
+function installation(storage) {
+  const source = fs.readFileSync(__dirname+'/../app/services/workbench-installation.uts','utf8')
+  const compiled = ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText
+  const sandbox = {exports:{},uni:{getStorageSync:key=>storage.get(key),setStorageSync:(key,value)=>storage.set(key,value)}}
+  vm.runInNewContext(compiled,sandbox)
+  return sandbox.exports
+}
+test('one installation number survives account changes and restarts; unavailable storage leaves work usable',()=>{
+  const store=new Map()
+  const id=installation(store).installInstanceId()
+  assert.match(id,/^app-crm-/)
+  assert.equal(installation(store).installInstanceId(),id)
+  assert.notEqual(installation(new Map()).installInstanceId(),id)
+  assert.equal(installation({get(){throw Error('storage')}}).installInstanceId(),'unavailable')
+})
+const installationStores = new WeakMap()
 let requestSequence=0
 const day = status => ({id:'day', status, businessDate:'2026-11-12', checkedInAt:'2026-11-12T01:00:00Z', locationSessionId:'segment',totalWorkMinutes:0,workPeriods:[]})
 function fixture(storage = new Map(), photo = {}) {
@@ -20,7 +36,10 @@ function fixture(storage = new Map(), photo = {}) {
   let handler=()=>day('ACTIVE'); const writes=[]; let permission=true; let phoneDate='2026-11-12'
   const captures = [], uploads = [], deleted = []
   const diagnostics = []
+  if (!installationStores.has(storage)) installationStores.set(storage,new Map())
+  const device = installation(installationStores.get(storage))
   const modules={
+    './workbench-installation.uts': device,
     './work-diagnostics.uts':{recordWorkDiagnostic:(...event)=>diagnostics.push(event)},
     './work-diagnostic-reason.uts':{workDiagnosticReason:()=> 'UNKNOWN'},
     './attendance-photo.uts': {
@@ -85,6 +104,7 @@ test('failed check-in takes a new fix and a new command after server reconciliat
   assert.equal(first.api.attendance.pending,true);assert.equal(store.size,1)
   const restarted=fixture(store);restarted.respond((p,m)=>{if(m==='GET')return null;return day('ACTIVE')})
   await restarted.api.punchAttendance(false)
+  assert.equal(first.writes[0].body.clientInstanceId,restarted.writes[0].body.clientInstanceId)
   assert.notEqual(first.writes[0].body.idempotencyKey,restarted.writes[0].body.idempotencyKey);assert.equal(restarted.gps(),1);assert.equal(store.size,0)
 })
 test('already active sign-in and finished sign-out reconcile without a second write',async()=>{

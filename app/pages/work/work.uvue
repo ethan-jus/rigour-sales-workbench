@@ -17,6 +17,7 @@
     </template>
     <template v-else>
       <view class="me-row" @click="open('info')"><text class="me-label sw-grow">个人资料</text><image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
+      <view v-if="session.authenticated" class="me-row" hover-class="sw-pressed" @click="changePassword"><text class="me-label sw-grow">修改密码</text><image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
       <view class="me-row" @click="permissions"><text class="me-label sw-grow">应用权限</text><image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
       <view class="me-row" @click="open('about')"><text class="me-label sw-grow">关于销售工作台</text><image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
       <text class="me-note settings-note">退出后，本机草稿按账号保留。重新登录原账号可继续处理。</text>
@@ -37,6 +38,7 @@ const view = ref('account'); const appVersion = ref('—')
 const canReadSalesProfile = computed((): boolean => hasPermission('sales:context:read'))
 function retryProfile(): void { syncSalesProfile() }
 function login(): void { uni.navigateTo({ url: '/pages/login/login' }) }
+function changePassword(): void { uni.navigateTo({ url: '/pages/change-password/change-password' }) }
 function open(kind: string): void { uni.navigateTo({ url: '/pages/work/work?view=' + kind }) }
 function permissions(): void { uni.navigateTo({ url: '/pages/profile-help/profile-help?view=permissions' }) }
 function logout(): void {
