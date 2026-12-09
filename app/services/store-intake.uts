@@ -1,6 +1,7 @@
 import { crmCall, crmObject, crmMutation, crmId, crmOwner, CrmArea } from './crm.uts'
 import { invalidateCustomerCache } from './customer-cache.uts'
 import { requestDeviceLocation, DeviceLocation } from './location.uts'
+import { uploadFieldFile } from './field-media-upload.uts'
 import { nearbyDistanceText } from './customer-nearby.uts'
 
 export type IntakeType = { code: string, name: string, parent: string }
@@ -8,7 +9,7 @@ export type IntakeContext = { areas: CrmArea[], reason: string }
 export type IntakePoint = { longitude: number, latitude: number, area: string, address: string }
 export type IntakePoi = { id: string, name: string, address: string, phone: string, type: string, area: string, longitude: number, latitude: number }
 export type IntakeCandidate = { poi: IntakePoi, state: string, storeId: string, label: string, action: string, distance: string }
-export type StoreLead = { id: string, name: string, address: string, area: string, longitude: number, latitude: number, coordinateSystem: string, phone: string, type: string, status: string, statusLabel: string, submittedAt: string, reviewedAt: string, reason: string, storeId: string, revision: number }
+export type StoreLead = { hasStorefrontPhoto: boolean, id: string, name: string, address: string, area: string, longitude: number, latitude: number, coordinateSystem: string, phone: string, type: string, status: string, statusLabel: string, submittedAt: string, reviewedAt: string, reason: string, storeId: string, revision: number }
 export type LeadPage = { items: StoreLead[], total: number }
 export type LeadDraft = { name: string, address: string, areaCode: string, longitude: number, latitude: number, coordinateSystem: string, publicPhone: string | null, storeTypeCode: string }
 function requiredString(row: UTSJSONObject, key: string): string {
@@ -55,10 +56,13 @@ export async function intakeResolve(longitude: number, latitude: number, system:
 }
 export async function intakeDevicePoint(): Promise<IntakePoint> {
   const account = crmOwner()
-  const location = await new Promise<DeviceLocation>((resolve, reject) => requestDeviceLocation((p: DeviceLocation) => resolve(p), (message: string) => reject(new Error(message)), 3000))
+  const location = await new Promise<DeviceLocation>((resolve, reject) => requestDeviceLocation((p: DeviceLocation) => resolve(p), (message: string) => reject(new Error(message)), 15000, 200))
   if (account != crmOwner()) throw new Error('账号已变更，请重新进入')
   if (location.accuracy != null && location.accuracy! > 200) throw new Error('定位精度不足，请到开阔位置重试')
-  return await intakeResolve(location.longitude, location.latitude, 'WGS84')
+  const point = await intakeResolve(location.longitude, location.latitude, 'WGS84')
+  if (account != crmOwner()) throw new Error('账号已变更，请重新进入')
+  if (!Number.isFinite(location.observedAt) || location.observedAt < location.requestedAt || Date.now() - location.observedAt > 30000 || location.observedAt > Date.now()) throw new Error('定位已过期，请重新定位')
+  return point
 }
 export async function intakeAdmit(poi: string): Promise<string> {
   return requiredString(crmObject(await crmMutation('/crm/stores/intake/amap', 'POST', { poiId: poi } as UTSJSONObject)), 'storeId')
@@ -69,7 +73,7 @@ export function openIntakeStore(id: string, source: string, admitted: boolean): 
 export function parseStoreLead(row: UTSJSONObject): StoreLead {
   const status = requiredString(row, 'status')
   if (!['PENDING_REVIEW', 'APPROVED', 'REJECTED'].includes(status)) throw new Error('提报状态不完整，请刷新')
-  return { id: requiredString(row, 'id'), name: requiredString(row, 'name'), address: requiredString(row, 'address'), area: requiredString(row, 'areaCode'), longitude: coordinate(row, 'longitude', 180), latitude: coordinate(row, 'latitude', 90), coordinateSystem: requiredString(row, 'coordinateSystem'), phone: row.getString('publicPhone') ?? '', type: row.getString('storeTypeCode') ?? '', status: status, statusLabel: status == 'APPROVED' ? '已入库' : status == 'REJECTED' ? '已退回' : '待审核', submittedAt: row.getString('submittedAt') ?? '', reviewedAt: row.getString('reviewedAt') ?? '', reason: row.getString('reviewReason') ?? '', storeId: row.getString('resultStoreId') ?? '', revision: row.getNumber('revision') ?? 0 } as StoreLead
+  return { hasStorefrontPhoto: row.getBoolean('hasStorefrontPhoto') ?? false, id: requiredString(row, 'id'), name: requiredString(row, 'name'), address: requiredString(row, 'address'), area: requiredString(row, 'areaCode'), longitude: coordinate(row, 'longitude', 180), latitude: coordinate(row, 'latitude', 90), coordinateSystem: requiredString(row, 'coordinateSystem'), phone: row.getString('publicPhone') ?? '', type: row.getString('storeTypeCode') ?? '', status: status, statusLabel: status == 'APPROVED' ? '已入库' : status == 'REJECTED' ? '已退回' : '待审核', submittedAt: row.getString('submittedAt') ?? '', reviewedAt: row.getString('reviewedAt') ?? '', reason: row.getString('reviewReason') ?? '', storeId: row.getString('resultStoreId') ?? '', revision: row.getNumber('revision') ?? 0 } as StoreLead
 }
 export async function intakeLeads(page: number, status: string): Promise<LeadPage> {
   const data = crmObject(await crmCall('/crm/stores/leads?review=false&page=' + page.toString() + '&size=20&status=' + status)); const rows = data.getArray<UTSJSONObject>('items'); const total = data.getNumber('total')
@@ -78,12 +82,17 @@ export async function intakeLeads(page: number, status: string): Promise<LeadPag
 }
 export async function intakeLead(id: string): Promise<StoreLead> { return parseStoreLead(crmObject(await crmCall('/crm/stores/leads/' + encodeURIComponent(id)))) }
 const leadRequests = new Map<string, string>(); let leadOwner = ''
-export async function intakeSubmit(draft: LeadDraft, id: string, revision: number): Promise<StoreLead> {
+export async function intakeSubmit(draft: LeadDraft, id: string, revision: number, photoPath: string = '', removeSavedPhoto: boolean = false): Promise<StoreLead> {
   const account = crmOwner(); if (leadOwner != account) { leadRequests.clear(); leadOwner = account }
-  const memo = id + ':' + revision.toString() + ':' + JSON.stringify(draft)
+  const clearPhoto = id.length > 0 && photoPath.length == 0 && removeSavedPhoto
+  const memo = id + ':' + revision.toString() + ':' + JSON.stringify(draft) + ':' + photoPath + ':' + clearPhoto.toString()
   const request = leadRequests.get(memo) ?? crmId(); leadRequests.set(memo, request)
   const proposal = JSON.parse<UTSJSONObject>(JSON.stringify(draft))!; proposal['requestId'] = request
-  const data = crmObject(await crmCall('/crm/stores/leads' + (id.length > 0 ? '/' + id : ''), id.length > 0 ? 'PUT' : 'POST', id.length > 0 ? { revision: revision, proposal: proposal } as UTSJSONObject : proposal))
+  const path = '/crm/stores/leads' + (id.length > 0 ? '/' + id : '')
+  const command = id.length > 0 ? { revision: revision, proposal: proposal } as UTSJSONObject : proposal
+  const data = photoPath.length > 0
+    ? await uploadFieldFile(path + '/with-photo', photoPath, { command: JSON.stringify(command) } as UTSJSONObject)
+    : crmObject(await crmCall(clearPhoto ? path + '/without-photo' : path, id.length > 0 ? 'PUT' : 'POST', command))
   const result = parseStoreLead(data); leadRequests.delete(memo); invalidateCustomerCache(); return result
 }
 // A short-lived navigation payload; no customer details persist across an account switch.

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Apply the local HBuilderX 5.26 compatibility fixes for Xcode 27; never publish."""
+"""Check the pinned local iOS toolchain and refresh mismatched simulator caches; never publish."""
+import argparse
 import hashlib
 import os
 from pathlib import Path
 import plistlib
 import subprocess
+import shutil
+import time
 
 
 LINKER_OLD = "if ((0, tools_1.xcodeVersionBigThan)(const_1.xcode_15_0_0) == true) {"
@@ -28,18 +31,37 @@ def patched_bytes(original, old, new):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--simulator-arch', choices=['x86_64', 'arm64'])
+    args = parser.parse_args()
     cli = Path(os.environ.get('HBUILDERX_CLI', '/Applications/HBuilderX.app/Contents/MacOS/cli'))
     contents = cli.parent.parent
     version = plistlib.loads((contents / 'Info.plist').read_bytes())['CFBundleShortVersionString']
     xcode = subprocess.check_output(['xcodebuild', '-version'], text=True).splitlines()[0]
     pod = subprocess.check_output(['bash', '--login', '-c', 'pod --version'], text=True).strip()
     print(f'HBuilderX {version}; {xcode}; CocoaPods {pod}')
+    root = contents / 'HBuilderX/plugins/uts-development-ios/dependences/buildFramework'
+    if version == '5.38.2026113003':
+        # 5.38 removed ld64 and aligns pod deployment targets itself. Its extracted
+        # framework cache is still keyed only by version, not simulator architecture.
+        cache = root / 'template/xcode_uts_template_x/dependencies/simulator'
+        binary = cache / 'DCloudUTSExtAPI.framework/DCloudUTSExtAPI'
+        if args.simulator_arch and binary.exists():
+            architectures = subprocess.check_output(['lipo', '-archs', str(binary)], text=True).split()
+            if args.simulator_arch not in architectures:
+                backup = Path.home() / '.cache/rigour-app-toolchain' / ('ios-5.38-' + str(time.time_ns()))
+                backup.mkdir(parents=True)
+                shutil.move(str(cache), str(backup / 'frameworks'))
+                project_cache = Path(__file__).resolve().parents[1] / 'app/unpackage/cache/uts_standard_simulator'
+                if project_cache.exists(): shutil.move(str(project_cache), str(backup / 'plugins'))
+                print(f'模拟器架构切换为 {args.simulator_arch}；旧缓存已备份至 {backup}')
+        print('5.38 官方链接与 CocoaPods 修复已包含，无需应用 5.26 补丁。')
+        return
     if int(xcode.split()[1].split('.')[0]) < 27:
         print('Xcode < 27，无需此兼容修复。')
         return
     if version != '5.26.2026091802':
         raise RuntimeError('仅适用于项目已验证的 HBuilderX 5.26.2026091802。')
-    root = contents / 'HBuilderX/plugins/uts-development-ios/dependences/buildFramework'
     changes = []
     for name, old, new in [('xcode_buildsetting.js', LINKER_OLD, LINKER_NEW), ('cocoapods.js', PODS_OLD, PODS_NEW)]:
         path = root / name

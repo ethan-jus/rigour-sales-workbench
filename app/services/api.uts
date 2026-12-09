@@ -1,9 +1,10 @@
-import { workLocationIssue } from './location.uts'
+import { workPermissionIssue } from './location.uts'
 import { session } from './session.uts'
-import { ensureAccessToken, invalidateCompanySession } from './auth.uts'
+import { ensureAccessToken } from './auth.uts'
 import { appEnvironment, environmentReady, workbenchPlatform } from './config.uts'
 import { invalidateHomeCache } from './home-cache.uts'
 import { parseApiJson, rawJsonDataType } from './json.uts'
+import { reportWorkRequest } from './work-request-diagnostics.uts'
 
 export function apiErrorMessage(code: string, status: number): string {
   if (status == 401) return '登录已失效，请重新登录公司账号。'
@@ -13,10 +14,11 @@ export function apiErrorMessage(code: string, status: number): string {
     return '暂无此功能或数据的权限，请联系管理员。'
   }
   if (status == 409) {
-    if (code == 'SALES_VOICE_PROFILE_REQUIRED') return '开始拜访前请先登记本人声音'
+    if (code == 'SALES_VOICE_PROFILE_REQUIRED') return '请先登记本人声音，再继续外勤作业'
     if (code == 'LOCATION_ACCURACY_INSUFFICIENT') return '当前定位精度不满足拜访规则，请到开阔处重新定位。'
     if (code == 'SALES_VISIT_OUTSIDE_RADIUS') return '当前位置不在门店允许的范围内，请重新定位离店。'
     if (code == 'CRM_STORE_VISIT_OUTSIDE_RADIUS') return '请到店后再开始拜访'
+    if (code == 'CRM_STORE_OWNERSHIP_CHANGED') return '门店归属已变化，请刷新客户状态。'
     if (code == 'SALES_EMPLOYEE_BINDING_CONFLICT') return '公司员工信息与已有销售档案不一致，请联系管理员核对。'
     if (code == 'SALES_POLICY_NOT_FOUND') return '尚未配置生效的销售外勤规则，请联系管理员。'
     if (code == 'SALES_VISIT_POLICY_NOT_FOUND') return '尚未配置生效的拜访规则，请联系管理员。'
@@ -32,6 +34,7 @@ export function apiErrorMessage(code: string, status: number): string {
 
 // These two server contracts contain intentional business feedback; framework/unknown errors use local text.
 export function apiResponseErrorMessage(code: string, status: number, response: UTSJSONObject | null): string {
+  if (status == 400 && code == 'BAD_REQUEST' && response?.getString('message') == '定位点不在原作业时段内') return '定位点不在原作业时段内'
   if ((code == 'VALIDATION_FAILED' && (status == 400 || status == 422)) || (code == 'CONFLICT' && status == 409)) {
     const message = response?.getString('message')?.trim() ?? ''
     if (message.length > 0 && message.length <= 200 && !message.includes('\n')) return message
@@ -55,18 +58,19 @@ function sendAuthenticatedRequest(path: string, method: string, body: UTSJSONObj
   const tokenVersion = session.tokenVersion
   const headers: UTSJSONObject = { 'Authorization': 'Bearer ' + token, 'Accept-Language': 'zh-CN', 'Content-Type': 'application/json' }
   const visitEntry = path == '/sales/work/store-visits' || path == '/sales/me/visits'
-  if (method == 'POST' && (visitEntry || path == '/sales/work-days/check-in' || (path.startsWith('/sales/work-days/') && path.endsWith('/resume')))) {
+  const workPunch = path == '/sales/work-days/check-in' || (path.startsWith('/sales/work-days/') && (path.endsWith('/resume') || path.endsWith('/check-out')))
+  const visitCheckout = path.startsWith('/sales/me/visits/') && (path.endsWith('/check-out') || (path.endsWith('/complete') && body?.getJSON('checkout') != null))
+  if (method == 'POST' && (visitEntry || workPunch || visitCheckout)) {
     const platform = workbenchPlatform()
     if (platform.length > 0) {
-      const issue = workLocationIssue()
+      const issue = workPermissionIssue()
       if (issue.length > 0) { fail(issue); return }
-      if (visitEntry && uni.getAppAuthorizeSetting().microphoneAuthorized != 'authorized') {
-        fail('请在系统设置中允许销售工作台使用麦克风，再开始拜访。'); return
-      }
       headers['X-Workbench-Platform'] = platform
       headers['X-Workbench-Build'] = uni.getAppBaseInfo().appVersionCode ?? ''
     }
   }
+  const reference = body == null ? null : body!['idempotencyKey'] ?? body!['requestId']
+  const operationId = typeof reference == 'string' ? reference as string : ''
   const startedAt = Date.now()
   uni.request<string>({
     url: appEnvironment.gatewayOrigin + '/api/v1' + path,
@@ -79,8 +83,8 @@ function sendAuthenticatedRequest(path: string, method: string, body: UTSJSONObj
       if (session.revision != revision) { fail('账号已变更，请重新加载。'); return }
       if (response.statusCode == 401) {
         if (retried) {
-          if (session.tokenVersion == tokenVersion) invalidateCompanySession(apiErrorMessage('', 401))
-          fail(apiErrorMessage('', 401))
+          reportWorkRequest(path, method, startedAt, 401, null, false, '', operationId)
+          fail('当前服务未接受本次授权，请稍后重试。')
           return
         }
         // An older in-flight request may return 401 after another request renewed the token.
@@ -92,17 +96,20 @@ function sendAuthenticatedRequest(path: string, method: string, body: UTSJSONObj
       const result = responseText == null ? null : parseApiJson(responseText)
       if (appEnvironment.environment == 'development') console.log('[DEV API] ' + method + ' ' + path.split('?')[0] + ' networkMs=' + (receivedAt - startedAt).toString() + ' parseMs=' + (Date.now() - receivedAt).toString() + ' chars=' + (responseText?.length ?? 0).toString())
       const code = result?.getString('code') ?? ''
+      reportWorkRequest(path, method, startedAt, response.statusCode, result,
+        response.statusCode >= 200 && response.statusCode < 300 && result != null && code == 'OK', '', operationId)
       if (response.statusCode < 200 || response.statusCode >= 300) {
         fail(apiResponseErrorMessage(code, response.statusCode, result))
         return
       }
       if (result == null) { fail('服务未返回有效数据，请重试。'); return }
       if (code.length > 0 && code != 'OK') { fail(apiResponseErrorMessage(code, response.statusCode, result)); return }
-      if (method != 'GET' && method != 'HEAD') invalidateHomeCache()
+      if (method != 'GET' && method != 'HEAD' && path != '/sales/me/work-diagnostics') invalidateHomeCache()
       success(result)
     },
     fail: (error) => {
       if (session.revision != revision) { fail('账号已变更，请重新加载。'); return }
+      reportWorkRequest(path, method, startedAt, 0, null, false, (error.errMsg ?? '').toLowerCase().includes('timeout') ? 'TIMEOUT' : 'NETWORK', operationId)
       fail((error.errMsg ?? '').toLowerCase().includes('timeout') ? '服务连接超时，请稍后重试。' : '网络连接失败，请检查移动数据或 Wi-Fi 后重试。')
     }
   })

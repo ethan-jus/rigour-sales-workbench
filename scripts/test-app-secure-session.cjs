@@ -201,7 +201,8 @@ test('tampered ciphertext and missing key fail closed with a fixed security mess
     else if (corrupt === 'envelope') f.files.set(filename, Buffer.from('invalid'))
     else { const parts = content.toString().split('\n'); const data = Buffer.from(parts[2], 'base64'); data[0] ^= 1; parts[2] = data.toString('base64'); f.files.set(filename, Buffer.from(parts.join('\n'))) }
     f.results.length = 0; f.api.readSecureSession(f.success, f.fail); f.drain()
-    assert.deepEqual(f.results, []); assert.deepEqual(f.errors, ['已保存的登录信息无法通过安全校验，请重新登录。'])
+    assert.deepEqual(f.results, []); assert.deepEqual(f.errors, ['暂时无法读取本机登录凭据，可重试恢复或切换账号。'])
+    assert.equal(f.files.size, 1)
   }
 })
 

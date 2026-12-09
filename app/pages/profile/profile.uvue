@@ -29,7 +29,7 @@
 import { session, hasPermission } from '../../services/session.uts'
 import { crmOwner } from '../../services/crm.uts'
 import { crmUploadState } from '../../services/crm-media.uts'
-import { readVoiceProfile } from '../../services/voice-profile.uts'
+import { readVoiceProfile, readVoiceEnrollment, voiceEnrollmentPending } from '../../services/voice-profile.uts'
 function openPay(): void { uni.navigateTo({ url: '/pages/pay-statement/pay-statement' }) }
 const canReadPay = computed((): boolean => hasPermission('hr:payroll:self'))
 const canRegisterVoice = computed((): boolean => hasPermission('sales:context:read') && hasPermission('sales:recording:own:write'))
@@ -37,22 +37,37 @@ const canReadFieldwork = computed((): boolean => hasPermission('sales:context:re
 const name = computed((): string => session.authenticated ? session.displayName : '欢迎使用')
 const initial = computed((): string => session.displayName.length > 0 ? session.displayName.substring(0, 1) : '我')
 const count = computed((): number => crmUploadState.pending)
-const voiceStatus = ref(''); let generation = 0
+const voiceStatus = ref(''); let generation = 0; let voiceTimer = 0
 function voice(): void { uni.navigateTo({ url: '/pages/voice-profile/voice-profile' }) }
 function uploads(): void { uni.navigateTo({ url: '/pages/visit-uploads/visit-uploads' }) }
 function fieldwork(): void { uni.navigateTo({ url: '/pages/fieldwork/fieldwork' }) }
 function settings(): void { uni.navigateTo({ url: '/pages/work/work?view=account' }) }
 function account(): void { uni.navigateTo({ url: session.authenticated ? '/pages/work/work?view=info' : '/pages/login/login' }) }
 function help(): void { uni.navigateTo({ url: '/pages/profile-help/profile-help' }) }
+function stopVoiceRefresh(): void { if (voiceTimer != 0) { clearTimeout(voiceTimer); voiceTimer = 0 } }
 async function refreshVoice(): Promise<void> {
-  const version = ++generation; const owner = crmOwner(); voiceStatus.value = ''
+  const version = ++generation; const owner = crmOwner()
+  stopVoiceRefresh()
   if (!canRegisterVoice.value) return
-  try { const result = await readVoiceProfile(); if (version == generation && owner == crmOwner()) voiceStatus.value = result.registered ? '已登记' : '未登记' }
-  catch (_) { if (version == generation && owner == crmOwner()) voiceStatus.value = '点击查看' }
+  try {
+    const task = await readVoiceEnrollment()
+    if (version != generation || owner != crmOwner()) return
+    if (voiceEnrollmentPending(task)) {
+      voiceStatus.value = '登记中'; voiceTimer = setTimeout(() => { refreshVoice() }, 5000); return
+    }
+    if (task.status == 'REJECTED') { voiceStatus.value = '需重录'; return }
+    const result = await readVoiceProfile()
+    if (version == generation && owner == crmOwner()) voiceStatus.value = result.registered ? '已登记' : '未登记'
+  }
+  catch (_) {
+    if (version != generation || owner != crmOwner()) return
+    if (voiceStatus.value == '登记中') voiceTimer = setTimeout(() => { refreshVoice() }, 5000)
+    else voiceStatus.value = '点击查看'
+  }
 }
 onShow(refreshVoice)
-onHide(() => { generation++ })
-watch((): string => crmOwner(), (_owner: string) => { generation++; voiceStatus.value = '' })
+onHide(() => { generation++; stopVoiceRefresh() })
+watch((): string => crmOwner(), (_owner: string) => { generation++; stopVoiceRefresh(); voiceStatus.value = '' })
 </script>
 <style>
 @import '../../styles/profile-ui.css';

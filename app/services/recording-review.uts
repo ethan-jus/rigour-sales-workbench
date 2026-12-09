@@ -1,18 +1,15 @@
 import { crmCall, crmObject, crmOwner, crmMessage } from './crm.uts'
-import { ensureAccessToken } from './auth.uts'
-import { session } from './session.uts'
-import { appEnvironment } from './config.uts'
-import { apiErrorMessage } from './api.uts'
+import { downloadPrivateFile, removeDownloadedFile } from './private-media.uts'
 export type TranscriptLine = { startMs: number, endMs: number, text: string, speaker: string, clock: string }
 export type ReviewClip = { id: string, index: number, durationMs: number, durationEstimated: boolean, status: string, statusLabel: string, transcript: string, lines: TranscriptLine[] }
-export type RecordingReview = { enabled: boolean, clips: ReviewClip[], analysisError: string }
+export type RecordingReview = { enabled: boolean, clips: ReviewClip[], analysisError: string, version: string, durationMs: number }
 export function recordingClock(ms: number): string { const seconds = Math.floor(Math.max(0, ms) / 1000); return Math.floor(seconds / 60).toString().padStart(2, '0') + ':' + (seconds % 60).toString().padStart(2, '0') }
 export function recordingSpeaker(id: number | null, speakers: UTSJSONObject[]): string {
-  if (id == null) return ''
+  if (id == null) return '待辨认'
   const found = speakers.find((speaker: UTSJSONObject): boolean => speaker.getNumber('id') == id)
-  return found?.getString('name') ?? ''
+  return found?.getString('name') ?? '待辨认'
 }
-function statusLabel(status: string): string { return status == 'SUCCEEDED' ? '已转写' : status == 'FAILED' ? '转写失败' : status == 'PROCESSING' ? '转写中' : status == 'PENDING' ? '待转写' : '暂无原文' }
+function statusLabel(status: string): string { return status == 'SUCCEEDED' ? '已转写' : status == 'FAILED' ? '转写失败' : status == 'CANCELLED' ? '拜访已取消，无需转写' : status == 'PROCESSING' ? '转写中' : status == 'PENDING' ? '待转写' : '暂无原文' }
 export async function readRecordingReview(visit: string): Promise<RecordingReview> {
   const owner = crmOwner()
   // Metadata failure is explicit. A failed ASR job is still a successful metadata response.
@@ -23,7 +20,16 @@ export async function readRecordingReview(visit: string): Promise<RecordingRevie
   const rows = (recordings['clips'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
   const speakers = (analysis['speakers'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
   const transcripts = (analysis['clips'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
-  const clips = rows.map((row: UTSJSONObject): ReviewClip => {
+  if (rows.length == 0) return { enabled: analysis.getBoolean('processingEnabled') ?? false, clips: [] as ReviewClip[], analysisError, version: '', durationMs: 0 } as RecordingReview
+  const playback = crmObject(await crmCall('/sales/me/visits/' + visit + '/recordings/playback'))
+  if (owner != crmOwner()) throw new Error('账号已变更')
+  const parts = playback.getArray<UTSJSONObject>('parts') ?? [] as UTSJSONObject[]
+  const version = playback.getString('version') ?? ''
+  const durationMs = playback.getNumber('durationMs') ?? 0
+  if (version.length != 64 || durationMs <= 0 || parts.length == 0) throw new Error('完整录音信息不完整，请刷新')
+  const clips = parts.map((part: UTSJSONObject, index: number): ReviewClip => {
+    const row = rows.find((item: UTSJSONObject): boolean => item.getString('clipId') == part.getString('clipId'))
+    if (row == null) throw new Error('录音资料已更新，请刷新')
     const id = row.getString('clipId') ?? ''
     if (id.length == 0) throw new Error('录音信息不完整')
     const result = transcripts.find((item: UTSJSONObject): boolean => item.getString('clipId') == id)
@@ -34,51 +40,28 @@ export async function readRecordingReview(visit: string): Promise<RecordingRevie
       const speaker = line.getNumber('speakerId')
       return { startMs: start, endMs: end, text: line.getString('text') ?? '', speaker: recordingSpeaker(speaker, speakers), clock: recordingClock(start) } as TranscriptLine
     })
-    if ((row.getNumber('durationMs') ?? 0) <= 0) throw new Error('录音时长信息不完整，请刷新')
+    if ((part.getNumber('durationMs') ?? 0) <= 0) throw new Error('录音时长信息不完整，请刷新')
     const status = result?.getString('status') ?? ''
-    return { id, index: row.getNumber('clipIndex') ?? 0, durationMs: row.getNumber('durationMs') ?? 0, durationEstimated: row.getBoolean('durationEstimated') ?? true, status, statusLabel: statusLabel(status), transcript: result?.getString('transcript') ?? '', lines } as ReviewClip
+    return { id, index, durationMs: part.getNumber('durationMs') ?? 0, durationEstimated: false, status, statusLabel: statusLabel(status), transcript: result?.getString('transcript') ?? '', lines } as ReviewClip
   })
   clips.sort((a: ReviewClip, b: ReviewClip): number => a.index - b.index)
-  return { enabled: analysis.getBoolean('processingEnabled') ?? false, clips, analysisError } as RecordingReview
-}
-export type RecordingPosition = { index: number, offsetMs: number, localMs: number }
-export function recordingDuration(clips: ReviewClip[]): number { return clips.reduce((total: number, clip: ReviewClip): number => total + clip.durationMs, 0) }
-export function recordingPosition(clips: ReviewClip[], positionMs: number): RecordingPosition | null {
-  if (clips.length == 0) return null
-  let offset = 0; const target = Math.max(0, positionMs)
-  for (let index = 0; index < clips.length; index++) {
-    const duration = clips[index].durationMs
-    if (target < offset + duration || index == clips.length - 1) return { index, offsetMs: offset, localMs: Math.min(duration, Math.max(0, target - offset)) } as RecordingPosition
-    offset += duration
-  }
-  return null
+  return { enabled: analysis.getBoolean('processingEnabled') ?? false, clips, analysisError, version, durationMs } as RecordingReview
 }
 export function recordingTranscript(clips: ReviewClip[]): TranscriptLine[] {
   const lines: TranscriptLine[] = []; let offset = 0
   for (const clip of clips) {
-    for (const line of clip.lines) lines.push({ startMs: offset + line.startMs, endMs: offset + line.endMs, text: line.text, speaker: line.speaker, clock: recordingClock(offset + line.startMs) } as TranscriptLine)
+    for (const line of clip.lines) {
+      if (line.startMs >= clip.durationMs) continue
+      lines.push({ startMs: offset + line.startMs, endMs: offset + Math.min(clip.durationMs, line.endMs), text: line.text, speaker: line.speaker, clock: recordingClock(offset + line.startMs) } as TranscriptLine)
+    }
+    if (clip.lines.length == 0 && clip.transcript.length > 0) lines.push({ startMs: offset, endMs: offset + clip.durationMs, text: clip.transcript, speaker: '待辨认', clock: recordingClock(offset) } as TranscriptLine)
     offset += clip.durationMs
   }
   return lines
 }
 export function removePlaybackFile(path: string): void {
-  if (path.length == 0) return
-  // #ifdef APP
-  uni.getFileSystemManager().unlink({ filePath: path, fail: (_) => {} })
-  // #endif
+  removeDownloadedFile(path)
 }
-function download(visit: string, clip: string, revision: number, renewed: boolean): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    ensureAccessToken(renewed, (token) => {
-      if (session.revision != revision) { reject(new Error('账号已变更')); return }
-      uni.downloadFile({ url: appEnvironment.gatewayOrigin + '/api/v1/sales/me/visits/' + visit + '/recordings/clips/' + clip + '/content', header: { Authorization: 'Bearer ' + token } as UTSJSONObject, timeout: 60000,
-        success: (response) => {
-          if (session.revision != revision) { removePlaybackFile(response.tempFilePath); reject(new Error('账号已变更')); return }
-          if (response.statusCode == 401 && !renewed) { removePlaybackFile(response.tempFilePath); download(visit, clip, revision, true).then(resolve).catch(reject); return }
-          if (response.statusCode != 200) { removePlaybackFile(response.tempFilePath); reject(new Error(apiErrorMessage('', response.statusCode))); return }
-          resolve(response.tempFilePath)
-        }, fail: (_) => reject(new Error('录音读取失败，请检查网络后重试')) })
-    }, (message) => reject(new Error(message)))
-  })
+export function downloadRecording(visit: string, clip: string): Promise<string> {
+  return downloadPrivateFile('/sales/me/visits/' + visit + '/recordings/playback/' + clip, '录音读取失败，请检查网络后重试')
 }
-export function downloadRecording(visit: string, clip: string): Promise<string> { return download(visit, clip, session.revision, false) }

@@ -1,45 +1,105 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),ts=require('typescript')
 const flush=()=>new Promise(setImmediate)
+const fieldworkModule={exports:{},require:()=>({}),Date}
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/services/visit-fieldwork.uts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,fieldworkModule)
+let commandSequence=0
 function fixture(storage=new Map()) {
- let owner='tenant:user';const calls=[],events=[],hooks={};let finish=async()=>{},photos=async()=>{},takePhoto=async()=>{}
- const modules={'../../services/attendance.uts':{attendance:{serverOffset:0}},
-  '../../services/crm.uts':{crmOwner:()=>owner,crmObject:r=>({getString:k=>r[k]??null}),crmMessage:e=>e.message,crmId:()=> 'completion-id',crmRecentVisitLocation:p=>p,crmCall:(url,method,body)=>new Promise((resolve,reject)=>calls.push({url,method,body,resolve,reject}))},
+ let owner='tenant:user';const calls=[],events=[],diagnostics=[],hooks={};let finish=async()=>{},photos=async()=>{},takePhoto=async()=>{}
+ const modules={'../../services/work-diagnostics.uts':{recordWorkDiagnostic:(action,stage,details)=>diagnostics.push({action,stage,...details})},
+  '../../services/work-diagnostic-reason.uts':{workDiagnosticReason:()=> 'LOCATION'},'../../services/location.uts':{workPermissionIssue:()=>'',workLocationIssue:()=>''},'../../services/voice-profile.uts':{takeEnrolledAction:()=>false},'../../services/attendance.uts':{attendance:{serverOffset:0},attendanceClock:date=>date.slice(11,16)},
+  '../../services/crm.uts':{workFixTimeoutReporter:()=>()=>{},crmOwner:()=>owner,crmObject:r=>({getString:k=>r[k]??null}),crmMessage:e=>e.message,crmId:()=> 'completion-'+(++commandSequence),crmLocation:async()=>{events.push('locate');return {longitude:120.1,latitude:30.2,accuracyMeters:10,source:'APP_NATIVE'}},crmRecentVisitLocation:p=>p?.location??null,crmLocationEvidence:async()=>{events.push('locate');return {observedAt:Date.now(),location:{longitude:120.1,latitude:30.2,accuracyMeters:10,source:'APP_NATIVE'}}},crmCall:(url,method,body)=>new Promise((resolve,reject)=>calls.push({url,method,body,resolve,reject}))},
   '../../services/visit-workbench.uts':{rememberVisitReceipt:()=>{}},
-  '../../services/customer-nearby.uts':{customerNearbyVisitLocation:()=>({longitude:120.1,latitude:30.2,accuracyMeters:10,source:'APP_NATIVE'}),customerNearbyLocation:()=>{throw Error('fresh cached point must be reused')}},
-  '../../services/crm-media.uts':{crmTakePhoto:()=>{events.push('camera');return takePhoto()},crmMediaOwner:()=>owner,crmFinishRecording:()=>{events.push('stop');return finish()},crmUploadPhotos:()=>{events.push('photos');return photos()},crmUpload:()=>{throw Error('completion must not wait for the audio upload queue')},crmCompleteRecording:()=>events.push('queue'),crmEndingVisit:()=>true,crmRecorder:{},crmRecording:()=>false,crmMedia:()=>({photos:[],recordings:[]})},
+  '../../services/customer-nearby.uts':{nearbyDistance:(lo,la,tl,ta)=>Math.hypot(lo-tl,la-ta)*111000,nearbyDistanceText:m=>Math.round(m)+'米'},
+  '../../services/crm-media.uts':{crmPhotoPending:p=>!p.uploaded&&!p.rejection&&p.captureSource!=='FILE_IMPORT',crmTakePhoto:()=>{events.push('camera');return takePhoto()},crmMediaOwner:()=>owner,crmFinishRecording:()=>{events.push('stop');return finish()},crmUploadPhotos:()=>{events.push('photos');return photos()},crmUpload:()=>{throw Error('completion must not wait for the audio upload queue')},crmCompleteRecording:()=>events.push('queue'),crmEndingVisit:()=>true,crmRecorder:{},crmRecording:()=>false,crmMedia:()=>({photos:[],recordings:[]})},
   '../../services/crm-departure.uts':{crmDeparture:{},stopCrmDeparture:()=>events.push('stop-monitor')},
-  '../../services/visit-fieldwork.uts':{emptyVisitFieldwork:()=>({}),visitFieldworkBody:d=>d,validateVisitFieldwork:()=>[],visitServerFieldError:m=>m==='请选择接待人'?{field:'contacts',message:m}:null},
+  '../../services/visit-fieldwork.uts':{...fieldworkModule.exports,visitFieldworkBody:d=>d,validateVisitFieldwork:()=>[],visitServerFieldError:m=>m==='请在门店补拍现场照片'?{field:'photos',message:m}:m==='请选择接待人'?{field:'contacts',message:m}:null},
   '../../services/visit-policy.uts':{emptyCaptureRules:()=>({maximumLocationAccuracyMeters:100})},
   '../../services/session.uts':{session:{authenticated:true}},'../../services/api.uts':{apiErrorMessage:code=>code},
   '../../services/customer-cache.uts':{invalidateCustomerCache:()=>events.push('invalidate')},'../../services/config.uts':{appEnvironment:{environment:'test'}}}
  const ctx={exports:{},require:n=>modules[n]??{},ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},nextTick:f=>f(),onBackPress:()=>{},onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,Promise,Error,Map,Date,console,setInterval,clearInterval,uni:{getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),showToast:v=>events.push(v.title),navigateBack:()=>events.push('back')}}
  const source=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
- vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; exports.api={takePhoto,photoCaptureActive,completeVisit,cancelVisit,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
- const a=ctx.exports.api;a.ready.value=true;a.status.value='CHECKED_IN';a.captureId.value='capture';a.photoCount.value=1;a.outcome.value='CONTACTED';a.fieldwork.value={businessStatus:'OPEN',nextAction:'PROPOSAL'}
- return{a,calls,events,storage,leave:()=>hooks.unload(),delayTakePhoto:f=>takePhoto=f,delayFinish:f=>finish=f,delayPhotos:f=>photos=f,switchOwner:()=>owner='other',invalid:()=>modules['../../services/visit-fieldwork.uts'].validateVisitFieldwork=()=>[{field:'contacts',message:'请选择接待人'}]}
+   + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings };'
+   + '\nexports.followup = { openFollowupDate, closeSheet, firstFollowupDay, followupPickerDay, followupDateLabel, chooseNextDate, clearFollowup };'
+ vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; exports.api={visibleAgain:()=>{pageVisible=true},distanceLabel,refreshVisitDistance,setDistanceTarget:(t)=>{distanceTarget=t},media,visiblePhotoCount,pendingMaterials,takePhoto,photoCaptureActive,completeVisit,cancelVisit,interruptVisit,permissionMessage,interrupted,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
+ const mediaModule = modules['../../services/crm-media.uts']
+ mediaModule.crmRefreshRecordingStatus = id => events.push('refresh microphone ' + id)
+ const a=ctx.exports.api;a.audio={ ...ctx.exports.audio, recorder: mediaModule.crmRecorder };a.ready.value=true;a.status.value='CHECKED_IN';a.captureId.value='capture';a.photoCount.value=1;a.outcome.value='CONTACTED';a.fieldwork.value={businessStatus:'OPEN',nextAction:'PROPOSAL'}
+ return{a,followup:ctx.exports.followup,calls,events,diagnostics,storage,hooks,evidenceWith:f=>modules['../../services/crm.uts'].crmLocationEvidence=f,validityWith:f=>modules['../../services/crm.uts'].crmRecentVisitLocation=f,locationWith:f=>modules['../../services/crm.uts'].crmLocationEvidence=async()=>({observedAt:Date.now(),location:await f()}),mediaWith:f=>modules['../../services/crm-media.uts'].crmMedia=f,revokeGps:()=>{const rules=modules['../../services/location.uts'];rules.workPermissionIssue=rules.workLocationIssue=()=>'定位未授权'},leave:()=>hooks.unload(),delayTakePhoto:f=>takePhoto=f,delayFinish:f=>finish=f,delayPhotos:f=>photos=f,switchOwner:()=>owner='other',invalid:()=>modules['../../services/visit-fieldwork.uts'].validateVisitFieldwork=()=>[{field:'contacts',message:'请选择接待人'}]}
 }
-test('complete prepares location, photos and recording concurrently, then sends one atomic command and blocks rapid taps',async()=>{
+test('optional follow-up picker opens at tomorrow without setting a date until confirmed',()=>{
+ const {a,followup,events}=fixture()
+ a.fieldwork.value.nextContactDate=''
+ followup.openFollowupDate()
+ const first=followup.firstFollowupDay.value
+ assert.equal(followup.followupPickerDay.value,first)
+ assert.equal(a.fieldwork.value.nextContactDate,'')
+ assert.equal(followup.followupDateLabel.value,'请选择（明天起）')
+ a.fieldwork.value.nextContactDate='1970-01-01'
+ assert.equal(followup.followupPickerDay.value,first)
+ assert.match(followup.followupDateLabel.value,/请重新选择/)
+ followup.chooseNextDate('1970-01-01')
+ assert.match(events.at(-1),/明天/)
+ followup.closeSheet()
+ followup.chooseNextDate(first)
+ assert.equal(a.fieldwork.value.nextContactDate,'1970-01-01')
+ followup.openFollowupDate()
+ followup.chooseNextDate(first)
+ assert.equal(a.fieldwork.value.nextContactDate,first)
+ followup.openFollowupDate()
+ followup.chooseNextDate('2098-04-10')
+ assert.equal(followup.followupPickerDay.value,'2098-04-10')
+ followup.clearFollowup()
+ assert.equal(a.fieldwork.value.nextContactDate,'')
+})
+test('visit recording shows the current input state and refreshes both measurements when opened', () => {
+  const {a, calls, events} = fixture()
+  const audio = a.audio
+  audio.rules.value.automaticRecording = true
+  audio.recordingProblem.value = '上次启动失败'
+  Object.assign(audio.recorder, {captureId: 'capture', owner: 'tenant:user', phase: 'starting', message: '正在连接麦克风'})
+  assert.equal(audio.recordingInterrupted.value, false)
+  assert.equal(audio.recordingNotice.value, '正在连接麦克风')
+  Object.assign(audio.recorder, {phase: 'interrupted', message: '麦克风被系统占用'})
+  assert.equal(audio.recordingInterrupted.value, true)
+  assert.equal(audio.recordingNotice.value, '麦克风被系统占用')
+  Object.assign(audio.recorder, {phase: 'recording', message: ''})
+  assert.equal(audio.recordingInterrupted.value, false)
+  assert.equal(audio.recordingNotice.value, '')
+  audio.openRecordings()
+  assert.ok(events.includes('refresh microphone capture'))
+  assert.equal(calls.at(-1).url, '/sales/me/visits/capture/recordings')
+})
+test('complete checks photos and location before stopping recording, then submits once despite rapid taps',async()=>{
  const f=fixture();let finish,photos;f.delayFinish(()=>new Promise(r=>finish=r));f.delayPhotos(()=>new Promise(r=>photos=r))
- const pending=f.a.completeVisit();await f.a.completeVisit();assert.deepEqual(f.events,['stop','photos']);assert.equal(f.calls.length,0)
- finish();await flush();assert.equal(f.calls.length,0);photos();await flush();assert.equal(f.calls.length,1);assert.equal(f.calls[0].url,'/sales/me/visits/capture/complete');assert.equal(f.calls[0].body.checkout.location.longitude,120.1)
+ const pending=f.a.completeVisit();await f.a.completeVisit();assert.deepEqual(f.events,['photos']);assert.equal(f.calls.length,0)
+ photos();await flush();assert.deepEqual(f.events,['photos','locate','stop']);assert.equal(f.calls.length,0);finish();await flush();assert.equal(f.calls.length,1);assert.equal(f.calls[0].url,'/sales/me/visits/capture/complete');assert.equal(f.calls[0].body.checkout.location.longitude,120.1)
  f.calls[0].resolve({});await pending;assert.equal(f.a.status.value,'CHECKED_OUT');assert.equal(f.a.busy.value,false);assert.equal(f.events.filter(v=>v==='back').length,1);assert.ok(f.events.includes('queue'))
 })
-test('uncertain submission preserves the exact command across page recreation without stopping or locating twice',async()=>{
- const f=fixture();const pending=f.a.completeVisit();await flush();const body=JSON.stringify(f.calls[0].body);f.calls[0].reject(Error('网络中断'));await pending
- assert.equal(f.a.submitted.value,false);assert.ok(!f.events.includes('back'))
- const retry=fixture(f.storage);retry.a.note.value='用户重进页面';const p=retry.a.completeVisit();await flush();assert.deepEqual(retry.events,[]);assert.equal(JSON.stringify(retry.calls[0].body),body)
- retry.calls[0].resolve({});await p;assert.equal(retry.storage.size,0)
+test('uncertain completion reconciles server state then replaces its old checkout fix and mutation identity',async()=>{
+ const f=fixture();const pending=f.a.completeVisit();await flush();const old=f.calls[0].body;f.calls[0].reject(Error('网络中断'));await pending
+ const retry=fixture(f.storage);retry.a.note.value='用户重进页面';const p=retry.a.completeVisit();await flush()
+ assert.deepEqual(retry.events,[]);assert.equal(retry.calls[0].url,'/sales/me/visits/capture');assert.equal(retry.calls[0].method,undefined)
+ retry.calls[0].resolve({status:'CHECKED_IN'});await flush()
+ assert.deepEqual(retry.events,['locate']);assert.notEqual(retry.calls[1].body.checkout.idempotencyKey,old.checkout.idempotencyKey)
+ assert.deepEqual(JSON.parse(JSON.stringify(retry.calls[1].body.result)),JSON.parse(JSON.stringify(old.result)))
+ retry.calls[1].resolve({});await p;assert.equal(retry.storage.size,0)
+})
+test('a confirmed checkout receipt is recovered without another checkout point or event',async()=>{
+ const f=fixture();const pending=f.a.completeVisit();await flush();f.calls[0].reject(Error('网络中断'));await pending
+ const retry=fixture(f.storage);const p=retry.a.completeVisit();await flush();retry.calls[0].resolve({status:'CHECKED_OUT'});await flush()
+ assert.deepEqual(retry.events,[]);assert.equal(retry.calls[1].body.checkout,null)
+ retry.calls[1].resolve({});await p;assert.equal(retry.a.submitted.value,true)
 })
 test('required-field rejection leaves form editable and focuses the exact field',async()=>{
  const f=fixture();f.invalid();await f.a.completeVisit();assert.equal(f.calls.length,0);assert.equal(f.a.fieldErrors.value[0].field,'contacts');assert.deepEqual(f.events,['请选择接待人'])
 })
-test('cancel ignores form requirements, stops recording, prevents duplicate requests and clears draft only after receipt',async()=>{
- const f=fixture();f.invalid();let finish;f.delayFinish(()=>new Promise(r=>finish=r));const p=f.a.cancelVisit();await f.a.cancelVisit();assert.deepEqual(f.events,['stop-monitor','stop']);assert.equal(f.calls.length,0)
+test('cancel ignores form requirements, stops recording, prevents duplicate requests and keeps the local draft',async()=>{
+ const f=fixture();f.invalid();let finish;f.delayFinish(()=>new Promise(r=>finish=r));const p=f.a.cancelVisit();await f.a.cancelVisit();assert.deepEqual(f.events,['stop']);assert.equal(f.calls.length,0)
  finish();await flush();assert.equal(f.calls[0].url,'/sales/me/visits/capture/cancel');f.calls[0].reject(Error('网络中断'));await p;assert.equal(f.a.submitted.value,false);assert.ok(!f.events.includes('back'))
  f.delayFinish(async()=>{});const retry=f.a.cancelVisit();await flush();f.calls[1].resolve({});await retry;assert.equal(f.a.status.value,'CANCELLED');assert.ok(f.events.includes('back'))
 })
 test('changing accounts during preparation does not submit old visit or clear the new account',async()=>{
- const f=fixture();let finish;f.delayFinish(()=>new Promise(r=>finish=r));const p=f.a.completeVisit();f.switchOwner();finish();await p;assert.equal(f.calls.length,0);assert.ok(!f.events.includes('invalidate'))
+ const f=fixture();let finish;f.delayFinish(()=>new Promise(r=>finish=r));const p=f.a.completeVisit();await flush();f.switchOwner();finish();await p;assert.equal(f.calls.length,0);assert.ok(!f.events.includes('invalidate'))
 })
 
 test('a late completion receipt clears the acknowledged command without navigating another page',async()=>{
@@ -57,6 +117,20 @@ test('photo button reports pending work, blocks duplicate taps and recovers afte
  f.delayTakePhoto(async()=>{});await f.a.takePhoto();assert.deepEqual(f.events,['camera','camera'])
  assert.equal(f.a.error.value,'');assert.equal(f.a.photoCaptureActive.value,false)
 })
+test('returning from the camera in either callback order never requests another fix',async()=>{
+ for(const returnsFirst of [true,false]){
+  const f=fixture();let done
+  f.a.distanceLabel.value='当前距门店约50米内 · 21:21'
+  f.a.setDistanceTarget({getNumber:()=>120})
+  f.delayTakePhoto(()=>new Promise(resolve=>done=resolve))
+  const pending=f.a.takePhoto();f.hooks.hide()
+  if(returnsFirst) f.hooks.show()
+  done();await pending
+  if(!returnsFirst) f.hooks.show()
+  f.hooks.hide()
+  assert.ok(!f.events.includes('locate'));assert.ok(!f.diagnostics.some(d=>d.action==='VISIT_DISTANCE'))
+ }
+})
 test('photo sync failure unlocks the current visit and allows a successful retry',async()=>{
  const f=fixture();f.delayPhotos(async()=>{throw Error('照片上传中断')})
  await f.a.completeVisit()
@@ -66,4 +140,109 @@ test('photo sync failure unlocks the current visit and allows a successful retry
  const retry=f.a.completeVisit();await flush()
  assert.equal(f.calls.length,1);f.calls[0].resolve({});await retry
  assert.equal(f.a.submitted.value,true)
+})
+
+test('permission loss permits exception closure despite pending local audio, preserving the draft and omitting a checkout point',async()=>{
+ const f=fixture();f.revokeGps();f.a.permissionMessage.value='定位未授权';f.delayFinish(async()=>{throw Error('录音保存待重试')})
+ const closing=f.a.interruptVisit();await f.a.interruptVisit();await flush()
+ assert.equal(f.calls.length,1);assert.equal(f.calls[0].url,'/sales/me/visits/capture/interrupt')
+ assert.deepEqual(Object.keys(f.calls[0].body),['reason'])
+ f.calls[0].resolve({checkedOutAt:'2026-12-03T03:01:00Z'});await closing
+ assert.equal(f.a.interrupted.value,true);assert.equal(f.a.submitted.value,true)
+ assert.ok([...f.storage.keys()].some(k=>k.includes('crm.result')));assert.ok(!f.events.includes('queue'))
+})
+
+test('an exceptional exit with microphone access lost obtains a new measured location',async()=>{
+ const f=fixture(); f.a.permissionMessage.value='麦克风未授权'
+ const closing=f.a.interruptVisit();await flush()
+ assert.equal(f.calls[0].body.location.longitude,120.1);assert.ok(Date.parse(f.calls[0].body.locationAt))
+ f.calls[0].resolve({});await closing
+})
+
+test('each resume or manual refresh measures again and a failed or old answer never displays the previous distance',async()=>{
+ const f=fixture(),point=(lng)=>({getNumber:k=>k==='longitude'?lng:30})
+ f.a.setDistanceTarget(point(120));const fixes=[]
+ f.locationWith(()=>new Promise((resolve,reject)=>fixes.push({resolve,reject})))
+ const first=f.a.refreshVisitDistance();fixes[0].resolve(point(120+149/111000));await first
+ assert.match(f.a.distanceLabel.value,/149米/)
+ const slow=f.a.refreshVisitDistance();assert.doesNotMatch(f.a.distanceLabel.value,/149米/)
+ f.hooks.hide()
+ const offscreen=f.a.refreshVisitDistance();await offscreen;assert.equal(fixes.length,2)
+ f.a.setDistanceTarget(point(120));f.a.visibleAgain()
+ const next=f.a.refreshVisitDistance();fixes[2].resolve(point(120+3110/111000));await next
+ fixes[1].resolve(point(120));await slow;assert.match(f.a.distanceLabel.value,/3110米/)
+ const retry=f.a.refreshVisitDistance();fixes[3].reject(Error('定位未取得'));await retry
+ assert.doesNotMatch(f.a.distanceLabel.value,/3110米|149米/);assert.match(f.a.distanceLabel.value,/未取得当前位置/)
+ f.a.status.value='CHECKED_OUT';await f.a.refreshVisitDistance();assert.equal(fixes.length,4)
+ const results=f.diagnostics.filter(e=>e.action==='VISIT_DISTANCE')
+ assert.deepEqual(results.map(e=>[e.stage,Math.round(e.distanceMeters??0)]),[['SUCCEEDED',149],['SUCCEEDED',3110],['FAILED',0]])
+ assert.ok(results.every(e=>e.visitId==='capture'));assert.equal(results[2].reason,'LOCATION')
+})
+test('a recovered local camera photo counts as pending until upload is confirmed',async()=>{
+ const f=fixture(),photo={id:'outside',uploaded:false,captureSource:'APP_CAMERA',rejection:null}
+ f.a.photoCount.value=0;f.a.media.value={photos:[photo],recordings:[]}
+ assert.equal(f.a.visiblePhotoCount.value,1);assert.equal(f.a.pendingMaterials.value,1)
+ f.mediaWith(()=>({photos:[{...photo,uploaded:true}],recordings:[]}))
+ const pending=f.a.completeVisit();await flush()
+ assert.equal(f.a.pendingMaterials.value,0);assert.ok(f.events.includes('stop'));assert.equal(f.calls.length,1)
+ f.calls[0].resolve({});await pending
+})
+
+test('location failure keeps the recorder active and the next completion takes the edited form and a new fix',async()=>{
+ const f=fixture();f.locationWith(async()=>{throw Error('定位精度不足')})
+ const attempt=f.a.completeVisit();await flush()
+ // An incorrect implementation may already have sent the command without waiting for the new point.
+ if(f.calls.length) f.calls[0].reject(Error('unexpected checkout'))
+ await attempt
+ assert.equal(f.calls.length,0);assert.ok(!f.events.includes('stop'));assert.match(f.a.error.value,/定位精度/)
+ f.a.note.value='现场补充后的内容';f.locationWith(async()=>({longitude:121,latitude:30,accuracyMeters:5,source:'APP_NATIVE'}))
+ const retry=f.a.completeVisit();await flush()
+ assert.equal(f.calls.length,1);assert.equal(f.calls[0].method,'POST')
+ assert.equal(f.calls[0].body.result.resultNote,'现场补充后的内容');assert.equal(f.calls[0].body.checkout.location.longitude,121)
+ f.calls[0].resolve({});await retry
+})
+
+test('if saving audio outlasts the checkout fix, completion requests a second one and sends its observation time',async()=>{
+ const f=fixture();let count=0
+ f.validityWith(point=>point?.location.longitude===121?point.location:null)
+ const observedAt=Date.now()-1200
+ f.evidenceWith(async()=>({observedAt,location:{longitude:120+count++,latitude:30,accuracyMeters:10,source:'APP_NATIVE'}}))
+ const action=f.a.completeVisit();await flush()
+ assert.equal(count,2)
+ assert.equal(f.calls[0].body.checkout.location.longitude,121)
+ assert.equal(f.calls[0].body.checkout.clientOccurredAt,new Date(observedAt).toISOString())
+ f.calls[0].resolve({});await action
+})
+test('cancel after a failed fresh fix closes once without reusing any previous coordinates',async()=>{
+ const f=fixture();f.locationWith(async()=>{throw Error('定位暂时不可用')})
+ const action=f.a.cancelVisit();await f.a.cancelVisit();await flush()
+ assert.equal(f.calls.length,1);assert.equal(f.calls[0].url,'/sales/me/visits/capture/cancel')
+ assert.deepEqual(Object.keys(f.calls[0].body),['reason'])
+ f.calls[0].resolve({});await action;assert.equal(f.a.status.value,'CANCELLED')
+})
+
+test('turning off GPS invalidates the visible distance and a late result cannot restore it',async()=>{
+ const f=fixture(),point=longitude=>({getNumber:key=>key==='longitude'?longitude:30})
+ f.a.setDistanceTarget(point(120));f.locationWith(async()=>point(120.001))
+ await f.a.refreshVisitDistance();assert.match(f.a.distanceLabel.value,/111米/)
+ f.revokeGps();await f.a.completeVisit()
+ assert.match(f.a.permissionMessage.value,/定位/);assert.doesNotMatch(f.a.distanceLabel.value,/111米/)
+ assert.equal(f.calls.length,0);assert.ok(!f.events.includes('stop'))
+ let delayed;f.locationWith(()=>new Promise(r=>{delayed=r}))
+ const earlier=f.a.refreshVisitDistance();await f.a.completeVisit()
+ if(delayed)delayed(point(120.004));await earlier
+ assert.doesNotMatch(f.a.distanceLabel.value,/当前距门店/)
+})
+
+test('a failed checkout fix clears the previous distance and a successful retry displays the measured distance',async()=>{
+ const f=fixture(),point=longitude=>({getNumber:key=>key==='longitude'?longitude:30})
+ f.a.setDistanceTarget(point(120));f.locationWith(async()=>point(120.001))
+ await f.a.refreshVisitDistance();assert.match(f.a.distanceLabel.value,/111米/)
+ f.locationWith(async()=>{throw Error('未取得新位置')})
+ const attempt=f.a.completeVisit();await flush()
+ if(f.calls.length) f.calls[0].reject(Error('unexpected checkout'))
+ await attempt;assert.equal(f.calls.length,0);assert.doesNotMatch(f.a.distanceLabel.value,/111米/)
+ f.locationWith(async()=>point(120.02));const retry=f.a.completeVisit();await flush()
+ assert.match(f.a.distanceLabel.value,/2220米/);assert.equal(f.calls.length,1)
+ f.calls[0].resolve({});await retry
 })

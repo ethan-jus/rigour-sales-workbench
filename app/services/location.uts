@@ -1,4 +1,6 @@
-import { recentBackgroundLocation } from './background-location.uts'
+// #ifdef APP
+import { startFreshLocation, stopFreshLocation } from '../uni_modules/rigour-location-service'
+// #endif
 
 export type DeviceLocation = {
   latitude: number,
@@ -6,67 +8,183 @@ export type DeviceLocation = {
   accuracy: number | null,
   coordinateSystem: string,
   requestedAt: number,
+  observedAt: number,
   receivedAt: number
 }
 
-export function workLocationIssue(): string {
+// #ifdef APP-IOS
+import { systemLocationEnabled, requestFieldLocationUpgrade, requestFieldForeground } from '../uni_modules/rigour-location-service'
+// #endif
+// #ifdef APP
+import { fieldLocationScope } from '../uni_modules/rigour-location-service'
+// #endif
+export function workLocationScope(): string {
+  // #ifdef APP
+  try { return fieldLocationScope() } catch (_) { return 'unknown' }
+  // #endif
+  // #ifndef APP
+  return 'unknown'
+  // #endif
+}
+const backgroundIssue = '锁屏外勤需要后台定位，请在系统位置权限中选择「始终允许」。'
+export function openWorkPermissionSettings(): void {
+  // #ifdef APP
+  uni.openAppAuthorizeSetting({ fail: (_) => uni.showToast({title: '请到手机设置 → 销售工作台 → 权限', icon: 'none'}) })
+  // #endif
+}
+function requestBackgroundUpgrade(): void {
+  // #ifdef APP-IOS
+  if (workLocationScope() == 'foreground' && uni.getStorageSync('rigour.location.upgrade.requested') != 'yes') {
+    uni.setStorageSync('rigour.location.upgrade.requested','yes')
+    requestFieldLocationUpgrade()
+    return
+  }
+  // #endif
+  // #ifdef APP-ANDROID
+  if (parseInt(uni.getDeviceInfo().osVersion ?? '0') == 10) {
+    uni.requestSystemPermission({permissions: ['android.permission.ACCESS_BACKGROUND_LOCATION'],
+      success: (result) => { if (!result.grantedList.includes('android.permission.ACCESS_BACKGROUND_LOCATION')) openWorkPermissionSettings() },
+      fail: (_) => openWorkPermissionSettings()})
+    return
+  }
+  // #endif
+  openWorkPermissionSettings()
+}
+export function openWorkLocationSettings(afterPrompt: () => void): void {
+  // #ifdef APP-IOS
+  if (!deviceLocationServiceEnabled()) { uni.showModal({ title: '打开定位服务', content: '在 iPhone 设置 → 隐私与安全性 → 定位服务中打开总开关，然后返回重试。', showCancel: false }); return }
+  if (workLocationScope() == 'notDetermined') {
+    requestFieldForeground((scope: string) => { afterPrompt(); if (scope == 'foreground') requestBackgroundUpgrade() })
+    return
+  }
+  // #endif
+  openWorkPermissionSettings()
+}
+export async function requireWorkBackgroundLocation(): Promise<void> {
+  // #ifdef APP-IOS
+  if (!deviceLocationServiceEnabled()) throw new Error('请在 iPhone 设置 → 隐私与安全性 → 定位服务中打开总开关，然后重试。')
+  if (workLocationScope() == 'notDetermined') {
+    await new Promise<void>((resolve, _) => { requestFieldForeground((_scope: string) => resolve()) })
+  }
+  if (workLocationScope() == 'restricted') throw new Error('此 iPhone 限制了定位权限，请检查屏幕使用时间或设备管理设置。')
+  // #endif
+  return new Promise<void>((resolve, reject) => {
+    // #ifdef APP
+    if (workLocationScope() == 'always') { resolve(); return }
+    const issue = workLocationIssue()
+    uni.showModal({title: '开启外勤定位', content: issue.length > 0 ? issue : '签到后，锁屏或切换应用时仍需记录外勤轨迹；结束作业后停止采集。请将位置权限设为「始终允许」。',
+      confirmText: '去授权', cancelText: '暂不开启', success: (result) => {
+        if (result.confirm) { if (issue.length > 0) openWorkPermissionSettings(); else requestBackgroundUpgrade() }
+        reject(new Error(issue.length > 0 ? issue : backgroundIssue))
+      }, fail: (_) => reject(new Error(backgroundIssue))})
+    // #endif
+    // #ifndef APP
+    resolve()
+    // #endif
+  })
+}
+export function deviceLocationServiceEnabled(): boolean {
+  // #ifdef APP-IOS
+  return systemLocationEnabled()
+  // #endif
+  // #ifndef APP-IOS
+  return uni.getSystemSetting().locationEnabled
+  // #endif
+}
+export function workLocationIssue(confirmedOnly: boolean = false): string {
   // #ifdef APP
   try {
-    if (!uni.getSystemSetting().locationEnabled) return '请先打开手机的定位服务，再重试。'
-    if (uni.getAppAuthorizeSetting().locationAuthorized != 'authorized') return '请在系统设置中允许销售工作台使用位置，再重试。'
-  } catch (_) { return '暂时无法确认定位权限，请检查系统设置后重试。' }
+    if (!deviceLocationServiceEnabled()) return '请先打开手机的定位服务，再重试。'
+    // #ifdef APP-IOS
+    const scope = workLocationScope()
+    if (scope == 'restricted') return '此 iPhone 限制了定位权限，请检查屏幕使用时间或设备管理设置。'
+    if (scope == 'denied') return '请在系统设置中允许销售工作台使用位置，再重试。'
+    if (!confirmedOnly && scope == 'notDetermined') return '请在销售工作台内申请定位权限。'
+    // #endif
+    // #ifndef APP-IOS
+    const authorization = uni.getAppAuthorizeSetting().locationAuthorized
+    if (authorization == 'denied' || (!confirmedOnly && authorization != 'authorized')) return '请在系统设置中允许销售工作台使用位置，再重试。'
+    // #endif
+  } catch (_) { if (!confirmedOnly) return '暂时无法确认定位权限，请检查系统设置后重试。' }
   // #endif
   return ''
 }
 
-// requestedAt is the freshness baseline: native sample time for shared fixes,
-// request start for uni.getLocation, which does not expose the fix timestamp.
-export function requestDeviceLocation(success: (location: DeviceLocation) => void, fail: (message: string) => void, accuracyTimeoutMs: number = 12000): void {
+export function workPermissionIssue(): string {
+  const location = workLocationIssue()
+  if (location.length > 0) return location
   // #ifdef APP
-  const shared = recentBackgroundLocation()
-  if (shared != null && workLocationIssue().length == 0) {
-    success({ latitude: shared!.latitude, longitude: shared!.longitude, accuracy: shared!.accuracy,
-      coordinateSystem: 'WGS84', requestedAt: shared!.observedAt, receivedAt: Date.now() } as DeviceLocation)
-    return
-  }
+  if (workLocationScope() != 'always') return backgroundIssue
+  try {
+    if (uni.getAppAuthorizeSetting().microphoneAuthorized != 'authorized') return '请在系统设置中允许销售工作台使用麦克风，再重试。'
+  } catch (_) { return '暂时无法确认麦克风权限，请重试。' }
+  // #endif
+  return ''
+}
+
+let locationRequestSequence = 0
+// Action fixes are sampled after this request. Never relabel an OS cache with the current time.
+export function requestDeviceLocation(success: (location: DeviceLocation) => void, fail: (message: string) => void, accuracyTimeoutMs: number = 12000, maximumAccuracy: number | null = null, onTimeout: ((summary: UTSJSONObject) => void) | null = null): void {
+  // #ifdef APP
   const requestedAt = Date.now()
+  const key = 'fresh-location-' + (++locationRequestSequence).toString()
   let settled = false
-  const timeout = setTimeout(() => {
+  let timeout = 0
+  let candidates = 0
+  let latestTime: number | null = null
+  let bestAccuracy: number | null = null
+  let rejected = 'TIMEOUT'
+  const finishError = (message: string): void => {
     if (settled) return
-    settled = true
-    fail('定位超时，室内信号可能较弱，请到门口或开阔处重试。')
-  }, accuracyTimeoutMs + 12000)
-  uni.getLocation({
-    provider: 'system',
-    type: 'wgs84',
-    geocode: false,
-    isHighAccuracy: true,
-    highAccuracyExpireTime: accuracyTimeoutMs,
-    success: (result) => {
+    settled = true; clearTimeout(timeout); stopFreshLocation(key); fail(message)
+  }
+  const begin = (): void => {
+    if (settled) return
+    if (!deviceLocationServiceEnabled()) { finishError('请先打开手机的定位服务，再重试。'); return }
+    timeout = setTimeout(() => {
       if (settled) return
-      settled = true
-      clearTimeout(timeout)
-      if (!Number.isFinite(result.latitude) || !Number.isFinite(result.longitude) || Math.abs(result.latitude) > 90 || Math.abs(result.longitude) > 180) {
-        fail('定位服务返回了无效坐标，请重新定位。')
-        return
-      }
-      success({
-        latitude: result.latitude,
-        longitude: result.longitude,
-        accuracy: result.horizontalAccuracy > 0 ? result.horizontalAccuracy : Number.isFinite(result.accuracy) && result.accuracy > 0 ? result.accuracy : null,
-        coordinateSystem: 'WGS84',
-        requestedAt: requestedAt,
-        receivedAt: Date.now()
-      } as DeviceLocation)
-    },
-    fail: (error) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timeout)
-      const issue = workLocationIssue()
-      fail(issue.length > 0 ? issue : error.errCode == 1505600 || error.errMsg.toLowerCase().includes('timeout') ? '定位超时，室内信号可能较弱，请到门口或开阔处重试。' : '定位失败（' + error.errCode.toString() + '）：' + error.errMsg)
-    }
-  })
+      if (onTimeout != null) onTimeout!({ reason: rejected, count: candidates, requestedAt, sampledAt: latestTime, accuracyMeters: bestAccuracy, durationMs: Date.now() - requestedAt } as UTSJSONObject)
+      finishError('定位超时，未取得新的准确位置，请到门口或开阔处重试。')
+    }, Math.max(15000, accuracyTimeoutMs))
+    try {
+      startFreshLocation(key, (longitude: number, latitude: number, accuracy: number, observedAt: number) => {
+        const receivedAt = Date.now()
+        if (settled) return
+        candidates++
+        if (!Number.isFinite(observedAt) || observedAt <= 0 || observedAt > receivedAt || !Number.isFinite(longitude) || !Number.isFinite(latitude) || Math.abs(longitude) > 180 || Math.abs(latitude) > 90 || !Number.isFinite(accuracy) || accuracy <= 0) {
+          if (rejected == 'TIMEOUT') rejected = 'LOCATION_UNAVAILABLE'
+          return
+        }
+        if (observedAt < requestedAt || receivedAt - observedAt > 10000) {
+          if (rejected != 'ACCURACY' && (latestTime == null || observedAt > latestTime!)) {
+            rejected = 'STALE_FIX'; latestTime = observedAt; bestAccuracy = accuracy
+          }
+          return
+        }
+        if (maximumAccuracy != null && accuracy > maximumAccuracy!) {
+          if (rejected != 'ACCURACY' || bestAccuracy == null || accuracy < bestAccuracy!) {
+            rejected = 'ACCURACY'; latestTime = observedAt; bestAccuracy = accuracy
+          }
+          return
+        }
+        settled = true; clearTimeout(timeout); stopFreshLocation(key)
+        success({ latitude, longitude, accuracy, coordinateSystem: 'WGS84', requestedAt, observedAt, receivedAt } as DeviceLocation)
+      }, finishError)
+    } catch (_) { finishError('无法获取新位置，请检查定位权限后重试。') }
+  }
+  // #ifdef APP-ANDROID
+  uni.requestSystemPermission({ permissions: ['android.permission.ACCESS_COARSE_LOCATION', 'android.permission.ACCESS_FINE_LOCATION'],
+    success: (result) => { if (result.grantedList.includes('android.permission.ACCESS_FINE_LOCATION')) begin(); else finishError('请在系统设置中允许销售工作台使用精确位置，再重试。') },
+    fail: (_) => finishError('无法申请定位权限，请检查系统设置后重试。') })
+  // #endif
+  // #ifdef APP-HARMONY
+  uni.requestSystemPermission({ permissions: ['ohos.permission.APPROXIMATELY_LOCATION', 'ohos.permission.LOCATION'],
+    success: (result) => { if (result.grantedList.includes('ohos.permission.LOCATION')) begin(); else finishError('请在系统设置中允许销售工作台使用精确位置，再重试。') },
+    fail: (_) => finishError('无法申请定位权限，请检查系统设置后重试。') })
+  // #endif
+  // #ifndef APP-ANDROID || APP-HARMONY
+  begin()
+  // #endif
   // #endif
   // #ifndef APP
   fail('浏览器预览不执行原生定位，请安装三端测试包验证。')

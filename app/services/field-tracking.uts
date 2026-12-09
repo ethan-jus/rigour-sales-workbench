@@ -1,143 +1,84 @@
+import { recordWorkDiagnostic, setWorkDiagnosticNetwork } from './work-diagnostics.uts'
+import { workDiagnosticReason } from './work-diagnostic-reason.uts'
 import { reactive, watch } from 'vue'
+import { bindPermissionSession, observeFieldPermissions, flushPermissionReports } from './field-permissions.uts'
 import { workLocationIssue } from './location.uts'
 import { acquireBackgroundLocation, releaseBackgroundLocation, setFieldworkLocationIdle, BackgroundPoint } from './background-location.uts'
-import { attendance, refreshAttendance } from './attendance.uts'
-import { crmOwner, crmCall, crmObject, crmId, crmMessage } from './crm.uts'
+import { attendance, refreshAttendance, WorkDay } from './attendance.uts'
+import { crmOwner, crmId, crmMessage } from './crm.uts'
 import { session, hasPermission } from './session.uts'
-import { fieldStorageScope, readFieldValue, writeFieldValue, clearFieldValue, fieldStorageDurable } from './field-storage.uts'
-import { TrackMotion, RouteFix, motionMoving, motionStill, routeDistance } from './track-motion.uts'
+import { fieldStorageDurable, fieldStorageScope } from './field-storage.uts'
+import { TrackMotion, RouteFix, motionForSpeed, motionMoving, motionStill, motionUnknown, routeDistance } from './track-motion.uts'
 
-type TrackPoint = { id: string, longitude: number, latitude: number, accuracy: number, observedAt: string, source: string, routePath: string[] }
-type TrackBatch = { id: string, day: string, session: string, confirmedTrack: boolean, expiresAt: number, sealed: boolean, points: TrackPoint[], normalized: UTSJSONObject[] }
-type TrackQueue = { scope: string, owner: string, batches: TrackBatch[] }
-export type LocalTrackPoint = { id: string, day: string, session: string, confirmedTrack: boolean, longitude: number, latitude: number, accuracy: number, time: number, source: string, routePath: string[] }
-type TrackingState = { active: boolean, starting: boolean, message: string, lastPointAt: number, pendingPoints: number, localRevision: number, uploadRevision: number, uploadedDayId: string }
-export const fieldTracking = reactive({ active: false, starting: false, message: '', lastPointAt: 0, pendingPoints: 0, localRevision: 0, uploadRevision: 0, uploadedDayId: '' } as TrackingState)
-const queueKey = 'track:queue'
-const maxPointsPerBatch = 40
-const maxPendingPoints = 20000
-let queue: TrackQueue | null = null
-let recentlyUploaded = [] as LocalTrackPoint[]
-let opening: Promise<TrackQueue> | null = null
-let openingOwner = ''
-let writes: Promise<void> = Promise.resolve()
-let processing = false
+import { TrackPoint, TrackQueue, bindWorkdayQueue, flushWorkdayQueue, trackSync, appendTrackPoint, openTrackQueue, flushTrackQueue, resetTrackQueue, setTrackNetworkAvailable } from './field-track-queue.uts'
+
+// #ifdef APP-ANDROID
+import FieldLocationService from 'com.rigour.workbench.capture.FieldLocationService'
+import WorkdayDriver from 'com.rigour.workbench.capture.WorkdayDriver'
+import { setServiceLocation, setNativeLocationIdle } from './native-location.uts'
+// #endif
+// #ifdef APP-IOS
+import { armWorkday, disarmWorkday, savedWorkday, pendingWorkdayLeases, beginWorkdayWrite, endWorkdayWrite, workdayRows, acknowledgeWorkdayRow } from '../uni_modules/rigour-location-service'
+// #endif
+import { restoreCompanySession } from './auth.uts'
+import { connectWorkDiagnostics } from './work-diagnostic-transport.uts'
+
+type WorkdayLease = { scope: string, day: WorkDay, since: number, until: number, deadline: number, offset: number, sample: number, upload: number, accuracy: number | null }
+let nativeLease: WorkdayLease | null = null
+let sampleLease: WorkdayLease | null = null
+let savedPoint: TrackPoint | null = null
+let leaseRequest = ''
+let heartbeatAt = 0
+let restoreAt = 0
+let checkingWorkday = false
+let lastNativeSample = 0
+function samplingSeconds(): number { return sampleLease?.sample ?? attendance.sampleIntervalSeconds }
+function samplingAccuracy(): number | null { return sampleLease == null ? attendance.maximumAccuracyMeters : sampleLease!.accuracy }
+type TrackingState = { active: boolean, starting: boolean, waitingForFix: boolean, message: string }
+export const fieldTracking = reactive({ active: false, starting: false, waitingForFix: false, message: '' } as TrackingState)
+let lastPreciseAt = 0
+let lastPermissionFixAt = 0
 let started = false
 let generation = 0
-let timer = 0
 let lastSample = 0
 let lastNetworkSample = 0
+let lastAccurateSample = 0
 let activeSession = ''
 let activeOwner = ''
-let retryAfter = 0
-let uploadAt = 0
+let activeDayId = ''
 let locationRetryAt = 0
 let resumeRetryAt = 0
 let resumeRetryOwner = ''
-let networkAvailable = true
 const stationaryConfirmationMs = 60000
 const stationaryReportMs = 120000
 const maximumStationaryFixGapMs = 45000
 let stationaryAnchor: BackgroundPoint | null = null
+let quietOrigin: BackgroundPoint | null = null
+let outsideQuietSince = 0
 let lastObservation = 0
 let stationary = false
 const trackMotion = new TrackMotion()
 
 function activeIdentity(owner: string): boolean { return owner.length > 0 && owner == crmOwner() }
-function queueIndex(context: TrackQueue): UTSJSONObject {
-  return { batchIds: context.batches.map((batch: TrackBatch): string => batch.id) } as UTSJSONObject
-}
-function batchKey(id: string): string { return 'track:batch:' + id }
-function saveBatch(context: TrackQueue, batch: TrackBatch, added: boolean): Promise<void> {
-  const snapshot = JSON.parseObject(JSON.stringify(batch))!
-  const index = added ? queueIndex(context) : null
-  writes = writes.catch((_) => {}).then(async (): Promise<void> => {
-    await writeFieldValue(context.scope, batchKey(batch.id), snapshot)
-    if (index != null) await writeFieldValue(context.scope, queueKey, index!)
-  })
-  return writes
-}
-function removeAcknowledgedBatch(context: TrackQueue, batch: TrackBatch): Promise<void> {
-  context.batches = context.batches.filter((item: TrackBatch): boolean => item.id != batch.id)
-  const index = queueIndex(context)
-  writes = writes.catch((_) => {}).then(async (): Promise<void> => {
-    await writeFieldValue(context.scope, queueKey, index)
-    try { await clearFieldValue(context.scope, batchKey(batch.id)) } catch (_) {}
-  })
-  return writes
-}
-function updatePending(context: TrackQueue): void {
-  if (activeIdentity(context.owner)) fieldTracking.pendingPoints = context.batches.reduce((count: number, batch: TrackBatch): number => count + batch.points.length, 0)
-}
-function parseBatch(row: UTSJSONObject): TrackBatch {
-  const points = (row['points'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
-  const id = row.getString('id') ?? ''; const day = row.getString('day') ?? ''; const segment = row.getString('session') ?? ''
-  if (id.length == 0 || day.length == 0 || segment.length == 0) throw new Error('本机轨迹队列不完整，原记录已保留')
-  return {
-    id, day, session: segment, confirmedTrack: row.getBoolean('confirmedTrack') == true, expiresAt: row.getNumber('expiresAt') ?? 0, sealed: row.getBoolean('sealed') ?? false,
-    points: points.map((point: UTSJSONObject): TrackPoint => ({
-      id: point.getString('id') ?? '', longitude: point.getNumber('longitude') ?? 0, latitude: point.getNumber('latitude') ?? 0,
-      accuracy: point.getNumber('accuracy') ?? 0, observedAt: point.getString('observedAt') ?? '',
-      source: point.getString('source') ?? 'APP_LOCATION_CALLBACK', routePath: point.getArray<string>('routePath') ?? [] as string[]
-    } as TrackPoint)),
-    normalized: (row['normalized'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
-  } as TrackBatch
-}
-async function readBatches(scope: string): Promise<TrackBatch[]> {
-  const root = await readFieldValue(scope, queueKey)
-  if (root == null) return [] as TrackBatch[]
-  const ids = root!.getArray<string>('batchIds')
-  const batches = [] as TrackBatch[]
-  if (ids != null) {
-    for (const id of ids!) {
-      const raw = await readFieldValue(scope, batchKey(id))
-      if (raw == null) throw new Error('本机轨迹批次读取失败，原记录已保留')
-      batches.push(parseBatch(raw!))
-    }
-    return batches
-  }
-  // Move the previous encrypted queue into smaller encrypted records; commit the index last.
-  const old = root!.getArray<UTSJSONObject>('batches')
-  if (old == null) throw new Error('本机轨迹索引读取失败，原记录已保留')
-  for (const row of old!) {
-    const batch = parseBatch(row)
-    await writeFieldValue(scope, batchKey(batch.id), row)
-    batches.push(batch)
-  }
-  await writeFieldValue(scope, queueKey, { batchIds: batches.map((batch: TrackBatch): string => batch.id) } as UTSJSONObject)
-  return batches
-}
-function localBatchPoints(batch: TrackBatch): LocalTrackPoint[] {
-  return batch.points.map((point: TrackPoint): LocalTrackPoint => ({
-    id: point.id, day: batch.day, session: batch.session, confirmedTrack: batch.confirmedTrack,
-    longitude: point.longitude, latitude: point.latitude, accuracy: point.accuracy,
-    time: Date.parse(point.observedAt), source: point.source, routePath: point.routePath
-  } as LocalTrackPoint))
-}
-export function localTrackPoints(workDayId: string): LocalTrackPoint[] {
-  if (fieldTracking.localRevision == 0 || workDayId.length == 0 || !hasPermission('sales:track:own:read')) return [] as LocalTrackPoint[]
-  const current = queue
-  if (current == null || !activeIdentity(current!.owner)) return [] as LocalTrackPoint[]
-  const points = recentlyUploaded.filter((point: LocalTrackPoint): boolean => point.day == workDayId)
-  for (const batch of current!.batches) {
-    if (batch.day == workDayId) for (const point of localBatchPoints(batch)) points.push(point)
-  }
-  return points
-}
-function openQueue(owner: string): Promise<TrackQueue> {
-  if (queue != null && queue!.owner == owner) return Promise.resolve(queue!)
-  if (opening != null && openingOwner == owner) return opening!
-  const scope = fieldStorageScope(); openingOwner = owner
-  const request = readBatches(scope).then((batches: TrackBatch[]): TrackQueue => {
-    if (!activeIdentity(owner)) throw new Error('账号已变更')
-    const context = { scope, owner, batches } as TrackQueue
-    queue = context; updatePending(context); fieldTracking.localRevision++; return context
-  }).finally(() => { if (openingOwner == owner) { opening = null; openingOwner = '' } })
-  opening = request; return request
+function noteFixGap(until: number): void {
+  if (fieldTracking.waitingForFix || until - lastPreciseAt < 60000) return
+  fieldTracking.waitingForFix = true
+  recordWorkDiagnostic('TRACK_FIX_GAP', 'DETECTED', { workDayId: activeDayId, durationMs: until - lastPreciseAt } as UTSJSONObject)
 }
 export function stopFieldTracking(): void {
-  locationRetryAt = 0
-  generation++; lastSample = 0; lastNetworkSample = 0; activeSession = ''; activeOwner = ''; fieldTracking.active = false; fieldTracking.starting = false
+  if (fieldTracking.active && activeIdentity(activeOwner)) recordWorkDiagnostic('TRACK_SUBSCRIPTION', 'STOPPED', { workDayId: activeDayId } as UTSJSONObject)
+  // #ifdef APP-ANDROID
+  const context = UTSAndroid.getAppContext()
+  if (context != null) FieldLocationService.disarm(context)
+  // #endif
+  // #ifdef APP-IOS
+  disarmWorkday()
+  // #endif
+  leaseRequest = ''
+  activeDayId = ''
+  locationRetryAt = 0; lastPreciseAt = 0; lastPermissionFixAt = 0; fieldTracking.waitingForFix = false
+  generation++; lastAccurateSample = 0; lastSample = 0; lastNetworkSample = 0; activeSession = ''; activeOwner = ''; fieldTracking.active = false; fieldTracking.starting = false
+  quietOrigin = null; outsideQuietSince = 0
   stationaryAnchor = null; lastObservation = 0; stationary = false
   trackMotion.reset()
   releaseBackgroundLocation('fieldwork')
@@ -145,27 +86,226 @@ export function stopFieldTracking(): void {
 function setStationary(value: boolean): void {
   if (stationary == value) return
   stationary = value
+  // #ifdef APP-ANDROID
+  if (nativeLease != null) { setNativeLocationIdle(value, nativeLease!.day.confirmedTrack); return }
+  // #endif
   setFieldworkLocationIdle(value, attendance.day?.confirmedTrack == true)
 }
-function observeStationary(point: BackgroundPoint, confirmedTrack: boolean): void {
+function effectiveMotion(point: BackgroundPoint): number {
+  if (point.motion != motionStill || point.accuracy > 25 || (!point.gps && point.fused != true)) {
+    quietOrigin = null; outsideQuietSince = 0
+    return point.motion
+  }
+  const origin = quietOrigin
+  if (origin == null || point.observedAt - lastObservation > maximumStationaryFixGapMs) {
+    quietOrigin = point; outsideQuietSince = 0
+    return motionStill
+  }
+  // A quiet handset on a moving vehicle is not proof that the vehicle is stationary.
+  const distance = routeDistance(origin.latitude, origin.longitude, point.latitude, point.longitude)
+  if (distance <= Math.max(65, 3 * (origin.accuracy + point.accuracy))) { outsideQuietSince = 0; return motionStill }
+  if (outsideQuietSince == 0) outsideQuietSince = point.observedAt
+  if (point.observedAt - outsideQuietSince < samplingSeconds() * 1000) return motionStill
+  return motionUnknown
+}
+function observeStationary(point: BackgroundPoint, confirmedTrack: boolean, motion: number): void {
   const continuous = point.observedAt - lastObservation <= maximumStationaryFixGapMs
   lastObservation = point.observedAt
-  const usableGps = point.gps && point.accuracy <= 25
+  const usableGps = point.accuracy <= 25
   const anchor = stationaryAnchor
-  if (!usableGps || !continuous || anchor == null || (confirmedTrack && point.motion == motionMoving)) {
+  if (!usableGps || !continuous || anchor == null || (confirmedTrack && motion == motionMoving)) {
     stationaryAnchor = usableGps ? point : null
     setStationary(false)
     return
   }
   const separation = routeDistance(anchor.latitude, anchor.longitude, point.latitude, point.longitude)
   const radius = confirmedTrack ? Math.max(12, Math.min(30, Math.min(anchor.accuracy, point.accuracy) * 2)) : Math.max(10, Math.min(anchor.accuracy, point.accuracy))
-  if (separation > radius && (!confirmedTrack || point.motion != motionStill)) {
+  if (separation > radius && (!confirmedTrack || motion != motionStill)) {
     stationaryAnchor = point
     setStationary(false)
     return
   }
   setStationary(point.observedAt - anchor.observedAt >= stationaryConfirmationMs)
 }
+function selectTrackPoint(location: BackgroundPoint, since: number, confirmedTrack: boolean, eventId: string = ''): TrackPoint | null {
+  const time = location.observedAt
+  if (!Number.isFinite(time) || time < since || time < lastObservation) return null
+  if (samplingAccuracy() == null || location.accuracy <= samplingAccuracy()!) {
+    lastPermissionFixAt = Math.max(lastPermissionFixAt, time)
+  }
+  let source = 'APP_LOCATION_CALLBACK'
+  // #ifdef APP-HARMONY
+  if (confirmedTrack) source = 'APP_HARMONY_LOCATION'
+  // #endif
+  // #ifdef APP-IOS
+  if (confirmedTrack) source = 'APP_IOS_LOCATION'
+  // #endif
+  // #ifdef APP-ANDROID
+  source = location.gps ? 'APP_GPS' : location.fused == true ? 'APP_ANDROID_FUSED' : 'APP_NETWORK'
+  // #endif
+  let motion = location.motion
+  if (source == 'APP_NETWORK') {
+    if ((lastAccurateSample > 0 && time - lastPreciseAt < 10000) || time - lastNetworkSample < samplingSeconds() * 1000) return null
+    lastNetworkSample = time
+  } else {
+    const accurate = location.accuracy <= Math.min(samplingAccuracy() ?? 25, 25)
+    if (accurate) {
+      // A suspended timer may only get a chance to observe the gap on the next native fix.
+      noteFixGap(time)
+      if (fieldTracking.waitingForFix && Date.now() - time < 60000) {
+        recordWorkDiagnostic('TRACK_FIX_GAP', 'RECOVERED', { workDayId: activeDayId, durationMs: time - lastPreciseAt, sampledAt: time, accuracyMeters: location.accuracy } as UTSJSONObject)
+        fieldTracking.waitingForFix = false
+      }
+      lastPreciseAt = Math.max(lastPreciseAt, time)
+      noteFixGap(Date.now())
+    }
+    if (confirmedTrack) motion = effectiveMotion(location)
+    observeStationary(location, confirmedTrack, motion)
+    if (stationary || (confirmedTrack && motion == motionStill)) source = 'APP_GPS_STILL'
+    const interval = samplingSeconds() * 1000
+    const previous = accurate ? lastAccurateSample : lastSample
+    if (time - previous < (stationary ? Math.max(interval, stationaryReportMs) : interval)) return null
+    lastSample = time
+    if (accurate) lastAccurateSample = time
+  }
+  const id = eventId.length > 0 ? eventId : crmId()
+  let routePath = [] as string[]
+  if (confirmedTrack) {
+    routePath = trackMotion.push({ id, longitude: location.longitude, latitude: location.latitude,
+      accuracy: location.accuracy, time, source, motion } as RouteFix,
+      samplingSeconds(), samplingAccuracy() ?? 25)
+  }
+  return { id, longitude: location.longitude, latitude: location.latitude, accuracy: location.accuracy,
+    observedAt: new Date(time + (sampleLease?.offset ?? attendance.serverOffset)).toISOString(), source, routePath } as TrackPoint
+}
+function resetSampleWindow(): void {
+  lastAccurateSample = 0; lastSample = 0; lastNetworkSample = 0; lastObservation = 0
+  quietOrigin = null; outsideQuietSince = 0; stationaryAnchor = null; stationary = false
+  trackMotion.reset()
+}
+function beginNativeLease(raw: string): WorkdayLease {
+  const lease = JSON.parse<WorkdayLease>(raw)!
+  if (activeSession != lease.day.sessionId) {
+    resetSampleWindow(); heartbeatAt = 0; lastNativeSample = 0; lastPreciseAt = Date.now()
+  }
+  nativeLease = lease
+  activeDayId = lease.day.id; activeSession = lease.day.sessionId
+  fieldTracking.active = true; fieldTracking.starting = false; fieldTracking.message = ''
+  bindWorkdayQueue(lease.scope)
+  // #ifdef APP-ANDROID
+  connectWorkDiagnostics(FieldLocationService.installedBuild(UTSAndroid.getAppContext()!))
+  // #endif
+  // #ifndef APP-ANDROID
+  connectWorkDiagnostics()
+  // #endif
+  return lease
+}
+function endNativeLease(reason: string): void {
+  if (reason == 'PERMISSION' || reason == 'LOCATION' || reason == 'STORAGE') {
+    recordWorkDiagnostic('TRACK_SUBSCRIPTION','INTERRUPTED',{ workDayId: activeDayId, reason } as UTSJSONObject)
+    observeFieldPermissions(); flushPermissionReports()
+    fieldTracking.message = reason == 'PERMISSION' ? '定位授权或系统定位已中断' : reason == 'STORAGE' ? '本机轨迹保存失败' : '系统定位中断'
+    locationRetryAt = Date.now() + 30000
+  }
+  nativeLease = null
+  if (reason != 'REPLACED') sampleLease = null
+  leaseRequest = ''; bindWorkdayQueue('')
+  fieldTracking.active = false; fieldTracking.starting = false
+}
+function nativeQueue(lease: WorkdayLease): Promise<TrackQueue> {
+  return openTrackQueue(crmOwner(), lease.scope)
+}
+function nativePulse(): void {
+  const lease = nativeLease
+  if (lease == null) return
+  if (!session.authenticated) {
+    if (trackSync.online && Date.now() >= restoreAt) { restoreAt = Date.now() + 30000; restoreCompanySession(true) }
+    return
+  }
+  if (lease.scope != fieldStorageScope() || !hasPermission('sales:location:write')) { stopFieldTracking(); return }
+  const now = Date.now()
+  if (now >= heartbeatAt) {
+    heartbeatAt = now + Math.max(60, lease.upload) * 1000
+    if (trackSync.online && !checkingWorkday) {
+      checkingWorkday = true
+      refreshAttendance().then((): void => {
+        if (nativeLease == lease && session.authenticated && fieldStorageScope() == lease.scope) reconcile()
+      }).catch((_) => {}).finally(() => { checkingWorkday = false })
+    }
+    recordWorkDiagnostic('TRACK_HEARTBEAT','SUCCEEDED',{ workDayId: lease.day.id, operationId: lease.day.sessionId, sampledAt: lastNativeSample, count: trackSync.pendingPoints } as UTSJSONObject)
+  }
+  observeFieldPermissions(lastPermissionFixAt); flushPermissionReports()
+  if (stationary && now - lastObservation > maximumStationaryFixGapMs) { stationaryAnchor = null; setStationary(false) }
+  noteFixGap(now)
+  nativeQueue(lease).then((queue: TrackQueue): Promise<void> => flushWorkdayQueue(queue)).catch((_) => { fieldTracking.message = '轨迹待同步' })
+}
+async function saveNativeFix(lease: WorkdayLease, fix: BackgroundPoint, id: string = ''): Promise<void> {
+  if (fix.observedAt < lease.since || fix.observedAt >= lease.until) return
+  if (sampleLease?.day.sessionId != lease.day.sessionId) resetSampleWindow()
+  sampleLease = lease
+  const point = id.length > 0 && savedPoint?.id == id ? savedPoint : selectTrackPoint(fix, lease.since, lease.day.confirmedTrack, id)
+  if (point == null) return
+  if (id.length > 0) savedPoint = point
+  const queue = await nativeQueue(lease)
+  await appendTrackPoint(queue, lease.day, point, lease.deadline, lease.upload)
+  if (savedPoint?.id == id) savedPoint = null
+  if (lease.day.sessionId == nativeLease?.day.sessionId) lastNativeSample = fix.observedAt + lease.offset
+}
+// #ifdef APP-ANDROID
+// Android constructs this Kotlin class directly for a sticky service restart, including without an Activity.
+export class WorkdayLocationDriver implements WorkdayDriver {
+  override start(raw: string): void {
+    const lease = beginNativeLease(raw)
+    setServiceLocation((longitude, latitude, accuracy, observedAt, gps, motion, fused) => {
+      if (nativeLease != lease || Date.now() >= lease.until) return
+      const current = attendance.day
+      if (attendance.busy || attendance.pending) return
+      if (current != null && (current.status != 'ACTIVE' || current.id != lease.day.id || current.sessionId != lease.day.sessionId)) return
+      saveNativeFix(lease, {longitude, latitude, accuracy, observedAt, gps, motion, fused} as BackgroundPoint)
+        .catch((failure) => { locationInterrupted('轨迹保存失败') })
+    })
+  }
+  override tick(): void { nativePulse() }
+  override network(available: boolean): void { fieldNetworkChanged(available); setWorkDiagnosticNetwork(available) }
+  override stop(reason: string): void { setServiceLocation(null); endNativeLease(reason) }
+  override taskRemoved(): void {
+    recordWorkDiagnostic('TRACK_TASK_REMOVED','DETECTED',{ workDayId: activeDayId } as UTSJSONObject)
+  }
+}
+// #endif
+// #ifdef APP-IOS
+let readingApple = false
+async function drainApple(scope: string): Promise<void> {
+  if (readingApple) return
+  readingApple = true
+  const task = beginWorkdayWrite()
+  try {
+    const leases = JSON.parse<string[]>(pendingWorkdayLeases(scope))!
+    for (const rawLease of leases) {
+      const lease = JSON.parse<WorkdayLease>(rawLease)!
+      if (lease.scope != scope) continue
+      while (true) {
+        if (session.authenticated ? fieldStorageScope() != scope : nativeLease?.scope != scope) return
+        const rows = JSON.parseArray(workdayRows(scope, lease.day.sessionId))!
+        if (rows.length == 0) break
+        for (const raw of rows) {
+          const row = raw as UTSJSONObject
+          const id = row.getString('id')!
+          await saveNativeFix(lease, { longitude: row.getNumber('lon')!, latitude: row.getNumber('lat')!, accuracy: row.getNumber('accuracy')!, observedAt: row.getNumber('at')!, gps: false,
+            motion: motionForSpeed(row.getNumber('speed')!, row.getNumber('uncertainty')!) } as BackgroundPoint, id)
+          if (!acknowledgeWorkdayRow(scope, lease.day.sessionId, id, row.getNumber('at')!)) throw new Error('轨迹文件待确认')
+        }
+      }
+    }
+  } catch (failure) { fieldTracking.message = '轨迹待保存，将自动重试' }
+  finally { readingApple = false; endWorkdayWrite(task) }
+}
+function startAppleWorkday(raw: string): void {
+  const lease = beginNativeLease(raw)
+  armWorkday(raw, (_lon, _lat, _acc, _at, _speed, _uncertainty) => { drainApple(lease.scope) },
+    () => { drainApple(lease.scope); nativePulse() }, (reason: string) => { if (nativeLease == lease) endNativeLease(reason) })
+}
+// #endif
 function captureBlockedReason(): string {
   if (!session.authenticated) return '请登录后查看行程记录状态'
   if (!hasPermission('sales:location:write')) return '当前账号没有轨迹记录权限，请联系管理员'
@@ -179,193 +319,142 @@ function captureBlockedReason(): string {
   return ''
 }
 function canCapture(): boolean { return captureBlockedReason().length == 0 }
-function batchPayload(batch: TrackBatch): UTSJSONObject[] {
-  // A previously sent batch must replay the same body with its existing idempotency key.
-  if (batch.normalized.length == batch.points.length) return batch.normalized
-  return batch.points.map((point: TrackPoint): UTSJSONObject => {
-    const payload = {
-      deviceEventId: point.id, longitude: null, latitude: null, accuracyMeters: point.accuracy,
-      clientOccurredAt: point.observedAt, source: point.source,
-      rawLongitude: point.longitude, rawLatitude: point.latitude, rawCoordinateSystem: 'WGS84'
-    } as UTSJSONObject
-    if (point.routePath.length > 0) payload['routePath'] = point.routePath
-    return payload
-  })
-}
-async function flush(context: TrackQueue, force: boolean = false): Promise<void> {
-  if (!networkAvailable || processing || !activeIdentity(context.owner) || Date.now() < retryAfter || !hasPermission('sales:location:write')) return
-  if (!force && (uploadAt == 0 || Date.now() < uploadAt)) return
-  const now = Date.now() + attendance.serverOffset
-  const due = context.batches.filter((item: TrackBatch): boolean => item.points.length > 0 && item.expiresAt > now)
-  if (due.length == 0) {
-    uploadAt = 0
-    if (context.batches.length > 0) fieldTracking.message = '部分轨迹超过补传时限，原记录已保留'
-    return
-  }
-  processing = true
-  uploadAt = 0
-  let failed = false
-  try {
-    for (const batch of due) {
-      if (!networkAvailable || !activeIdentity(context.owner)) return
-      if (!batch.sealed) { batch.sealed = true; await saveBatch(context, batch, false) }
-      if (!networkAvailable || !activeIdentity(context.owner)) return
-      const receipt = crmObject(await crmCall('/sales/work-days/' + batch.day + '/location-points:batch', 'POST', {
-        idempotencyKey: batch.id, locationSessionId: batch.session, points: batchPayload(batch)
-      } as UTSJSONObject))
-      if (receipt.getString('workDayId') != batch.day || (receipt.getNumber('acceptedCount') ?? 0) + (receipt.getNumber('duplicateCount') ?? 0) != batch.points.length || (receipt.getNumber('rejectedCount') ?? 0) > 0)
-        throw new Error('轨迹回执不完整，已保留本机记录')
-      if (!activeIdentity(context.owner)) return
-      await removeAcknowledgedBatch(context, batch)
-      if (!activeIdentity(context.owner)) return
-      recentlyUploaded = recentlyUploaded.concat(localBatchPoints(batch)).slice(-240)
-      updatePending(context)
-      fieldTracking.uploadedDayId = batch.day
-      fieldTracking.uploadRevision++
-      fieldTracking.localRevision++
-    }
-    retryAfter = 0
-    if (activeIdentity(context.owner) && fieldTracking.pendingPoints == 0 && fieldTracking.message == '轨迹待同步') fieldTracking.message = ''
-  } catch (_) {
-    failed = true
-    if (activeIdentity(context.owner)) {
-      fieldTracking.message = '轨迹待同步'
-      retryAfter = Date.now() + 30000
-    }
-  } finally {
-    processing = false
-    if (activeIdentity(context.owner) && context.batches.length > 0) {
-      if (failed) uploadAt = retryAfter
-      else if (uploadAt == 0) uploadAt = Date.now() + attendance.uploadIntervalSeconds * 1000
-    }
-  }
-}
-async function appendPoint(context: TrackQueue, point: TrackPoint): Promise<void> {
-  if (!activeIdentity(context.owner) || !canCapture() || activeSession != attendance.day?.sessionId) return
-  if (fieldTracking.pendingPoints >= maxPendingPoints) { stopFieldTracking(); fieldTracking.message = '本机轨迹待同步，请恢复网络'; return }
-  let batch = context.batches.length > 0 ? context.batches[context.batches.length - 1] : null
-  const added = batch == null || batch!.sealed || batch!.session != activeSession || batch!.points.length >= maxPointsPerBatch
-  if (added) {
-    batch = { id: crmId(), day: attendance.day!.id, session: activeSession, confirmedTrack: attendance.day!.confirmedTrack, expiresAt: attendance.captureUntil + attendance.offlineDeadline * 60000, sealed: false, points: [], normalized: [] } as TrackBatch
-    context.batches.push(batch!)
-  }
-  batch!.points.push(point)
-  try {
-    await saveBatch(context, batch!, added)
-    if (activeIdentity(context.owner)) {
-      updatePending(context)
-      fieldTracking.lastPointAt = Date.parse(point.observedAt)
-      fieldTracking.localRevision++
-      if (!networkAvailable) fieldTracking.message = '轨迹待同步'
-      if (uploadAt == 0) uploadAt = Date.now() + attendance.uploadIntervalSeconds * 1000
-    }
-  }
-  catch (e) { if (activeIdentity(context.owner)) { stopFieldTracking(); fieldTracking.message = '轨迹保存失败，已停止采集' } }
-}
 function locationInterrupted(message: string): void {
+  const reason = workDiagnosticReason(message)
+  recordWorkDiagnostic('TRACK_SUBSCRIPTION', 'FAILED', { workDayId: activeDayId, reason: reason == 'UNKNOWN' ? 'LOCATION_UNAVAILABLE' : reason } as UTSJSONObject)
+  observeFieldPermissions(); flushPermissionReports()
   stopFieldTracking()
   fieldTracking.message = message
   if (canCapture()) locationRetryAt = Date.now() + 30000
 }
 async function reconcile(): Promise<void> {
   const blocked = captureBlockedReason()
-  if (blocked.length > 0) { if (fieldTracking.active || fieldTracking.starting) stopFieldTracking(); fieldTracking.message = blocked; return }
-  const owner = crmOwner(); const segment = attendance.day!.sessionId; const confirmedTrack = attendance.day!.confirmedTrack == true
+  if (blocked.length > 0) {
+    if (fieldTracking.active || fieldTracking.starting) stopFieldTracking()
+    fieldTracking.message = blocked
+    return
+  }
+  const day = attendance.day!
+  const owner = crmOwner(); const segment = day.sessionId; const confirmedTrack = day.confirmedTrack == true
+  // #ifdef APP-ANDROID || APP-IOS
+  const signature = [fieldStorageScope(), segment, attendance.captureUntil.toString(), attendance.sampleIntervalSeconds.toString(),
+    attendance.uploadIntervalSeconds.toString(), (attendance.maximumAccuracyMeters ?? 0).toString(), attendance.offlineDeadline.toString(), confirmedTrack.toString()].join('|')
+  if (leaseRequest == signature && (fieldTracking.active || fieldTracking.starting)) return
+  const offset = attendance.serverOffset
+  const periodStart = Date.parse(day.periods.length > 0 ? day.periods[day.periods.length-1].startedAt : day.checkedInAt) - offset
+  const since = Number.isFinite(periodStart) ? Math.min(Date.now(), periodStart) : Date.now()
+  const lease = { scope: fieldStorageScope(), day, since, until: attendance.captureUntil - offset, offset,
+    deadline: attendance.captureUntil + attendance.offlineDeadline * 60000, sample: attendance.sampleIntervalSeconds,
+    upload: attendance.uploadIntervalSeconds, accuracy: attendance.maximumAccuracyMeters } as WorkdayLease
+  try {
+    activeOwner = owner; fieldTracking.starting = true
+    // #ifdef APP-ANDROID
+    FieldLocationService.arm(UTSAndroid.getAppContext()!, JSON.stringify(lease), new WorkdayLocationDriver())
+    // #endif
+    // #ifdef APP-IOS
+    startAppleWorkday(JSON.stringify(lease))
+    // #endif
+    leaseRequest = signature
+    recordWorkDiagnostic('TRACK_SUBSCRIPTION', 'STARTED', { workDayId: day.id } as UTSJSONObject)
+  } catch (failure) { locationInterrupted('无法启动后台定位，请检查位置权限') }
+  // #endif
+  // #ifndef APP-ANDROID || APP-IOS
   if ((fieldTracking.active || fieldTracking.starting) && activeOwner == owner && activeSession == segment) return
-  stopFieldTracking(); const version = generation; activeOwner = owner; activeSession = segment; fieldTracking.starting = true
+  stopFieldTracking(); const version = generation; activeOwner = owner; activeDayId = day.id; activeSession = segment; fieldTracking.starting = true
   try {
     if (!fieldStorageDurable()) { fieldTracking.message = '本机尚未支持离线轨迹保存'; return }
-    const context = await openQueue(owner)
+    const context = await openTrackQueue(owner)
     if (version != generation || !canCapture()) return
     // #ifdef APP
     const subscribedAt = Date.now()
+    lastPreciseAt = subscribedAt
     await acquireBackgroundLocation('fieldwork', (location: BackgroundPoint) => {
       if (version != generation) return
       if (!activeIdentity(owner) || !canCapture()) { stopFieldTracking(); return }
-      const now = location.observedAt
-      if (!Number.isFinite(now) || now < subscribedAt || now < lastObservation || !Number.isFinite(location.latitude) || !Number.isFinite(location.longitude) || !Number.isFinite(location.accuracy) || location.accuracy <= 0) return
-      let source = 'APP_LOCATION_CALLBACK'
-      // #ifdef APP-HARMONY
-      if (confirmedTrack) source = 'APP_HARMONY_LOCATION'
-      // #endif
-      // #ifdef APP-IOS
-      if (confirmedTrack) source = 'APP_IOS_LOCATION'
-      // #endif
-      // #ifdef APP-ANDROID
-      if (location.gps) {
-        observeStationary(location, confirmedTrack)
-        source = stationary || (confirmedTrack && location.motion == motionStill) ? 'APP_GPS_STILL' : 'APP_GPS'
-      } else {
-        if (now - lastObservation <= 20000 || now - lastNetworkSample < stationaryReportMs) return
-        lastNetworkSample = now
-        source = 'APP_NETWORK'
-      }
-      // #endif
-      const interval = attendance.sampleIntervalSeconds * 1000
-      if (source != 'APP_NETWORK') {
-        const reportInterval = stationary ? Math.max(interval, stationaryReportMs) : interval
-        if (now - lastSample < reportInterval) return
-        lastSample = now
-      }
-      const id = crmId()
-      let routePath = [] as string[]
-      if (confirmedTrack) {
-        const limit = attendance.maximumAccuracyMeters ?? 25
-        routePath = trackMotion.push({ id, longitude: location.longitude, latitude: location.latitude,
-          accuracy: location.accuracy, time: now, source, motion: location.motion } as RouteFix, attendance.sampleIntervalSeconds, limit)
-      }
-      appendPoint(context, { id, longitude: location.longitude, latitude: location.latitude, accuracy: location.accuracy,
-        observedAt: new Date(now).toISOString(), source, routePath } as TrackPoint)
+      if (attendance.day?.sessionId != segment || attendance.day?.id != day.id) return
+      const point = selectTrackPoint(location, subscribedAt, confirmedTrack)
+      if (point == null) { flushTrackQueue(); return }
+      appendTrackPoint(context, day, point).catch((error) => {
+        if (version != generation || !activeIdentity(owner)) return
+        stopFieldTracking()
+        fieldTracking.message = error == null ? '轨迹保存失败，已停止采集' : crmMessage(error!)
+      })
     }, (message: string) => { if (version == generation && activeIdentity(owner)) { locationInterrupted('定位中断：' + message) } }, confirmedTrack)
     // #endif
     if (version != generation) return
     if (!canCapture()) { stopFieldTracking(); return }
     fieldTracking.active = true; fieldTracking.message = ''
-    flush(context)
+    if (activeIdentity(owner)) recordWorkDiagnostic('TRACK_SUBSCRIPTION', 'STARTED', { workDayId: day.id } as UTSJSONObject)
   } catch (e) { if (version == generation && activeIdentity(owner)) locationInterrupted(crmMessage(e)) }
   finally { if (version == generation) fieldTracking.starting = false }
+  // #endif
 }
 export async function resumeFieldTracking(): Promise<void> {
-  if (!session.authenticated || !hasPermission('sales:context:read')) { stopFieldTracking(); return }
+  if (!session.authenticated) return
+  if (!hasPermission('sales:context:read')) { stopFieldTracking(); return }
+  observeFieldPermissions(); flushPermissionReports()
+  // #ifdef APP-IOS
+  drainApple(fieldStorageScope())
+  // #endif
   const owner = crmOwner(); resumeRetryAt = 0
   try {
     await refreshAttendance(true)
     if (!activeIdentity(owner)) return
-    if (fieldStorageDurable()) {
-      const needsRecovery = queue == null
-      const context = await openQueue(owner)
-      if (needsRecovery) flush(context, true)
-    }
+    syncPermissionSession()
+    if (fieldStorageDurable()) await openTrackQueue(owner)
     await reconcile()
   } catch (e) {
     if (!activeIdentity(owner)) return
-    fieldTracking.message = '作业状态待确认'
+    if (!fieldTracking.active) fieldTracking.message = '作业状态待确认'
     const message = crmMessage(e)
     if (message.includes('网络连接失败') || message.includes('连接超时') || message.includes('服务暂时不可用')) { resumeRetryOwner = owner; resumeRetryAt = Date.now() + 30000 }
   }
 }
+function syncPermissionSession(): void {
+  const day = attendance.day
+  bindPermissionSession(day?.status == 'ACTIVE' ? day!.id : '', day?.status == 'ACTIVE' ? day!.sessionId : '', attendance.captureUntil, attendance.serverOffset)
+  observeFieldPermissions(); flushPermissionReports()
+}
+let networkChanged = false
+export function fieldNetworkChanged(connected: boolean): void {
+  networkChanged = true
+  setTrackNetworkAvailable(connected)
+  if (!trackSync.online) return
+  flushPermissionReports()
+  if (resumeRetryAt > 0 && activeIdentity(resumeRetryOwner)) resumeFieldTracking()
+}
 export function startFieldTracking(): void {
   if (started) return
   started = true
-  watch((): string => crmOwner(), (_owner: string) => {
-    stopFieldTracking(); resumeRetryAt = 0; resumeRetryOwner = ''; queue = null; opening = null; openingOwner = ''
-    retryAfter = 0; uploadAt = 0; recentlyUploaded = [] as LocalTrackPoint[]
-    fieldTracking.pendingPoints = 0; fieldTracking.lastPointAt = 0; fieldTracking.localRevision++
-    fieldTracking.uploadedDayId = ''; fieldTracking.message = ''
-  })
-  watch((): string => (attendance.day?.sessionId ?? '') + '|' + (attendance.day?.status ?? '') + '|' + attendance.pending.toString() + '|' + attendance.busy.toString(), (_state: string) => { reconcile() })
-  // #ifdef APP
-  uni.onNetworkStatusChange((result) => {
-    networkAvailable = result.isConnected
-    if (!networkAvailable) return
-    retryAfter = 0
-    if (queue != null) flush(queue!, true)
-    if (resumeRetryAt > 0 && activeIdentity(resumeRetryOwner)) resumeFieldTracking()
-  })
+  // #ifdef APP-ANDROID
+  const app = UTSAndroid.getAppContext()
+  if (app != null) { try { FieldLocationService.resume(app) } catch (_) { fieldTracking.message = '返回外勤页面后恢复定位' } }
   // #endif
-  timer = setInterval(() => {
-    if (networkAvailable && resumeRetryAt > 0 && Date.now() >= resumeRetryAt && activeIdentity(resumeRetryOwner)) resumeFieldTracking()
-    if (!canCapture() && (fieldTracking.active || fieldTracking.starting)) stopFieldTracking()
+  // #ifdef APP-IOS
+  const saved = savedWorkday()
+  if (saved.length > 0) startAppleWorkday(saved)
+  // #endif
+  watch((): string => crmOwner(), (owner: string, previous: string) => {
+    if (previous.length == 0 && owner.length > 0 && nativeLease?.scope == fieldStorageScope()) return
+    stopFieldTracking(); resumeRetryAt = 0; resumeRetryOwner = ''
+    resetTrackQueue(); fieldTracking.message = ''
+  })
+  watch((): string => (attendance.day?.sessionId ?? '') + '|' + (attendance.day?.status ?? '') + '|' + attendance.pending.toString() + '|' + attendance.busy.toString(), (_state: string) => { if (attendance.day != null) syncPermissionSession(); reconcile() })
+  // #ifdef APP
+  uni.getNetworkType({ success: (result) => {
+    if (!networkChanged && result.networkType != 'unknown') setTrackNetworkAvailable(result.networkType != 'none')
+  } })
+  // #endif
+  setInterval(() => {
+    observeFieldPermissions(lastPermissionFixAt)
+    if (trackSync.online) flushPermissionReports()
+    if (trackSync.online && resumeRetryAt > 0 && Date.now() >= resumeRetryAt && activeIdentity(resumeRetryOwner)) resumeFieldTracking()
+    if (nativeLease != null && (!session.authenticated || attendance.day == null)) return
+    if (!canCapture() && (fieldTracking.active || fieldTracking.starting)) reconcile()
+    else if (fieldTracking.active) {
+      const issue = workLocationIssue(true)
+      if (issue.length > 0) locationInterrupted(issue)
+    }
     if (locationRetryAt > 0 && Date.now() >= locationRetryAt) {
       locationRetryAt = 0
       if (canCapture()) {
@@ -374,10 +463,12 @@ export function startFieldTracking(): void {
         else { fieldTracking.message = issue; locationRetryAt = Date.now() + 30000 }
       }
     }
+    if (nativeLease != null) return
+    if (fieldTracking.active && activeIdentity(activeOwner)) noteFixGap(Date.now())
     if (stationary && Date.now() - lastObservation > maximumStationaryFixGapMs) {
       stationaryAnchor = null
       setStationary(false)
     }
-    if (queue != null && activeIdentity(queue!.owner)) flush(queue!)
+    flushTrackQueue()
   }, 5000)
 }

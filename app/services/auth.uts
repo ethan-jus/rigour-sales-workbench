@@ -1,19 +1,28 @@
+// #ifdef APP-ANDROID || APP-IOS
+import { disarmWorkday, sendWorkdayIdentity } from '../uni_modules/rigour-location-service'
+// #endif
 import { appEnvironment, environmentReady } from './config.uts'
 import { session, clearSession } from './session.uts'
 import { parseApiJson, rawJsonDataType } from './json.uts'
 import { secureSessionSupported, readSecureSession, writeSecureSession, clearSecureSession, StoredSession } from './secure-session.uts'
 
 // #ifdef APP-ANDROID
+import { workdayNetworkConnected } from '../uni_modules/rigour-location-service'
 import SecureRandom from 'java.security.SecureRandom'
 import MessageDigest from 'java.security.MessageDigest'
 import Base64 from 'android.util.Base64'
 import Charsets from 'kotlin.text.Charsets'
+// #endif
+// #ifdef APP-IOS
+import { checkWorkdayNetwork, savedWorkday, beginWorkdayWrite, endWorkdayWrite } from '../uni_modules/rigour-location-service'
+let workdayRefreshTask = -1
 // #endif
 // #ifdef APP-IOS || APP-HARMONY
 import { loginRandomToken, loginProofChallenge } from '../uni_modules/rigour-session-keychain'
 // #endif
 
 type TokenPair = { accessToken: string, refreshToken: string, expiresAt: number }
+type PendingRenewal = { tokens: TokenPair, saved: StoredSession, persisted: boolean }
 type TokenWaiter = { success: (token: string) => void, fail: (message: string) => void }
 type ProofKey = { verifier: string, challenge: string, state: string }
 let generation = 0
@@ -21,6 +30,7 @@ let loginInFlight = false
 let refreshInFlight = false
 let restoreStarted = false
 let refreshToken = ''
+let pendingRenewal: PendingRenewal | null = null
 let keepSignedIn = true
 let waiters: TokenWaiter[] = []
 
@@ -45,6 +55,9 @@ function issuerPath(path: string): string {
 }
 
 function finishWaiters(message: string): void {
+  // #ifdef APP-IOS
+  if (workdayRefreshTask >= 0) { endWorkdayWrite(workdayRefreshTask); workdayRefreshTask = -1 }
+  // #endif
   const pending = waiters
   waiters = [] as TokenWaiter[]
   pending.forEach((item: TokenWaiter) => {
@@ -54,11 +67,15 @@ function finishWaiters(message: string): void {
 }
 
 function resetCompanySession(message: string): number {
+  // #ifdef APP-ANDROID || APP-IOS
+  disarmWorkday()
+  // #endif
   generation += 1
   const current = generation
   loginInFlight = false
   refreshInFlight = false
   refreshToken = ''
+  pendingRenewal = null
   clearSession()
   session.loginError = message
   finishWaiters(message.length > 0 ? message : '请重新登录公司账号。')
@@ -116,63 +133,76 @@ function proofKey(): ProofKey | null {
   // #endif
 }
 
-function verifyAndPublish(tokens: TokenPair, expected: StoredSession | null, current: number, success: () => void, fail: (message: string) => void, temporaryFailure: (() => void) | null = null): void {
-  uni.request<string>({
-    url: appEnvironment.gatewayOrigin + '/api/v1/me', method: 'GET', timeout: 20000, dataType: rawJsonDataType(),
-    header: { 'Authorization': 'Bearer ' + tokens.accessToken, 'Accept-Language': 'zh-CN' },
-    success: (response) => {
-      if (generation != current) return
-      if (temporaryFailure != null && (response.statusCode == 429 || response.statusCode >= 500)) {
-        temporaryFailure!(); return
-      }
-      const body = response.data == null ? null : parseApiJson(response.data!)
-      if (response.statusCode != 200 || body == null) { fail('公司账号校验失败，请重新登录。'); return }
-      const profile = body.getJSON('data') ?? body
-      const userId = profile.getString('id') ?? ''
-      const tenantId = profile.getString('tenantId') ?? ''
-      if (profile.getString('principalScope') != 'TENANT' || userId.length == 0 || tenantId.length == 0) {
-        fail('请使用公司员工账号登录销售工作台。'); return
-      }
-      if (expected != null && (expected.userId != userId || expected.tenantId != tenantId)) {
-        fail('登录身份校验未通过，请重新登录。'); return
-      }
-      const stored: StoredSession = { refreshToken: tokens.refreshToken, issuer: appEnvironment.issuer,
-        clientId: appEnvironment.clientId, userId, tenantId }
-      const publish = (): void => {
-        if (generation != current) return
-        if (expected == null) {
-          try {
-            uni.removeStorageSync(logoutMarkerKey())
-            if (logoutMarkerState().length > 0) throw new Error('logout marker retained')
-          } catch (_) {
-            fail('无法确认本机登录状态，本次登录未完成，请重试。'); return
-          }
-        }
-        refreshToken = tokens.refreshToken
-        session.userId = userId
-        session.tenantId = tenantId
-        session.tenantName = profile.getString('tenantName') ?? ''
-        session.username = profile.getString('username') ?? ''
-        session.displayName = profile.getString('displayName') ?? session.username
-        session.permissions = profile.getArray<string>('permissions') ?? [] as string[]
-        session.roles = profile.getArray<string>('roles') ?? [] as string[]
-        session.accessToken = tokens.accessToken
-        session.expiresAt = tokens.expiresAt
-        session.tokenVersion += 1
-        session.authenticated = true
-        session.restoring = false
-        session.loginError = ''
-        success()
-      }
-      if (keepSignedIn) {
-        writeSecureSession(stored, publish, (_) => { if (generation == current) fail('无法安全保存登录凭据，本次登录未完成。') })
-      } else publish()
-    },
-    fail: (_) => {
-      if (generation != current) return
-      if (temporaryFailure != null) temporaryFailure!()
-      else fail('无法校验公司账号，请检查网络后重新登录。')
+// Workday recovery can run before a screen is available. Credential rotation still has one owner.
+function identityRequest(url: string, token: string, form: string, fromService: boolean,
+    success: (status: number, text: string | null) => void, failure: () => void): void {
+  // #ifdef APP-ANDROID || APP-IOS
+  if (fromService) {
+    sendWorkdayIdentity(url, token, form, (status, text) => {
+      if (status == 0) failure(); else success(status, text)
+    })
+    return
+  }
+  // #endif
+  const headers = form.length > 0 ? { 'Content-Type': 'application/x-www-form-urlencoded' } as UTSJSONObject
+    : { 'Authorization': 'Bearer ' + token, 'Accept-Language': 'zh-CN' } as UTSJSONObject
+  uni.request<string>({ url, method: form.length > 0 ? 'POST' : 'GET', data: form.length > 0 ? form : null,
+    header: headers, timeout: 20000, dataType: rawJsonDataType(), success: (r) => success(r.statusCode, r.data), fail: (_) => failure() })
+}
+
+function verifyAndPublish(tokens: TokenPair, expected: StoredSession | null, current: number, success: () => void, fail: (message: string) => void, temporaryFailure: ((renewAccess: boolean) => void) | null = null, fromService: boolean = false): void {
+  identityRequest(appEnvironment.gatewayOrigin + '/api/v1/me', tokens.accessToken, '', fromService, (status, text) => {
+    if (generation != current) return
+    const body = text == null ? null : parseApiJson(text!)
+    if (temporaryFailure != null && status != 403 && (status != 200 || body == null)) {
+      temporaryFailure!(status == 401); return
     }
+    if (status != 200 || body == null) { fail('公司账号校验失败，请重新登录。'); return }
+    const profile = body.getJSON('data') ?? body
+    const userId = profile.getString('id') ?? ''
+    const tenantId = profile.getString('tenantId') ?? ''
+    if (profile.getString('principalScope') != 'TENANT' || userId.length == 0 || tenantId.length == 0) {
+      fail('请使用公司员工账号登录销售工作台。'); return
+    }
+    if (expected != null && (expected.userId != userId || expected.tenantId != tenantId)) {
+      fail('登录身份校验未通过，请重新登录。'); return
+    }
+    const stored: StoredSession = { refreshToken: tokens.refreshToken, issuer: appEnvironment.issuer,
+      clientId: appEnvironment.clientId, userId, tenantId }
+    const publish = (): void => {
+      if (generation != current) return
+      if (expected == null) {
+        try {
+          uni.removeStorageSync(logoutMarkerKey())
+          if (logoutMarkerState().length > 0) throw new Error('logout marker retained')
+        } catch (_) {
+          fail('无法确认本机登录状态，本次登录未完成，请重试。'); return
+        }
+      }
+      refreshToken = tokens.refreshToken
+      session.userId = userId
+      session.tenantId = tenantId
+      session.tenantName = profile.getString('tenantName') ?? ''
+      session.username = profile.getString('username') ?? ''
+      session.displayName = profile.getString('displayName') ?? session.username
+      session.permissions = profile.getArray<string>('permissions') ?? [] as string[]
+      session.roles = profile.getArray<string>('roles') ?? [] as string[]
+      session.accessToken = tokens.accessToken
+      session.expiresAt = tokens.expiresAt
+      session.tokenVersion += 1
+      session.authenticated = true
+      session.restoring = false
+      session.recoveryPending = false
+      session.loginError = ''
+      success()
+    }
+    if (expected == null && keepSignedIn) {
+      writeSecureSession(stored, publish, (_) => { if (generation == current) fail('无法安全保存登录凭据，本次登录未完成。') })
+    } else publish()
+  }, () => {
+    if (generation != current) return
+    if (temporaryFailure != null) temporaryFailure!(false)
+    else fail('无法校验公司账号，请检查网络后重新登录。')
   })
 }
 
@@ -190,6 +220,7 @@ export function beginCompanyLogin(username: string, password: string, success: (
   loginInFlight = true
   keepSignedIn = rememberLogin
   refreshToken = ''
+  pendingRenewal = null
   clearSession()
   finishWaiters('账号已变更，请重新加载。')
   const failCurrent = (message: string): void => {
@@ -237,15 +268,40 @@ export function beginCompanyLogin(username: string, password: string, success: (
   }, (_) => { failCurrent('无法安全更新本机登录凭据，请重试。') })
 }
 
-function rotateSession(saved: StoredSession, current: number): void {
+function deferSession(current: number, message: string): void {
+  if (generation != current) return
+  refreshInFlight = false
+  session.refreshing = false
+  session.restoring = false
+  if (!session.authenticated) {
+    restoreStarted = false
+    session.recoveryPending = true
+    session.loginError = message
+  }
+  finishWaiters(message)
+}
+
+function rotateSession(saved: StoredSession, current: number, fromService: boolean = false): void {
   refreshInFlight = true
   session.refreshing = true
-  const defer = (): void => {
-    if (generation != current) return
-    refreshInFlight = false; session.refreshing = false; session.restoring = false
-    if (!session.authenticated) { restoreStarted = false; session.loginError = '当前无网络，联网后自动恢复登录。' }
-    finishWaiters('网络连接失败，请恢复网络后重试。')
+  const defer = (): void => { deferSession(current, '网络连接暂不可用，联网后可恢复登录。') }
+  // #ifdef APP-ANDROID
+  if (fromService) {
+    if (workdayNetworkConnected()) exchangeRefreshToken(saved, current, true); else defer()
+    return
   }
+  // #endif
+  // #ifdef APP-IOS
+  if (fromService) {
+    checkWorkdayNetwork((online: boolean) => {
+      if (generation != current) return
+      if (!online) { defer(); return }
+      workdayRefreshTask = beginWorkdayWrite()
+      exchangeRefreshToken(saved, current, true)
+    })
+    return
+  }
+  // #endif
   uni.getNetworkType({
     success: (network) => {
       if (generation != current) return
@@ -256,66 +312,68 @@ function rotateSession(saved: StoredSession, current: number): void {
   })
 }
 
-function exchangeRefreshToken(saved: StoredSession, current: number): void {
-  refreshToken = ''
-  const failRefresh = (message: string): void => { if (generation == current) invalidateCompanySession(message) }
-  // Consume the persisted credential before sending it. A timeout or process death
-  // must never replay a refresh token that the server may already have rotated.
-  clearSecureSession(() => {
-    if (generation != current) return
-    uni.request<string>({
-      url: issuerPath('/oauth2/token'), method: 'POST', timeout: 20000, dataType: rawJsonDataType(),
-      header: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      data: 'grant_type=refresh_token&client_id=' + encodeURIComponent(appEnvironment.clientId)
-        + '&refresh_token=' + encodeURIComponent(saved.refreshToken),
-      success: (response) => {
-        if (generation != current) return
-        const tokens = tokenPair(response.data == null ? null : parseApiJson(response.data!))
-        if (response.statusCode != 200 || tokens == null || tokens.refreshToken == saved.refreshToken) {
-          failRefresh('登录已失效，请重新登录公司账号。'); return
-        }
-        // Rotation has succeeded: an unavailable profile endpoint must not erase
-        // the new credential or retry the consumed one. Identity failures still sign out.
-        const retryProfileLater = (): void => {
-          const retained: StoredSession = { refreshToken: tokens!.refreshToken, issuer: saved.issuer,
-            clientId: saved.clientId, userId: saved.userId, tenantId: saved.tenantId }
-          const deferred = (): void => {
-            if (generation != current) return
-            refreshToken = tokens!.refreshToken
-            refreshInFlight = false; session.refreshing = false; session.restoring = false
-            if (!session.authenticated) {
-              restoreStarted = false
-              session.loginError = '账号服务暂时不可用，联网后自动恢复登录。'
-            }
-            finishWaiters('账号服务暂时不可用，请稍后重试。')
-          }
-          if (keepSignedIn) writeSecureSession(retained, deferred, (_) => { failRefresh('无法安全保存续期凭据，请重新登录。') })
-          else deferred()
-        }
-        verifyAndPublish(tokens!, saved, current, () => {
-          refreshInFlight = false
-          session.refreshing = false
-          finishWaiters('')
-        }, failRefresh, retryProfileLater)
-      },
-      fail: (_) => { failRefresh('登录续期未完成，请重新登录，避免重复使用旧凭据。') }
+function exchangeRefreshToken(saved: StoredSession, current: number, fromService: boolean = false): void {
+  const defer = (): void => { deferSession(current, '账号服务暂时不可用，请稍后重试恢复登录。') }
+  const deny = (message: string): void => { if (generation == current) invalidateCompanySession(message) }
+  const verify = (renewal: PendingRenewal): void => {
+    const next = renewal.saved
+    const ready = (): void => {
+      if (generation != current) return
+      renewal.persisted = true
+      if (renewal.tokens.expiresAt <= Date.now() + 30000) {
+        pendingRenewal = null
+        exchangeRefreshToken(next, current, fromService)
+        return
+      }
+      verifyAndPublish(renewal.tokens, next, current, () => {
+        pendingRenewal = null
+        refreshInFlight = false
+        session.refreshing = false
+        finishWaiters('')
+      }, deny, (renewAccess: boolean) => {
+        // The access token can expire while the app is suspended. IAM can still renew the saved session.
+        if (renewAccess) { pendingRenewal = null; session.expiresAt = 0 }
+        defer()
+      }, fromService)
+    }
+    // Save the successor before another HTTP call or an OS suspension.
+    if (keepSignedIn && !renewal.persisted) writeSecureSession(next, ready, (_) => {
+      deferSession(current, '登录凭据暂时无法保存，请解锁手机后重试。')
     })
-  }, (_) => { failRefresh('无法安全更新登录凭据，请重新登录。') })
+    else ready()
+  }
+  if (pendingRenewal != null) { verify(pendingRenewal!); return }
+  const form = 'grant_type=refresh_token&client_id=' + encodeURIComponent(appEnvironment.clientId) + '&refresh_token=' + encodeURIComponent(saved.refreshToken)
+  identityRequest(issuerPath('/oauth2/token'), '', form, fromService, (status, text) => {
+    if (generation != current) return
+    const body = text == null ? null : parseApiJson(text!)
+    if ((status == 400 || status == 401) && body?.getString('error') == 'invalid_grant') {
+      deny('登录已失效，请重新登录公司账号。'); return
+    }
+    const tokens = status == 200 ? tokenPair(body) : null
+    if (tokens == null || tokens.refreshToken == saved.refreshToken) { defer(); return }
+    const next: StoredSession = { refreshToken: tokens.refreshToken, issuer: saved.issuer,
+      clientId: saved.clientId, userId: saved.userId, tenantId: saved.tenantId }
+    refreshToken = next.refreshToken
+    const renewal: PendingRenewal = { tokens, saved: next, persisted: false }
+    pendingRenewal = renewal
+    verify(renewal)
+  }, defer)
 }
 
-export function ensureAccessToken(forceRefresh: boolean, success: (token: string) => void, fail: (message: string) => void): void {
+export function ensureAccessToken(forceRefresh: boolean, success: (token: string) => void, fail: (message: string) => void, fromService: boolean = false): void {
   if (session.restoring || refreshInFlight) { waiters.push({ success, fail }); return }
   if (!session.authenticated) { fail('请先登录公司账号。'); return }
-  if (!forceRefresh && session.accessToken.length > 0 && session.expiresAt > Date.now() + 30000) {
+  if (!forceRefresh && pendingRenewal == null && session.accessToken.length > 0 && session.expiresAt > Date.now() + 30000) {
     success(session.accessToken); return
   }
   if (refreshToken.length == 0) { invalidateCompanySession('登录已失效，请重新登录公司账号。'); fail(session.loginError); return }
   waiters.push({ success, fail })
   rotateSession({ refreshToken, issuer: appEnvironment.issuer, clientId: appEnvironment.clientId,
-    userId: session.userId, tenantId: session.tenantId }, generation)
+    userId: session.userId, tenantId: session.tenantId }, generation, fromService)
 }
 
-export function restoreCompanySession(): void {
+export function restoreCompanySession(fromService: boolean = false): void {
   if (restoreStarted || session.authenticated || loginInFlight || refreshInFlight || session.logoutState == 'clearing') return
   restoreStarted = true
   if (!environmentReady() || !secureSessionSupported()) return
@@ -334,16 +392,27 @@ export function restoreCompanySession(): void {
   }
   session.restoring = true
   const current = generation
-  readSecureSession((saved) => {
+  const restore = (saved: StoredSession | null): void => {
     if (generation != current) return
-    if (saved == null) { session.restoring = false; finishWaiters('请先登录公司账号。'); return }
+    if (saved == null) { session.restoring = false; session.recoveryPending = false; finishWaiters('请先登录公司账号。'); return }
     if (saved.issuer != appEnvironment.issuer || saved.clientId != appEnvironment.clientId
       || saved.userId.length == 0 || saved.tenantId.length == 0 || saved.refreshToken.length == 0) {
       invalidateCompanySession('本机登录凭据已失效，请重新登录。'); return
     }
     keepSignedIn = true
-    rotateSession(saved, current)
-  }, (_) => { if (generation == current) invalidateCompanySession('无法读取安全登录凭据，请重新登录。') })
+    // #ifdef APP-IOS
+    rotateSession(saved, current, fromService || savedWorkday().length > 0)
+    // #endif
+    // #ifndef APP-IOS
+    rotateSession(saved, current, fromService)
+    // #endif
+  }
+  if (pendingRenewal != null) { restore(pendingRenewal!.saved); return }
+  readSecureSession(restore, (message: string, invalid: boolean) => {
+    if (generation != current) return
+    if (invalid) invalidateCompanySession(message)
+    else deferSession(current, message)
+  })
 }
 
 export function cancelCompanyLogin(): void {

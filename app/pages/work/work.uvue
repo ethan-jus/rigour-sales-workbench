@@ -13,7 +13,7 @@
       <view class="about-brand"><image class="about-logo" src="/static/brand/icon-192.png" /><text class="me-title">销售工作台</text><text class="me-note">瑞盖优选 · 销售作业应用</text></view>
       <view class="me-row"><text class="me-label sw-grow">安装版本</text><text class="me-note">{{ appVersion }}</text></view>
       <button class="me-secondary" @click="checkVersion">检查更新</button>
-      <text class="me-note me-spacer">用于客户拜访、外勤记录与业务协作。账号及业务权限由所属公司管理。</text>
+      <text class="me-note me-spacer">用于客户拜访、外勤记录与业务协作。账号及业务权限由所属公司管理。作业时间、定位精度、上传结果等诊断信息会同步到公司服务，用于排查故障。</text>
     </template>
     <template v-else>
       <view class="me-row" @click="open('info')"><text class="me-label sw-grow">个人资料</text><image class="me-chevron" src="/static/home/chevron-right.svg" /></view>

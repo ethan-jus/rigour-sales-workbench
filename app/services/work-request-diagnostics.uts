@@ -1,0 +1,39 @@
+import { recordWorkDiagnostic } from './work-diagnostics.uts'
+
+// Limit this hook to work submissions. Never persist the URL, query, body, response message or file.
+function workRequestAction(path: string): string {
+  if (path == '/sales/work-days/check-in') return 'CHECK_IN'
+  if (path == '/sales/work/store-visits' || path == '/sales/me/visits') return 'VISIT_ENTRY'
+  if (path == '/sales/me/voice-profile/enrollments') return 'VOICE_ENROLLMENT'
+  if (path.startsWith('/sales/work-days/')) {
+    if (path.endsWith('/check-out')) return 'CHECK_OUT'
+    if (path.endsWith('/resume')) return 'RESUME'
+  }
+  if (path.startsWith('/sales/me/visits/')) {
+    if (path.endsWith('/complete') || path.endsWith('/check-out')) return 'VISIT_COMPLETE'
+    if (path.endsWith('/cancel') || path.endsWith('/interrupt')) return 'VISIT_CANCEL'
+    if (path.endsWith('/evidence/photos')) return 'PHOTO_UPLOAD'
+    if (path.endsWith('/recordings/clips')) return 'RECORDING_UPLOAD'
+  }
+  return ''
+}
+
+export function reportWorkRequest(path: string, method: string, startedAt: number, status: number,
+  response: UTSJSONObject | null, success: boolean, transportReason: string = '', operationId: string = ''): void {
+  if (method != 'POST') return
+  const action = workRequestAction(path)
+  if (action.length == 0) return
+  const details = { durationMs: Date.now() - startedAt, operationId } as UTSJSONObject
+  const parts = path.split('/')
+  if (parts.length >= 5 && parts[2] == 'work-days') details['workDayId'] = parts[3]
+  if (parts.length >= 6 && parts[3] == 'visits') details['visitId'] = parts[4]
+  if (status > 0) details['httpStatus'] = status
+  const requestId = response?.getString('requestId')
+  if (requestId != null) details['requestId'] = requestId!
+  if (!success) {
+    const code = response?.getString('code') ?? ''
+    if (code.length > 0) details['serviceCode'] = code
+    details['reason'] = transportReason.length > 0 ? transportReason : status >= 500 ? 'SERVER' : status == 401 || status == 403 ? 'PERMISSION' : 'REJECTED'
+  }
+  recordWorkDiagnostic(action, success ? 'HTTP_ACCEPTED' : 'HTTP_FAILED', details)
+}

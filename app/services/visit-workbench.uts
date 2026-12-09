@@ -1,8 +1,9 @@
+import { recordWorkDiagnostic } from './work-diagnostics.uts'
 import { reactive } from 'vue'
 import { crmCall, crmObject, crmOwner } from './crm.uts'
 import { apiVisitTime } from './visits.uts'
 
-export type VisitBoardRow = { id: string, storeId: string, captureId: string, name: string, address: string, state: string, label: string, tone: string, time: string, reason: string }
+export type VisitBoardRow = { id: string, storeId: string, captureId: string, name: string, address: string, state: string, label: string, time: string, reason: string }
 export type VisitPlanRow = { id: string, storeId: string, name: string, address: string, objective: string, status: string, visitId: string, actionCode: string }
 type VisitNavigation = { revision: number, tab: string, date: string }
 export const visitNavigation = reactive({ revision: 0, tab: 'plans', date: '' } as VisitNavigation)
@@ -30,7 +31,7 @@ function applyVisitReceipts(data: UTSJSONObject, status: string): void {
     const receipt = receipts.find((r: VisitReceipt): boolean => r.captureId == row.getString('captureId'))
     if (receipt != null) {
       const current = row.getString('status') ?? ''
-      const acknowledged = receipt!.status == 'CANCELLED' ? current == 'CANCELLED' : ['SUBMITTED','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','VISITED','COMMUNICATED','INVALID','VOID','CANCELLED'].includes(current)
+      const acknowledged = receipt!.status == 'CANCELLED' ? current == 'CANCELLED' : (receipt!.status == 'PENDING_SUBMIT' && current == 'PENDING_SUBMIT') || ['SUBMITTED','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','VISITED','COMMUNICATED','INVALID','VOID','CANCELLED'].includes(current)
       if (acknowledged) receipts = receipts.filter((r: VisitReceipt): boolean => r.captureId != receipt!.captureId)
       else {
         row['status'] = receipt!.status; row['checkedOutAt'] = receipt!.checkedOutAt
@@ -55,7 +56,7 @@ export function showVisitPlans(date: string): void { visitNavigation.revision++;
 export function showVisitRecords(from: string, to: string, kind: string): void { uni.navigateTo({ url: '/pages/visit-history/visit-history?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) + '&kind=' + encodeURIComponent(kind) }) }
 export function visitBoardLabel(status: string): string {
   if (status == 'IN_PROGRESS') return '进行中'
-  if (status == 'PENDING_SUBMIT') return '待提交'
+  if (status == 'PENDING_SUBMIT') return '已离店 · 待补充'
   if (status == 'SUBMITTED' || status == 'PROCESSING') return '核验中'
   if (status == 'INSUFFICIENT') return '证据不足'
   if (status == 'ERROR') return '处理异常'
@@ -79,7 +80,7 @@ export function visitBoardTime(start: string, end: string): string {
 }
 export function parseVisitBoardRow(row: UTSJSONObject): VisitBoardRow {
   const state = row.getString('status') ?? ''
-  return { id: row.getString('id') ?? '', storeId: row.getString('storeId') ?? '', captureId: row.getString('captureId') ?? '', name: row.getString('name') ?? '未提供门店名称', address: row.getString('address') ?? '', state: state, label: visitBoardLabel(state), tone: state == 'INVALID' || state == 'VOID' ? 'danger' : state == 'IN_PROGRESS' || state == 'PENDING_SUBMIT' ? 'accent' : 'neutral', time: visitBoardTime(row.getString('visitedAt') ?? '', row.getString('checkedOutAt') ?? ''), reason: row.getString('reviewReason') ?? '' } as VisitBoardRow
+  return { id: row.getString('id') ?? '', storeId: row.getString('storeId') ?? '', captureId: row.getString('captureId') ?? '', name: row.getString('name') ?? '未提供门店名称', address: row.getString('address') ?? '', state: state, label: visitBoardLabel(state), time: visitBoardTime(row.getString('visitedAt') ?? '', row.getString('checkedOutAt') ?? ''), reason: row.getString('reviewReason') ?? '' } as VisitBoardRow
 }
 export function visitBoardQuery(from: string, to: string, kind: string, status: string, keyword: string, page: number): string {
   return '/sales/me/visit-workbench?from=' + from + '&to=' + to + '&kind=' + kind + '&status=' + status + '&keyword=' + encodeURIComponent(keyword.trim()) + '&page=' + page.toString() + '&size=20'
@@ -90,6 +91,12 @@ export async function loadVisitBoard(from: string, to: string, kind: string, sta
   return data
 }
 export function openVisitBoardRow(row: VisitBoardRow): void {
-  if (row.captureId.length > 0) uni.navigateTo({ url: '/pages/crm-visit/crm-visit?store=' + row.storeId + '&visit=' + row.id + '&capture=' + row.captureId })
-  else uni.showToast({ title: '拜访采集信息缺失，请刷新', icon: 'none' })
+  if (row.captureId.length == 0) { uni.showToast({ title: '拜访采集信息缺失，请刷新', icon: 'none' }); return }
+  const owner = crmOwner()
+  const entry = { storeId: row.storeId, visitId: row.captureId, requestedAt: Date.now() } as UTSJSONObject
+  if (row.state == 'IN_PROGRESS') recordWorkDiagnostic('VISIT_CONTINUE', 'STARTED', entry)
+  uni.navigateTo({ url: '/pages/crm-visit/crm-visit?store=' + row.storeId + '&visit=' + row.id + '&capture=' + row.captureId,
+    success: (_) => { if (row.state == 'IN_PROGRESS' && owner == crmOwner()) recordWorkDiagnostic('VISIT_CONTINUE', 'SUCCEEDED', entry) },
+    fail: (_) => { if (row.state == 'IN_PROGRESS' && owner == crmOwner()) recordWorkDiagnostic('VISIT_CONTINUE', 'FAILED', entry) }
+  })
 }

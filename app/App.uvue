@@ -1,21 +1,34 @@
 <script setup lang="uts">
 // #ifdef APP
 import { watch } from 'vue'
-import { startCrmUploadQueue, resumeCrmUploadQueue } from './services/crm-media.uts'
+import { startCrmUploadQueue, resumeCrmUploadQueue, crmRunUploadQueue } from './services/crm-media.uts'
 import { startCrmDeparture, resumeCrmDeparture } from './services/crm-departure.uts'
 import { restoreCompanySession } from './services/auth.uts'
-import { startFieldTracking, resumeFieldTracking } from './services/field-tracking.uts'
+import { connectWorkDiagnostics } from './services/work-diagnostic-transport.uts'
+import { startFieldTracking, resumeFieldTracking, fieldNetworkChanged } from './services/field-tracking.uts'
 import { startSalesProfileSync } from './services/sales-profile.uts'
 import { startVisitPolicyPreload, resumeVisitPolicyPreload, pauseVisitPolicyPreload } from './services/visit-policy.uts'
 import { checkMobileRelease } from './services/mobile-release.uts'
+import { resumeWorkDiagnostics, setWorkDiagnosticNetwork } from './services/work-diagnostics.uts'
 import { session } from './services/session.uts'
+import { loadDrafts } from './services/commerce.uts'
+watch((): string => session.authenticated ? session.tenantId + ':' + session.userId : '', () => { loadDrafts(); resumeWorkDiagnostics() })
 watch((): boolean => session.authenticated, (authenticated: boolean, previous: boolean) => {
   if (authenticated && !previous) { resumeFieldTracking(); checkMobileRelease() }
   if (!authenticated && previous) uni.reLaunch({ url: '/pages/login/login' })
 })
-onLaunch(() => { startCrmUploadQueue(); startCrmDeparture(); startSalesProfileSync(); startVisitPolicyPreload(); startFieldTracking(); uni.onNetworkStatusChange((network) => { if (network.isConnected) restoreCompanySession() }); restoreCompanySession() })
+onLaunch(() => {
+  connectWorkDiagnostics()
+  startCrmUploadQueue(); startCrmDeparture(); startSalesProfileSync(); startVisitPolicyPreload(); startFieldTracking()
+  uni.onNetworkStatusChange((network) => {
+    fieldNetworkChanged(network.isConnected)
+    setWorkDiagnosticNetwork(network.isConnected)
+    if (network.isConnected) { checkMobileRelease(); restoreCompanySession(); crmRunUploadQueue(); resumeCrmDeparture() }
+  })
+  restoreCompanySession()
+})
 onHide(() => { pauseVisitPolicyPreload() })
-onShow(() => { restoreCompanySession(); checkMobileRelease(); resumeVisitPolicyPreload(); resumeCrmUploadQueue(); resumeCrmDeparture(); resumeFieldTracking() })
+onShow(() => { restoreCompanySession(); checkMobileRelease(); resumeVisitPolicyPreload(); resumeCrmUploadQueue(); resumeCrmDeparture(); resumeFieldTracking(); resumeWorkDiagnostics() })
 // #endif
 // #ifdef WEB
 onLaunch(() => {})

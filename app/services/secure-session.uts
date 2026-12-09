@@ -26,18 +26,19 @@ export function secureSessionSupported(): boolean {
   return secureStorageSupported()
   // #endif
 }
-export function readSecureSession(success: (value: StoredSession | null) => void, fail: (message: string) => void): void {
+export function readSecureSession(success: (value: StoredSession | null) => void, fail: (message: string, invalid: boolean) => void): void {
   const issuer = appEnvironment.issuer; const clientId = appEnvironment.clientId
   readSecurePayload(namespace(), (raw: string | null) => {
     if (raw == null) { success(null); return }
+    let value: StoredSession | null = null
     try {
       const body = JSON.parseObject(raw!)
       if (body == null) throw new Error('invalid secure payload')
-      const value: StoredSession = { refreshToken: body.getString('refreshToken') ?? '', issuer: body.getString('issuer') ?? '', clientId: body.getString('clientId') ?? '', userId: body.getString('userId') ?? '', tenantId: body.getString('tenantId') ?? '' }
-      if (!validSession(value, issuer, clientId)) throw new Error('invalid secure identity')
-      success(value)
-    } catch (_) { fail('已保存的登录信息无法通过安全校验，请重新登录。') }
-  }, (_message: string) => { fail('已保存的登录信息无法通过安全校验，请重新登录。') })
+      value = { refreshToken: body.getString('refreshToken') ?? '', issuer: body.getString('issuer') ?? '', clientId: body.getString('clientId') ?? '', userId: body.getString('userId') ?? '', tenantId: body.getString('tenantId') ?? '' } as StoredSession
+      if (!validSession(value!, issuer, clientId)) throw new Error('invalid secure identity')
+    } catch (_) { fail('已保存的登录信息无法通过安全校验，请重新登录。', true); return }
+    success(value)
+  }, (_message: string) => { fail('暂时无法读取本机登录凭据，可重试恢复或切换账号。', false) })
 }
 export function writeSecureSession(value: StoredSession, success: () => void, fail: (message: string) => void): void {
   if (!validSession(value, appEnvironment.issuer, appEnvironment.clientId)) {

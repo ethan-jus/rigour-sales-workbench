@@ -36,62 +36,67 @@ const sourceKeyword = ref(''); const sourceId = ref(''); const sourceContact = r
 const editorTitle = computed((): string => mode.value == 'profile' ? '编辑客户资料' : mode.value == 'release' ? '释放客户' : mode.value == 'business' ? '维护经营状态' : mode.value == 'create' ? '新增联系人' : mode.value == 'edit' ? '编辑联系人关系' : mode.value == 'method' ? '补充联系方式' : mode.value == 'verify' ? '核验电话' : mode.value == 'link' ? '关联已有联系人' : '变更记录')
 function businessLabel(code: string): string { return code == 'OPEN' ? '正常营业' : code == 'TEMP_CLOSED' ? '暂停营业' : code == 'CLOSED' ? '已停业' : '待核实' }
 watch(error, (message: string) => { if (message.length > 0) { scrollTarget.value = ''; nextTick(() => { scrollTarget.value = 'crm-error' }) } })
-let generation = 0; let owner = ''
+let generation = 0; let owner = ''; let sourceSearch = 0; let pageVisible = false
+function editorCurrent(version: number): boolean { return pageVisible && version == generation && owner.length > 0 && owner == crmOwner() }
 function changePrimary(event: UniSwitchChangeEvent): void { primary.value = event.detail.value }
 function changeStatus(event: UniSwitchChangeEvent): void { status.value = event.detail.value ? 'LEFT' : 'ACTIVE' }
 async function reload(): Promise<void> {
   if (!session.authenticated || !editorOnly.value || storeId.value.length == 0) return
   const version = ++generation; loading.value = true; error.value = ''; store.value = null; contacts.value = []
-  try { const detail = await crmDetail(storeId.value); const people = await crmContacts(storeId.value); if (version != generation) return; store.value = detail; contacts.value = people }
-  catch (e) { if (version == generation) error.value = crmMessage(e) } finally { if (version == generation) loading.value = false }
+  try { const detail = await crmDetail(storeId.value); if (!editorCurrent(version)) return; const people = await crmContacts(storeId.value); if (!editorCurrent(version)) return; store.value = detail; contacts.value = people }
+  catch (e) { if (editorCurrent(version)) error.value = crmMessage(e) } finally { if (version == generation) loading.value = false }
 }
 function edit(next: string, person: CrmContact | null, channel: CrmMethod | null): void {
   scrollTarget.value = ''; nextTick(() => { scrollTarget.value = 'contact-editor' });
-  current.value = person; currentMethod.value = channel; mode.value = next; name.value = person?.name ?? ''; role.value = person?.role ?? ''; primary.value = person?.primary ?? false; status.value = person?.status ?? 'ACTIVE'
+  sourceSearch++; sourceKeyword.value = ''; current.value = person; currentMethod.value = channel; mode.value = next; name.value = person?.name ?? ''; role.value = person?.role ?? ''; primary.value = person?.primary ?? false; status.value = person?.status ?? 'ACTIVE'
   phone.value = ''; wechat.value = ''; reason.value = ''; methodValue.value = ''; methodType.value = 'PHONE'; methodStatus.value = 'VERIFIED'; verification.value = 'PHONE_CALL'; sourceId.value = ''; sourceContact.value = ''; sourceStores.value = []; sourcePeople.value = []; history.value = []
 }
 function editBusiness(): void { edit('business', null, null); businessStatus.value = store.value?.businessStatus == 'TEMP_CLOSED' ? 'TEMP_CLOSED' : 'OPEN' }
 async function saveBusiness(): Promise<void> {
-  const currentStore = store.value
-  if (currentStore == null) return
+  const version = generation; const currentStore = store.value
+  if (currentStore == null || !editorCurrent(version)) return
   if (businessStatus.value == currentStore.businessStatus) { error.value = '经营状态没有变化'; return }
   busy.value = true; error.value = ''
   try {
     if (businessStatus.value == 'CLOSED') {
       const confirmed = await new Promise<boolean>((resolve) => { uni.showModal({ title: '确认门店已停业', content: '将结束本人负责关系并暂停新作业，客户、联系人和拜访历史仍保留。', confirmText: '确认停业', success: (result) => resolve(result.confirm), fail: (_) => resolve(false) }) })
-      if (!confirmed) return
+      if (!confirmed || !editorCurrent(version)) return
     }
     await crmMutation('/crm/stores/' + currentStore.id + '/business-status', 'PUT', { revision: currentStore.revision, status: businessStatus.value, reason: reason.value.trim(), management: false } as UTSJSONObject)
+    if (!editorCurrent(version)) return
     mode.value = ''; uni.showToast({ title: '经营状态已保存', icon: 'none' })
-    if (businessStatus.value != 'CLOSED') await reload()
-  } catch (e) { error.value = crmMessage(e) } finally { busy.value = false }
+    if (editorOnly.value) uni.navigateBack()
+    else if (businessStatus.value != 'CLOSED') await reload()
+  } catch (e) { if (editorCurrent(version)) error.value = crmMessage(e) } finally { busy.value = false }
 }
 function closeEditor(): void { if (editorOnly.value) uni.navigateBack(); else mode.value = '' }
 async function saveProfile(): Promise<void> {
-  const currentStore = store.value
-  if (currentStore == null || busy.value) return
+  const version = generation; const currentStore = store.value
+  if (currentStore == null || busy.value || !editorCurrent(version)) return
   if (profileName.value.trim().length == 0 || profileAddress.value.trim().length == 0) { error.value = '请填写门店名称和地址'; return }
   busy.value = true; error.value = ''
-  try { await crmMutation('/crm/stores/' + currentStore.id, 'PUT', { revision: currentStore.revision, name: profileName.value.trim(), address: profileAddress.value.trim(), publicPhone: profilePhone.value.trim(), storeTypeCode: currentStore.storeType, reason: reason.value.trim() } as UTSJSONObject); uni.showToast({ title: '已保存', icon: 'none' }); uni.navigateBack() }
-  catch (e) { error.value = crmMessage(e) } finally { busy.value = false }
+  try { await crmMutation('/crm/stores/' + currentStore.id, 'PUT', { revision: currentStore.revision, name: profileName.value.trim(), address: profileAddress.value.trim(), publicPhone: profilePhone.value.trim(), storeTypeCode: currentStore.storeType, reason: reason.value.trim() } as UTSJSONObject); if (!editorCurrent(version)) return; uni.showToast({ title: '已保存', icon: 'none' }); uni.navigateBack() }
+  catch (e) { if (editorCurrent(version)) error.value = crmMessage(e) } finally { busy.value = false }
 }
 async function releaseStore(): Promise<void> {
-  const currentStore = store.value; if (currentStore == null || busy.value) return
+  const version = generation; const currentStore = store.value; if (currentStore == null || busy.value || !editorCurrent(version)) return
   busy.value = true
   try {
     const confirmed = await new Promise<boolean>((resolve) => { uni.showModal({ title: '释放客户', content: '“' + currentStore.name + '”将回到公海，当前负责关系结束。', confirmText: '确认释放', success: (r) => resolve(r.confirm), fail: (_) => resolve(false) }) })
-    if (!confirmed) return
+    if (!confirmed || !editorCurrent(version)) return
     await crmMutation('/crm/stores/' + currentStore.id + '/release', 'POST', { revision: currentStore.revision, reason: reason.value.trim() } as UTSJSONObject)
+    if (!editorCurrent(version)) return
     uni.navigateBack(); uni.showToast({ title: '已释放到公海', icon: 'none' })
-  } catch (e) { error.value = crmMessage(e) } finally { busy.value = false }
+  } catch (e) { if (editorCurrent(version)) error.value = crmMessage(e) } finally { busy.value = false }
 }
 async function save(): Promise<void> {
-  if (busy.value) return
+  const version = generation
+  if (busy.value || !editorCurrent(version)) return
   if (['create', 'edit', 'link'].includes(mode.value) && (role.value.trim().length == 0 || (mode.value != 'link' && name.value.trim().length == 0))) { error.value = '请填写姓名或称呼与本店角色'; return }
   if (mode.value != 'create' && reason.value.trim().length == 0) { error.value = '请填写依据或原因'; return }
   if (mode.value == 'release') { await releaseStore(); return }
   if (mode.value == 'profile') { await saveProfile(); return }
-  if (mode.value == 'business') { await saveBusiness(); if (editorOnly.value && mode.value.length == 0) uni.navigateBack(); return }
+  if (mode.value == 'business') { await saveBusiness(); return }
   busy.value = true; error.value = ''
   const base = '/crm/stores/' + storeId.value + '/contacts'; const person = current.value
   try {
@@ -101,18 +106,37 @@ async function save(): Promise<void> {
     else if (mode.value == 'verify' && person != null && currentMethod.value != null) await crmMutation(base + '/' + person.id + '/methods/' + currentMethod.value!.id + '/verification', 'PUT', { revision: currentMethod.value!.revision, status: methodStatus.value, verificationMethod: verification.value, reason: reason.value.trim() } as UTSJSONObject)
     else if (mode.value == 'link') { if (sourceContact.value.length == 0) throw new Error('请选择来源门店及联系人'); await crmMutation(base + '/link', 'POST', { sourceStoreId: sourceId.value, contactId: sourceContact.value, role: role.value.trim(), primary: primary.value, reason: reason.value.trim() } as UTSJSONObject) }
     else throw new Error('联系人状态已变更，请返回刷新')
-    mode.value = ''; if (editorOnly.value) uni.navigateBack(); else await reload(); uni.showToast({ title: '联系人已保存', icon: 'none' })
-  } catch (e) { error.value = crmMessage(e) } finally { busy.value = false }
+    if (!editorCurrent(version)) return
+    mode.value = ''; uni.showToast({ title: '联系人已保存', icon: 'none' }); if (editorOnly.value) uni.navigateBack(); else await reload()
+  } catch (e) { if (editorCurrent(version)) error.value = crmMessage(e) } finally { busy.value = false }
 }
-async function searchSource(): Promise<void> { try { sourceStores.value = (await crmList('MINE', sourceKeyword.value.trim())).items.filter((s: CrmStore): boolean => s.id != storeId.value) } catch (e) { error.value = crmMessage(e) } }
-async function chooseSource(id: string): Promise<void> { sourceId.value = id; sourceContact.value = ''; sourcePeople.value = []; try { const people = await crmContacts(id); if (sourceId.value == id) sourcePeople.value = people.filter((p: CrmContact): boolean => p.status == 'ACTIVE') } catch (e) { error.value = crmMessage(e) } }
-async function showHistory(person: CrmContact): Promise<void> { edit('history', person, null); try { const response = await crmCall('/crm/stores/' + storeId.value + '/contacts/' + person.id + '/changes'); const rows = (response['data'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]; history.value = rows.map((r: UTSJSONObject): string => crmTime(r.getString('occurredAt') ?? '') + ' · ' + (r.getString('reason') ?? '')) } catch (e) { error.value = crmMessage(e) } }
+async function searchSource(): Promise<void> {
+  const version = generation; const search = ++sourceSearch
+  try {
+    const result = await crmList('MINE', sourceKeyword.value.trim())
+    if (editorCurrent(version) && search == sourceSearch) sourceStores.value = result.items.filter((s: CrmStore): boolean => s.id != storeId.value)
+  } catch (e) { if (editorCurrent(version) && search == sourceSearch) error.value = crmMessage(e) }
+}
+async function chooseSource(id: string): Promise<void> {
+  const version = generation; sourceId.value = id; sourceContact.value = ''; sourcePeople.value = []
+  try { const people = await crmContacts(id); if (editorCurrent(version) && sourceId.value == id) sourcePeople.value = people.filter((p: CrmContact): boolean => p.status == 'ACTIVE') }
+  catch (e) { if (editorCurrent(version) && sourceId.value == id) error.value = crmMessage(e) }
+}
+async function showHistory(person: CrmContact): Promise<void> {
+  const version = generation; edit('history', person, null)
+  try {
+    const response = await crmCall('/crm/stores/' + storeId.value + '/contacts/' + person.id + '/changes')
+    if (!editorCurrent(version) || mode.value != 'history' || current.value?.id != person.id) return
+    const rows = (response['data'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
+    history.value = rows.map((r: UTSJSONObject): string => crmTime(r.getString('occurredAt') ?? '') + ' · ' + (r.getString('reason') ?? ''))
+  } catch (e) { if (editorCurrent(version) && mode.value == 'history' && current.value?.id == person.id) error.value = crmMessage(e) }
+}
 onLoad((options) => { storeId.value = options['store'] ?? ''; if ((options['editor'] ?? '').length == 0) { uni.redirectTo({ url: storeId.value.length > 0 ? '/pages/customer-detail/customer-detail?id=' + storeId.value + '&source=MINE' : '/pages/customer-list/customer-list?kind=MINE' }); return }; requestedEditor.value = options['editor'] ?? ''; editorOnly.value = requestedEditor.value.length > 0; requestedContact.value = options['contact'] ?? ''; requestedMethod.value = options['method'] ?? ''; if (editorOnly.value) uni.setNavigationBarTitle({ title: requestedEditor.value == 'release' ? '释放客户' : requestedEditor.value == 'profile' ? '编辑客户' : requestedEditor.value == 'business' ? '经营状态' : '联系人' }) })
-let pageVisible = false
 async function showPage(): Promise<void> { const next = crmOwner(); if (next != owner) { owner = next; generation++; store.value = null; contacts.value = []; mode.value = '' }; await reload(); if (editorOnly.value && store.value != null && error.value.length == 0) { const person = contacts.value.find((p: CrmContact): boolean => p.id == requestedContact.value) ?? null; const channel = person?.methods.find((m: CrmMethod): boolean => m.id == requestedMethod.value) ?? null; if ((['edit', 'method', 'verify', 'history'].includes(requestedEditor.value) && person == null) || (requestedEditor.value == 'verify' && channel == null)) { mode.value = ''; error.value = '联系人或联系方式已变更，请返回刷新'; return }; if (requestedEditor.value == 'business') editBusiness(); else if (requestedEditor.value == 'history' && person != null) await showHistory(person); else { edit(requestedEditor.value, person, channel); profileName.value = store.value!.name; profileAddress.value = store.value!.address; profilePhone.value = store.value!.publicPhone } } }
 onShow(() => { pageVisible = true; showPage() })
-onHide(() => { pageVisible = false })
-watch((): boolean => session.authenticated, (_authenticated: boolean) => { if (pageVisible) showPage() })
+onHide(() => { pageVisible = false; generation++ })
+onUnload(() => { pageVisible = false; generation++ })
+watch((): string => crmOwner(), (_owner: string) => { if (pageVisible) showPage() })
 </script>
 <style>
 @import '../../styles/crm.css';

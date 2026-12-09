@@ -24,7 +24,16 @@ export async function loadVisitFieldwork(store: string, visit: string): Promise<
   if (dictionaries.some((d: VisitDictionary): boolean => d.options.length == 0)) throw new Error('拜访字典未就绪，请重试或联系管理员')
   return { storeRevision: data.getNumber('storeRevision') ?? 0, businessStatus: data.getString('businessStatus') ?? '', businessTypeCode: data.getString('businessTypeCode') ?? '', businesses: visitProgressRows(data.getArray<UTSJSONObject>('businesses') ?? []), dictionaries: dictionaries, syncStatus: data.getString('syncStatus') ?? 'NONE', visitStatus: data.getString('visitStatus') ?? '' } as VisitFieldworkForm
 }
-export function validateVisitFieldwork(d: VisitFieldworkDraft, dictionaries: VisitDictionary[], photos: number, requiredPhotos: number): VisitFieldError[] {
+export function visitFollowupTomorrow(now: number): string {
+  // 跟进计划使用北京时间的自然日，与销售服务一致。
+  return new Date(now + 8 * 3600000 + 86400000).toISOString().substring(0, 10)
+}
+export function validVisitFollowupDate(day: string, earliest: string): boolean {
+  if (day.length != 10 || day < earliest) return false
+  const time = Date.parse(day + 'T00:00:00Z')
+  return Number.isFinite(time) && new Date(time).toISOString().substring(0, 10) == day
+}
+export function validateVisitFieldwork(d: VisitFieldworkDraft, dictionaries: VisitDictionary[], photos: number, requiredPhotos: number, note: string, earliestFollowup: string = visitFollowupTomorrow(Date.now())): VisitFieldError[] {
   const errors: VisitFieldError[] = []
   const select = (field: string, dictionary: string, code: string, message: string): void => { if (!visitOptions(dictionaries, dictionary).some((o: VisitOption): boolean => o.code == code)) errors.push({ field: field, message: message } as VisitFieldError) }
   select('status', 'CRM_STORE_BUSINESS_STATUS', d.businessStatus, '请选择营业状态')
@@ -40,6 +49,7 @@ export function validateVisitFieldwork(d: VisitFieldworkDraft, dictionaries: Vis
       if (b.cooperationStatus.length > 0) select('businesses', 'CUSTOMER_COOP_STATUS', b.cooperationStatus, '请选择' + name + '的合作进展')
       else select('businesses', 'CUSTOMER_INTENTION_LEVEL', b.intentionLevel, '请选择' + name + '的合作进展')
     })
+    if (note.trim().length == 0) errors.push({ field: 'communication-note', message: '请填写本次沟通要点' } as VisitFieldError)
   } else if (d.contactOutcome.length > 0) {
     select('reason', 'VISIT_NO_CONTACT_REASON', d.noContactReason, '请选择未接触原因')
     if (d.noContactReason == 'OTHER' && d.noContactDetail.trim().length == 0) errors.push({ field: 'reason-detail', message: '请补充未接触原因' } as VisitFieldError)
@@ -48,6 +58,7 @@ export function validateVisitFieldwork(d: VisitFieldworkDraft, dictionaries: Vis
   if (d.nextAction.length > 0 || d.nextContactDate.length > 0) {
     select('followup', 'VISIT_NEXT_ACTION', d.nextAction, '请选择下次跟进行动')
     if (d.nextContactDate.length == 0) errors.push({ field: 'followup', message: '请选择下次跟进日期' } as VisitFieldError)
+    else if (!validVisitFollowupDate(d.nextContactDate, earliestFollowup)) errors.push({ field: 'followup', message: '跟进日期最早可选明天，请重新选择' } as VisitFieldError)
   }
   return errors
 }
@@ -63,9 +74,10 @@ export function visitServerFieldError(message: string): VisitFieldError | null {
   if (message.includes('停业依据') || message.includes('营业状态依据')) field = 'status-reason'
   else if (message.includes('营业状态')) field = 'status'
   else if (message.includes('经营类型')) field = 'type'
+  else if (message.includes('沟通要点')) field = 'communication-note'
   else if (message.includes('沟通结果')) field = 'outcome'
   else if (message.includes('接待人')) field = 'contacts'
-  else if (message.includes('门头照')) field = 'photos'
+  else if (message.includes('门头照') || message == '请在门店补拍现场照片') field = 'photos'
   else if (message.includes('补充未接触原因') || message.includes('未接触说明')) field = 'reason-detail'
   else if (message.includes('未接触原因')) field = 'reason'
   else if (message.includes('跟进')) field = 'followup'

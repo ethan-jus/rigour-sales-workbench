@@ -1,0 +1,9 @@
+import { startWorkDiagnostics } from './work-diagnostics.uts'
+import { crmCall, crmObject } from './crm.uts'
+
+export function connectWorkDiagnostics(installedBuild: number = 0): void {
+  startWorkDiagnostics(async (events: UTSJSONObject[]): Promise<string[]> => {
+    const receipt = crmObject(await crmCall('/sales/me/work-diagnostics', 'POST', { events } as UTSJSONObject))
+    return receipt.getArray<string>('acceptedEventIds') ?? [] as string[]
+  }, installedBuild)
+}

@@ -6,24 +6,35 @@
           <text class="cv-store">{{ storeName }}</text>
           <text v-if="storeAddress.length > 0" class="cv-muted cv-address">{{ storeAddress }}</text>
           <text v-if="timeText.length > 0" class="cv-time">{{ timeText }}</text>
+          <view v-if="baseLoaded && status == 'CHECKED_IN' && !submitted" class="cv-file-row">
+            <text class="cv-muted sw-grow">{{ distanceLabel.length > 0 ? distanceLabel : '可查看当前距门店的距离' }}</text><button class="cv-text-action" :disabled="distanceLoading || busy" @click="refreshVisitDistance">重新定位</button>
+          </view>
           <view v-if="ready && submitted" class="cv-result" hover-class="sw-pressed" @click="openResult">
             <text :class="resultSymbolClass">{{ resultSymbol }}</text>
-            <view class="sw-grow"><text class="cv-result-label">{{ cancelled ? '拜访已取消' : resultLabel }}</text><text class="cv-small cv-result-reason">{{ cancelled ? '本次未计为完成拜访' : reviewReason }}</text></view>
+            <view class="sw-grow"><text class="cv-result-label">{{ interrupted ? '拜访已异常结束' : cancelled ? '拜访已取消' : resultLabel }}</text><text class="cv-small cv-result-reason">{{ interrupted ? '作业权限中断，现场材料已保留' : cancelled ? '本次未计为完成拜访' : reviewReason }}</text></view>
             <image v-if="!cancelled" class="cv-arrow" src="/static/home/chevron-right.svg" />
           </view>
           <view v-if="ready && !submitted && captureId.length > 0" class="cv-recording" hover-class="sw-pressed" @click="openRecordings">
-            <view :class="recordingActive ? 'cv-dot cv-dot-active' : 'cv-dot'" /><text class="cv-recording-text">{{ recordingStatus }}</text><text class="cv-small">查看状态</text><image class="cv-arrow" src="/static/home/chevron-right.svg" />
+            <view :class="recordingHere && crmRecorder.phase == 'recording' ? 'cv-dot cv-dot-active' : 'cv-dot'" /><text class="cv-recording-text">{{ recordingStatus }}</text><text class="cv-small">查看状态</text><image class="cv-arrow" src="/static/home/chevron-right.svg" />
           </view>
+          <text v-if="ready && !submitted && inputWarning.length > 0" class="cv-field-error">{{ inputWarning }}</text>
         </view>
 
         <view v-if="error.length > 0" id="visit-error" class="cv-error"><text class="cv-error-text">{{ error }}</text><button class="cv-text-action" :disabled="busy" @click="reload">重试</button></view>
         <text v-if="loading" class="cv-muted cv-loading">正在加载拜访记录…</text>
         <view v-if="baseLoaded && !ready && !loading" class="cv-card"><text class="cv-heading">{{ status == 'CHECKED_IN' ? '拜访进行中' : '拜访已结束' }}</text><text v-if="note.length > 0" class="cv-paragraph">{{ note }}</text><button v-if="submitted && !cancelled" class="cv-result-link" @click="openVerification">查看核验详情与申诉 ›</button></view>
         <view v-if="ready && cancelled && captureId.length > 0" class="cv-card cv-card-last"><text class="cv-heading">现场材料</text><view class="cv-audio-row" hover-class="sw-pressed" @click="openEvidence"><image class="cv-icon" src="/static/visits/mic.svg" /><view class="cv-audio-copy"><text class="cv-label">录音与原文</text><text class="cv-small">查看已保存录音</text></view><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view></view>
+        <view v-if="ready && (interrupted || cancelled) && recordingHere && crmRecorder.phase == 'save-error'" class="cv-card">
+          <text class="cv-label">本机录音待保存</text><button class="cv-text-action" @click="retryRecording">重试保存</button>
+        </view>
+        <view v-if="ready && cancelled && note.length > 0" class="cv-card"><text class="cv-label">保留的拜访备注</text><text class="cv-paragraph">{{ note }}</text></view>
+        <view v-if="ready && cancelled && media.photos.length > 0" class="cv-card">
+          <text class="cv-label">已保留的照片</text><view class="cv-photos"><image v-for="photo in media.photos" :key="photo.id" class="cv-photo" :src="photoPath(photo)" mode="aspectFill" @click="preview(photo)" /></view>
+        </view>
         <template v-if="ready && !cancelled">
           <view v-if="submitted && syncStatus == 'CONFLICT'" class="cv-error"><text class="cv-error-text">拜访已保存，门店资料有更新，请在客户详情核实</text></view>
           <text v-if="submitted && (syncStatus == 'NONE' || syncStatus == 'PENDING')" class="cv-muted cv-notice">门店信息同步中</text>
-          <view v-if="recordingInterrupted" class="cv-error"><text class="cv-error-text">录音已中断</text><button class="cv-text-action" :disabled="busy" @click="resumeRecording">恢复录音</button></view>
+          <view v-if="recordingInterrupted" class="cv-error"><text class="cv-error-text">{{ recordingNotice }}</text><button class="cv-text-action" :disabled="busy" @click="resumeRecording">重试录音</button></view>
 
           <template v-if="!submitted">
             <text class="cv-muted cv-notice">完成拜访即可延续客户保护；录音时长用于有效拜访核验，不是完成拜访的门槛。</text>
@@ -37,7 +48,7 @@
             </view>
             <view class="cv-card">
               <view class="cv-heading-row"><text class="cv-section-number">02</text><text class="cv-heading">本次沟通 <text class="cv-required">*</text></text></view>
-              <view id="visit-outcome" class="cv-outcome"><button v-for="option in options('VISIT_CONTACT_OUTCOME')" :key="option.code" :class="outcome == option.code ? 'cv-outcome-button cv-chip-selected' : 'cv-outcome-button'" hover-class="sw-pressed" :disabled="busy" @click="chooseOutcome(option.code)">{{ option.name }}</button></view>
+              <view id="visit-outcome" class="cv-outcome"><button v-for="option in options('VISIT_CONTACT_OUTCOME')" :key="option.code" :class="outcome == option.code ? 'cv-outcome-button cv-chip-selected' : 'cv-outcome-button'" hover-class="sw-pressed" :disabled="busy" @click="chooseOutcome(option.code)">{{ outcome == option.code ? '✓ ' : '' }}{{ option.name }}</button></view>
               <text v-if="fieldError('outcome').length > 0" class="cv-field-error">{{ fieldError('outcome') }}</text>
               <template v-if="outcome == 'CONTACTED'">
                 <view id="visit-contacts" class="cv-field" hover-class="sw-pressed" @click="openPeople"><text class="cv-label">接待人 <text class="cv-required">*</text></text><text class="cv-field-value">{{ selectedPeople }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
@@ -49,6 +60,7 @@
                   <button v-if="businessRows.length == 0 || fieldwork.noIntention" :class="fieldwork.noIntention ? 'cv-no-intention cv-chip-selected' : 'cv-no-intention'" hover-class="sw-pressed" :disabled="busy" @click="chooseNoIntention">{{ fieldwork.noIntention ? '✓ ' : '' }}暂无合作意向</button>
                   <text v-if="fieldError('businesses').length > 0" class="cv-field-error">{{ fieldError('businesses') }}</text>
                 </view>
+                <view id="visit-communication-note" class="cv-input-block"><text class="cv-label">沟通要点 <text class="cv-required">*</text></text><visit-note-input :initial-value="note" :disabled="busy" placeholder="例如：店长想先看报价，约好周五再联系" @edit="editNote" /><text v-if="fieldError('communication-note').length > 0" class="cv-field-error">{{ fieldError('communication-note') }}</text></view>
               </template>
               <template v-else-if="outcome.length > 0">
                 <view id="visit-reason" class="cv-field cv-field-last" hover-class="sw-pressed" @click="openOptions('reason', 'VISIT_NO_CONTACT_REASON', '未接触原因')"><text class="cv-label">未接触原因 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('VISIT_NO_CONTACT_REASON', fieldwork.noContactReason) }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
@@ -70,7 +82,7 @@
                 <view class="cv-detail-row"><text class="cv-detail-label">未接触原因</text><text class="cv-detail-value">{{ fieldwork.noContactReason.length > 0 ? optionName('VISIT_NO_CONTACT_REASON', fieldwork.noContactReason) : '未记录' }}</text></view>
                 <text v-if="fieldwork.noContactDetail.length > 0" class="cv-paragraph">{{ fieldwork.noContactDetail }}</text>
               </template>
-              <view v-if="note.length > 0" class="cv-note-record"><text class="cv-small">补充记录</text><text class="cv-paragraph">{{ note }}</text></view>
+              <view v-if="note.length > 0" class="cv-note-record"><text class="cv-small">{{ outcome == 'CONTACTED' ? '沟通要点' : '补充记录' }}</text><text class="cv-paragraph">{{ note }}</text></view>
             </view>
             <view class="cv-card">
               <text class="cv-heading">门店现状</text>
@@ -83,7 +95,7 @@
           <view id="visit-photos" class="cv-card">
             <view class="cv-section-title"><view class="cv-heading-row"><text v-if="!submitted" class="cv-section-number">03</text><text class="cv-heading">{{ submitted ? '现场材料' : '现场照片' }} <text v-if="!submitted" class="cv-required">*</text></text></view><text class="cv-small">{{ visiblePhotoCount }}张照片</text></view>
             <view class="cv-photos">
-              <view v-for="photo in media.photos" :key="photo.id" class="cv-photo-control"><image class="cv-photo" :src="photoPath(photo)" mode="aspectFill" aria-label="查看现场照片" @click="preview(photo)" /><view v-if="photo.uploaded && !submitted" class="cv-photo-check"><image class="cv-photo-check-icon" src="/static/visits/check-white.svg" /></view><text v-else-if="!photo.uploaded" class="cv-photo-pending">{{ photo.captureSource == 'FILE_IMPORT' ? '历史导入' : '待同步' }}</text></view>
+              <view v-for="photo in media.photos" :key="photo.id" class="cv-photo-control"><image class="cv-photo" :src="photoPath(photo)" mode="aspectFill" aria-label="查看现场照片" @click="preview(photo)" /><view v-if="photo.uploaded && !submitted" class="cv-photo-check"><image class="cv-photo-check-icon" src="/static/visits/check-white.svg" /></view><text v-else-if="!photo.uploaded" class="cv-photo-pending">{{ photo.captureSource == 'FILE_IMPORT' ? '历史导入' : photo.rejection != null ? '未同步' : '待同步' }}</text></view>
               <view v-if="status == 'CHECKED_IN' && !submitted" class="cv-camera" hover-class="sw-pressed" aria-label="拍摄现场照片" @click="takePhoto"><image class="cv-camera-icon" src="/static/visits/camera.svg" /><text class="cv-muted cv-camera-label">{{ photoCaptureActive ? '处理中…' : '拍照' }}</text></view>
             </view>
             <text v-if="!submitted" class="cv-small cv-photo-hint">至少 {{ requiredPhotos }} 张现场照片</text>
@@ -97,9 +109,9 @@
             <view class="cv-section-title"><view class="cv-heading-row"><text v-if="!submitted" class="cv-section-number">04</text><text class="cv-heading">后续跟进</text></view><button v-if="!submitted && (fieldwork.nextAction.length > 0 || fieldwork.nextContactDate.length > 0)" class="cv-text-action" :disabled="busy" @click="clearFollowup">清除</button></view>
             <template v-if="!submitted">
               <view class="cv-field" hover-class="sw-pressed" @click="openOptions('followup', 'VISIT_NEXT_ACTION', '跟进行动')"><text class="cv-label">下次行动 <text v-if="fieldwork.nextContactDate.length > 0" class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('VISIT_NEXT_ACTION', fieldwork.nextAction) }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
-              <picker mode="date" :value="fieldwork.nextContactDate" :disabled="busy" @change="chooseNextDate"><view class="cv-field cv-field-last"><text class="cv-label">跟进日期 <text v-if="fieldwork.nextAction.length > 0" class="cv-required">*</text></text><text class="cv-field-value">{{ fieldwork.nextContactDate.length > 0 ? fieldwork.nextContactDate : '请选择' }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view></picker>
+              <view class="cv-field cv-field-last" hover-class="sw-pressed" @click="openFollowupDate"><text class="cv-label">跟进日期 <text v-if="fieldwork.nextAction.length > 0" class="cv-required">*</text></text><text class="cv-field-value">{{ followupDateLabel }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
               <text v-if="fieldError('followup').length > 0" class="cv-field-error">{{ fieldError('followup') }}</text>
-              <view class="cv-notes"><text class="cv-label">补充记录 <text class="cv-small">选填</text></text><textarea class="cv-textarea" v-model="note" :disabled="busy" maxlength="1024" placeholder="记录沟通要点或后续安排" @input="saveDraft" /></view>
+              <view v-if="outcome != 'CONTACTED'" class="cv-notes"><text class="cv-label">补充记录 <text class="cv-small">选填</text></text><visit-note-input :initial-value="note" :disabled="busy" placeholder="记录沟通要点或后续安排" @edit="editNote" /></view>
               <view v-if="draftSaved" class="cv-saved"><image class="cv-saved-icon" src="/static/visits/check.svg" /><text class="cv-small">草稿已保存在本机</text></view>
             </template>
             <template v-else>
@@ -113,8 +125,9 @@
     </scroll-view>
     <view v-if="sheet.length > 0" class="cv-sheet-mask" :style="{ bottom: sheetKeyboardHeight + 'px' }" @click="closeSheet"><view class="cv-sheet" @click.stop="">
       <view class="cv-sheet-handle" />
-      <view class="cv-section-title"><text class="cv-heading">{{ sheet == 'contact' ? '新增接待人' : sheetTitle }}</text><button class="cv-remove" :disabled="contactBusy" aria-label="关闭" @click="closeSheet">×</button></view>
-      <scroll-view class="cv-sheet-scroll" direction="vertical">
+      <visit-followup-date-wheel v-if="sheet == 'followup-date'" :first-day="firstFollowupDay" :selected-day="followupPickerDay" @confirm="chooseNextDate" @cancel="closeSheet" />
+      <view v-if="sheet != 'followup-date'" class="cv-section-title"><text class="cv-heading">{{ sheet == 'contact' ? '新增接待人' : sheetTitle }}</text><button class="cv-remove" :disabled="contactBusy" aria-label="关闭" @click="closeSheet">×</button></view>
+      <scroll-view v-if="sheet != 'followup-date'" class="cv-sheet-scroll" direction="vertical">
         <template v-if="sheet == 'people'">
           <text class="cv-muted">选择本次实际接待人员，可多选</text>
           <text v-if="contacts.length == 0" class="cv-muted cv-loading">暂无接待人，请先新增</text>
@@ -123,14 +136,15 @@
           <button class="cv-complete cv-contact-save" :disabled="busy" @click="closeSheet">确定 · {{ selected.length }}人</button>
         </template>
         <template v-else-if="sheet == 'contact'">
-          <text class="cv-label">姓名或称呼 <text class="cv-required">*</text></text><input class="cv-input" id="contactName" v-model="contactName" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="100" placeholder="如张店长、前台小李" :disabled="contactBusy" />
+          <text class="cv-label">姓名或称呼 <text class="cv-required">*</text></text><input class="cv-input" id="contactName" @input="editContactName" @blur="blurContactName" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="100" placeholder="如张店长、前台小李" :disabled="contactBusy" />
           <picker :range="roleNames" @change="chooseRole" :disabled="contactBusy"><view class="cv-field"><text class="cv-label">门店角色 <text class="cv-required">*</text></text><text class="cv-field-value">{{ roleLabel }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view></picker>
-          <text class="cv-label cv-input-label">电话 <text class="cv-small">选填</text></text><input class="cv-input" id="contactPhone" v-model="contactPhone" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" type="tel" maxlength="32" placeholder="填写电话号码" :disabled="contactBusy" />
-          <text class="cv-label cv-input-label">微信线索 <text class="cv-small">选填</text></text><input class="cv-input" id="contactWechat" v-model="contactWechat" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="200" placeholder="微信号或其他线索" :disabled="contactBusy" />
+          <text class="cv-label cv-input-label">电话 <text class="cv-small">选填</text></text><input class="cv-input" id="contactPhone" @input="editContactPhone" @blur="blurContactPhone" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" type="tel" maxlength="32" placeholder="填写电话号码" :disabled="contactBusy" />
+          <text class="cv-label cv-input-label">微信线索 <text class="cv-small">选填</text></text><input class="cv-input" id="contactWechat" @input="editContactWechat" @blur="blurContactWechat" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="200" placeholder="微信号或其他线索" :disabled="contactBusy" />
           <text v-if="contactError.length > 0" class="cv-field-error">{{ contactError }}</text><button class="cv-complete cv-contact-save" :loading="contactBusy" :disabled="contactBusy" @click="addContact">保存并选中</button>
         </template>
         <template v-else-if="sheet == 'recording'">
           <text class="cv-label">{{ recordingStatus }}</text><text v-if="rules.automaticRecording && status == 'CHECKED_IN'" class="cv-muted cv-notice">本次拜访自动录音，完成或取消拜访后停止。</text>
+          <text v-if="recordingNotice.length > 0" class="cv-muted cv-notice">{{ recordingNotice }}</text>
           <button v-if="status != 'CHECKED_IN'" class="cv-text-action" @click="openEvidence">查看录音与原文</button>
           <button v-if="status == 'CHECKED_IN' && !recordingActive && !rules.automaticRecording" class="cv-text-action" :disabled="busy" @click="startRecording">开始录音</button>
           <button v-if="status == 'CHECKED_IN' && recordingHere && recordingActive && !rules.automaticRecording" class="cv-text-action" :disabled="busy" @click="stopRecording">停止录音</button>
@@ -146,29 +160,41 @@
       </scroll-view>
     </view></view>
     <view v-if="baseLoaded && !submitted && !cancelled && captureId.length > 0" class="cv-footer">
-      <view class="cv-footer-inner"><button class="cv-cancel" :disabled="busy" @click="confirmCancellation">取消拜访</button><button class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy || !ready" :loading="busy" @click="completeVisit">{{ busy ? (completionStage.length > 0 ? completionStage : '处理中…') : status == 'CHECKED_IN' ? '完成拜访' : '提交结果' }}</button></view>
+      <view v-if="permissionMessage.length > 0 && status == 'CHECKED_IN'" class="cv-permission">
+        <text class="cv-small">{{ permissionMessage }} 本次材料可继续保存。</text>
+        <button class="cv-text-action" :disabled="busy" @click="openPermissionSettings">打开设置</button>
+        <button class="cv-text-action" :disabled="busy" @click="confirmInterruption">异常结束拜访</button>
+      </view>
+      <view class="cv-footer-inner"><button class="cv-cancel" :disabled="busy" @click="confirmCancellation">取消拜访</button><button class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy || !ready || (status == 'CHECKED_IN' && permissionMessage.length > 0)" :loading="busy" @click="completeVisit">{{ busy ? (completionStage.length > 0 ? completionStage : '处理中…') : status == 'CHECKED_IN' ? '完成拜访' : '提交结果' }}</button></view>
     </view>
   </view>
 </template>
 <script setup lang="uts">
+import { workDiagnosticReason } from '../../services/work-diagnostic-reason.uts'
+import { recordWorkDiagnostic } from '../../services/work-diagnostics.uts'
 import { crmDeparture, ensureCrmDeparture, stopCrmDeparture } from '../../services/crm-departure.uts'
+import { workPermissionIssue, workLocationIssue, openWorkPermissionSettings } from '../../services/location.uts'
+import { openWorkVoiceEnrollment, takeEnrolledAction } from '../../services/voice-profile.uts'
 import { apiErrorMessage } from '../../services/api.uts'
 import { appEnvironment } from '../../services/config.uts'
 import { session } from '../../services/session.uts'
 import { invalidateCustomerCache } from '../../services/customer-cache.uts'
 import { readVisitVerification, VisitVerification } from '../../services/visit-verification.uts'
-import { crmCall, crmObject, crmContacts, crmReception, crmMutation, crmContact, crmRecentVisitLocation, crmId, crmMessage, crmOwner, crmVisitRecords, crmVisitReason, CrmVisitRecord, CrmContact } from '../../services/crm.uts'
+import { crmCall, crmObject, crmContacts, crmReception, crmMutation, crmContact, crmRecentVisitLocation, CrmVisitLocation, crmLocationEvidence, workFixTimeoutReporter, crmId, crmMessage, crmOwner, crmVisitRecords, crmVisitReason, CrmVisitRecord, CrmContact } from '../../services/crm.uts'
 import { visitCaptureRules, emptyCaptureRules, CaptureRules } from '../../services/visit-policy.uts'
-import { crmEnsureAutomaticRecording, crmResumeAutomaticRecording, crmFinishRecording, crmCompleteRecording, crmEndingVisit, crmUploadState } from '../../services/crm-media.uts'
-import { attendance } from '../../services/attendance.uts'
-import { crmMedia, crmPhotoPath, crmTakePhoto, crmUpload, crmUploadPhotos, crmRecorder, crmRecording, crmStartRecording, crmStopRecording, crmRetryRecording, crmMediaOwner, CrmMedia, CrmPhoto, CrmAudio } from '../../services/crm-media.uts'
-import { loadVisitFieldwork, emptyVisitFieldwork, visitFieldworkDraft, visitFieldworkBody, validateVisitFieldwork, visitOptions, visitOptionName, VisitFieldworkDraft, VisitFieldworkForm, VisitDictionary, VisitOption, VisitFieldError, VisitBusinessProgress, visitServerFieldError } from '../../services/visit-fieldwork.uts'
+import { crmEnsureAutomaticRecording, crmResumeAutomaticRecording, crmRefreshRecordingStatus, crmFinishRecording, crmCompleteRecording, crmEndingVisit, crmUploadState } from '../../services/crm-media.uts'
+import { attendance, attendanceClock } from '../../services/attendance.uts'
+import { crmMedia, crmRecoverVisitPhotos, crmPhotoPending, crmPhotoPath, crmTakePhoto, crmUpload, crmUploadPhotos, crmRecorder, crmRecording, crmStartRecording, crmStopRecording, crmRetryRecording, crmMediaOwner, CrmMedia, CrmPhoto, CrmAudio } from '../../services/crm-media.uts'
+import { loadVisitFieldwork, emptyVisitFieldwork, visitFieldworkDraft, visitFieldworkBody, validateVisitFieldwork, validVisitFollowupDate, visitFollowupTomorrow, visitOptions, visitOptionName, VisitFieldworkDraft, VisitFieldworkForm, VisitDictionary, VisitOption, VisitFieldError, VisitBusinessProgress, visitServerFieldError } from '../../services/visit-fieldwork.uts'
 import { VisitRecordingTime, pendingVisitRecordingTime } from '../../services/visit-recording-time.uts'
 import { visitClock } from '../../services/visits.uts'
 import { rememberVisitReceipt, visitBoardTime } from '../../services/visit-workbench.uts'
-import { customerNearbyLocation, customerNearbyVisitLocation } from '../../services/customer-nearby.uts'
+import { nearbyDistance, nearbyDistanceText } from '../../services/customer-nearby.uts'
 const baseLoaded = ref(false)
 const storeAddress = ref(''); const timeText = ref(''); const draftSaved = ref(false); const photoCount = ref(0)
+const distanceLabel = ref(''); const distanceLoading = ref(false)
+let distanceTarget: UTSJSONObject | null = null; let distanceRequest = 0
+const permissionMessage = ref(''); const interrupted = ref(false)
 const storeId = ref(''); const visitId = ref(''); const captureId = ref(''); const storeName = ref('门店拜访'); const status = ref(''); const submitted = ref(false)
 const contacts = ref<CrmContact[]>([]); const selected = ref<string[]>([]); const receptionText = ref(''); const outcome = ref(''); const note = ref('')
 const loading = ref(false); const busy = ref(false); const ready = ref(false); const error = ref(''); const minimumClipSeconds = ref(30)
@@ -180,6 +206,11 @@ const resultSymbolClass = computed((): string => verificationState.value == 'PAS
 watch(error, (message: string) => { if (message.length > 0) { scrollTarget.value = ''; nextTick(() => { scrollTarget.value = 'visit-error' }) } })
 const media = ref<CrmMedia>({ photos: [], recordings: [] } as CrmMedia)
 const fieldwork = ref<VisitFieldworkDraft>(emptyVisitFieldwork())
+const firstFollowupDay = ref('')
+function refreshFollowupDay(): void { firstFollowupDay.value = visitFollowupTomorrow(Date.now() + attendance.serverOffset) }
+const hasValidFollowup = computed((): boolean => validVisitFollowupDate(fieldwork.value.nextContactDate, firstFollowupDay.value))
+const followupPickerDay = computed((): string => hasValidFollowup.value ? fieldwork.value.nextContactDate : firstFollowupDay.value)
+const followupDateLabel = computed((): string => hasValidFollowup.value ? fieldwork.value.nextContactDate : (fieldwork.value.nextContactDate.length > 0 ? '请重新选择（明天起）' : '请选择（明天起）'))
 const dictionaries = ref<VisitDictionary[]>([]); const fieldErrors = ref<VisitFieldError[]>([]); const validationAttempted = ref(false)
 const historicalLabels = ref<UTSJSONObject>({}); const completionStage = ref(''); const cancelled = computed((): boolean => status.value == 'CANCELLED')
 const requiredPhotos = ref(1); const syncStatus = ref('NONE'); const remoteRecordingTimes = ref<VisitRecordingTime[]>([])
@@ -202,38 +233,60 @@ const roleLabel = computed((): string => optionName('STORE_CONTACT_ROLE', contac
 type BusinessRow = { code: string, name: string, progress: string, cooperated: boolean }
 const businessRows = computed((): BusinessRow[] => fieldwork.value.businesses.map((b: VisitBusinessProgress): BusinessRow => ({ code: b.businessLineCode, cooperated: b.cooperationStatus.length > 0, name: optionName('BUSINESS_LINE', b.businessLineCode), progress: b.cooperationStatus.length > 0 ? optionName('CUSTOMER_COOP_STATUS', b.cooperationStatus) : b.intentionLevel.length > 0 ? optionName('CUSTOMER_INTENTION_LEVEL', b.intentionLevel) : '选择进展' } as BusinessRow)))
 const recordingHere = computed((): boolean => crmRecorder.captureId == captureId.value && crmRecorder.owner == crmMediaOwner())
+const recordingProblem = ref('')
 const recordingActive = computed((): boolean => crmRecording())
+const inputWarning = computed((): string => {
+  const audio = media.value.recordings
+  for (let i = audio.length - 1; i >= 0; i--) {
+    if (!audio[i].uploaded) continue
+    if (audio[i].recordingIssue == 'NO_AUDIO_SIGNAL') return '刚上传的录音全程静音。请检查麦克风开关和蓝牙耳机，再继续录音。'
+    if (audio[i].recordingIssue == 'DUPLICATE') return '刚上传的录音与先前内容相同，本次没有增加核验时长。'
+    break
+  }
+  return ''
+})
 const selectedPeople = computed((): string => {
   if (submitted.value) return receptionText.value.length > 0 ? receptionText.value : '未关联联系人'
   const names = contacts.value.filter((c: CrmContact): boolean => selected.value.includes(c.id)).map((c: CrmContact): string => c.name + ' · ' + c.role).join('、')
   return names.length > 0 ? names : '选择接待人'
 })
 const confirmedRecordingTotal = ref(0)
+const recordingEstimated = ref(false)
 const pendingRecordingTotal = computed((): number => {
   const local = media.value.recordings
     .filter((audio: CrmAudio): boolean => audio.captureSource != 'FILE_IMPORT' && audio.discarded != true && audio.clip.fileName.length > 0)
-    .map((audio: CrmAudio): VisitRecordingTime => ({ id: audio.clip.id, durationMs: audio.verifiedDurationMs ?? audio.clip.activeDurationEstimateMs } as VisitRecordingTime))
+    .map((audio: CrmAudio): VisitRecordingTime => ({ id: audio.clip.id, durationMs: audio.recordingDurationMs ?? audio.verifiedDurationMs ?? audio.clip.activeDurationEstimateMs } as VisitRecordingTime))
   return pendingVisitRecordingTime(local, remoteRecordingTimes.value, recordingHere.value ? crmRecorder.unindexedDurationMs : 0)
 })
 const recordingStatus = computed((): string => {
   const running = recordingHere.value && recordingActive.value
-  const statusText = running ? (crmRecorder.phase == 'recording' ? '录音中' : '录音待恢复')
+  const statusText = running ? (crmRecorder.phase == 'recording' ? '录音中' : crmRecorder.phase == 'starting' ? '正在启动录音' : crmRecorder.phase == 'restarting' ? '正在恢复录音' : crmRecorder.phase == 'stopping' || crmRecorder.phase == 'saving' ? '正在保存录音' : '录音待恢复')
     : confirmedRecordingTotal.value + pendingRecordingTotal.value > 0 ? '录音已保存' : '录音未开始'
-  const pending = pendingRecordingTotal.value > 0 ? ' · 待核约 ' + visitClock(pendingRecordingTotal.value) : ''
-  return statusText + ' · 已核时 ' + visitClock(confirmedRecordingTotal.value) + pending
+  const pending = pendingRecordingTotal.value > 0 || recordingEstimated.value
+  return statusText + ' · 累计 ' + (pending ? '约 ' : '') + visitClock(confirmedRecordingTotal.value + pendingRecordingTotal.value) + (pending ? ' · 待同步确认' : '')
 })
-const recordingInterrupted = computed((): boolean => status.value == 'CHECKED_IN' && rules.value.automaticRecording && !ending.value && (!recordingActive.value || crmRecorder.phase == 'interrupted' || crmRecorder.phase == 'paused' || crmRecorder.phase == 'error'))
-const visiblePhotoCount = computed((): number => {
-  const photos = media.value.photos.filter((p: CrmPhoto): boolean => p.captureSource != 'FILE_IMPORT')
-  const uploaded = photos.filter((p: CrmPhoto): boolean => p.uploaded).length
-  return Math.max(photoCount.value, uploaded) + photos.length - uploaded
+const recordingNotice = computed((): string => {
+  if (status.value != 'CHECKED_IN' || ending.value) return ''
+  if (recordingHere.value) {
+    if (crmRecorder.phase == 'recording') return ''
+    if (crmRecorder.phase == 'starting' || crmRecorder.phase == 'restarting') return crmRecorder.message
+    if (crmRecorder.message.length > 0) return crmRecorder.message
+    if (crmRecorder.phase == 'paused') return '录音已暂停'
+    if (crmRecorder.phase == 'interrupted' || crmRecorder.phase == 'interrupted-saved') return '录音已中断，可以重试'
+  }
+  return recordingProblem.value
 })
-const pendingMaterials = computed((): number => media.value.photos.filter((p: CrmPhoto): boolean => !p.uploaded && p.captureSource != 'FILE_IMPORT').length + media.value.recordings.filter((a: CrmAudio): boolean => !a.uploaded && a.captureSource != 'FILE_IMPORT' && a.clip.fileName.length > 0).length)
+const recordingInterrupted = computed((): boolean => rules.value.automaticRecording && recordingNotice.value.length > 0 &&
+  (!recordingHere.value || ['interrupted', 'interrupted-saved', 'paused', 'error', 'busy'].includes(crmRecorder.phase)))
+const confirmedPhotoCount = computed((): number => Math.max(photoCount.value, media.value.photos.filter((photo: CrmPhoto): boolean => photo.captureSource != 'FILE_IMPORT' && photo.uploaded).length))
+const visiblePhotoCount = computed((): number => confirmedPhotoCount.value + media.value.photos.filter((photo: CrmPhoto): boolean => crmPhotoPending(photo)).length)
+const pendingMaterials = computed((): number => media.value.photos.filter((photo: CrmPhoto): boolean => crmPhotoPending(photo)).length + media.value.recordings.filter((a: CrmAudio): boolean => !a.uploaded && a.captureSource != 'FILE_IMPORT' && a.clip.fileName.length > 0).length)
 let owner = ''; let generation = 0; let completionBody: UTSJSONObject | null = null; let locationTimer = 0
 let pageVisible = false
 const photoCaptureActive = ref(false); let photoReturnPending = false; let departureRevisionAtHide = 0
 function draftKey(): string { return 'rigour.crm.result.v1.' + encodeURIComponent(crmMediaOwner()) + '.' + captureId.value }
-function validateFields(): void { fieldwork.value.contactIds = selected.value; fieldwork.value.contactOutcome = outcome.value; fieldErrors.value = validateVisitFieldwork(fieldwork.value, dictionaries.value, visiblePhotoCount.value, requiredPhotos.value) }
+let editedNoteKey = ''
+function validateFields(): void { refreshFollowupDay(); fieldwork.value.contactIds = selected.value; fieldwork.value.contactOutcome = outcome.value; fieldErrors.value = validateVisitFieldwork(fieldwork.value, dictionaries.value, visiblePhotoCount.value, requiredPhotos.value, note.value, firstFollowupDay.value) }
 function saveDraft(): void {
   if (!ready.value || submitted.value) return
   fieldwork.value.contactIds = selected.value; fieldwork.value.contactOutcome = outcome.value
@@ -241,11 +294,32 @@ function saveDraft(): void {
   try { uni.setStorageSync(draftKey(), JSON.stringify({ note: note.value, outcome: outcome.value, selected: selected.value, fieldwork: fieldwork.value } as UTSJSONObject)); draftSaved.value = true }
   catch (e) { draftSaved.value = false; error.value = '本机草稿保存失败，请保留当前页面' }
 }
+function editNote(value: string): void {
+  if (!ready.value || submitted.value || owner != crmOwner() || note.value == value) return
+  note.value = value
+  editedNoteKey = draftKey()
+  saveDraft()
+}
 function chooseOutcome(value: string): void { outcome.value = value; saveDraft() }
 function toggle(id: string): void { if (submitted.value || busy.value) return; selected.value = selected.value.includes(id) ? selected.value.filter((v: string): boolean => v != id) : selected.value.concat([id]); saveDraft() }
 function openPeople(): void { if (submitted.value || busy.value) return; sheetTitle.value = '选择接待人'; sheet.value = 'people' }
-function openRecordings(): void { sheetTitle.value = '录音状态'; sheet.value = 'recording' }
-function manageContacts(): void { if (submitted.value || busy.value) return; saveDraft(); contactError.value = ''; sheet.value = 'contact' }
+function editContactName(event: UniInputEvent): void { contactName.value = event.detail.value }
+function blurContactName(event: UniInputBlurEvent): void { contactName.value = event.detail.value }
+function editContactPhone(event: UniInputEvent): void { contactPhone.value = event.detail.value }
+function blurContactPhone(event: UniInputBlurEvent): void { contactPhone.value = event.detail.value }
+function editContactWechat(event: UniInputEvent): void { contactWechat.value = event.detail.value }
+function blurContactWechat(event: UniInputBlurEvent): void { contactWechat.value = event.detail.value }
+function manageContacts(): void {
+  if (submitted.value || busy.value) return
+  saveDraft(); contactError.value = ''; sheet.value = 'contact'
+  // Initialize only on opening. Rebinding value during recording timer updates interrupts an iOS IME.
+  nextTick(() => {
+    if (sheet.value != 'contact') return
+    if (contactName.value.length > 0) uni.getElementById('contactName')?.setAttribute('value', contactName.value)
+    if (contactPhone.value.length > 0) uni.getElementById('contactPhone')?.setAttribute('value', contactPhone.value)
+    if (contactWechat.value.length > 0) uni.getElementById('contactWechat')?.setAttribute('value', contactWechat.value)
+  })
+}
 function chooseRole(event: UniPickerChangeEvent): void { const index = event.detail.value as number; contactRole.value = options('STORE_CONTACT_ROLE')[index].code }
 async function addContact(): Promise<void> {
   if (contactBusy.value) return
@@ -272,7 +346,17 @@ function selectOption(code: string): void {
 }
 function removeBusiness(index: number): void { if (submitted.value || busy.value) return; fieldwork.value.businesses.splice(index, 1); saveDraft() }
 function chooseNoIntention(): void { if (submitted.value || busy.value) return; fieldwork.value.noIntention = !fieldwork.value.noIntention; if (fieldwork.value.noIntention) fieldwork.value.businesses = []; saveDraft() }
-function chooseNextDate(event: UniPickerChangeEvent): void { fieldwork.value.nextContactDate = event.detail.value as string; saveDraft() }
+function openFollowupDate(): void {
+  if (busy.value || submitted.value) return
+  refreshFollowupDay()
+  sheet.value = 'followup-date'
+}
+function chooseNextDate(day: string): void {
+  if (busy.value || submitted.value || sheet.value != 'followup-date') return
+  refreshFollowupDay()
+  if (!validVisitFollowupDate(day, firstFollowupDay.value)) { uni.showToast({ title: '跟进日期最早可选明天，请重新选择', icon: 'none' }); return }
+  fieldwork.value.nextContactDate = day; sheet.value = ''; saveDraft()
+}
 function clearFollowup(): void { fieldwork.value.nextAction = ''; fieldwork.value.nextContactDate = ''; saveDraft() }
 function onSheetKeyboard(event: UniInputKeyboardHeightChangeEvent): void { sheetKeyboardHeight.value = Math.max(0, event.detail.height) }
 function closeSheet(): void {
@@ -290,10 +374,10 @@ function applyPhotoStatus(evidence: UTSJSONObject): void {
   requiredPhotos.value = Math.max(1, evidence.getNumber('requiredStorefrontPhotoCount') ?? 1)
 }
 function applyRecordingTime(recording: UTSJSONObject): void {
-  confirmedRecordingTotal.value = recording.getNumber('verifiedTotalDurationMs') ?? 0
   remoteRecordingTimes.value = (recording.getArray<UTSJSONObject>('clips') ?? [] as UTSJSONObject[])
-    .filter((clip: UTSJSONObject): boolean => clip.getBoolean('durationEstimated') == false && clip.getNumber('durationMs') != null)
     .map((clip: UTSJSONObject): VisitRecordingTime => ({ id: clip.getString('clientClipId') ?? '', durationMs: clip.getNumber('durationMs') ?? 0 } as VisitRecordingTime))
+  confirmedRecordingTotal.value = recording.getNumber('recordingDurationMs') ?? remoteRecordingTimes.value.reduce((sum: number, clip: VisitRecordingTime): number => sum + clip.durationMs, 0)
+  recordingEstimated.value = recording.getNumber('recordingDurationMs') == null && remoteRecordingTimes.value.length > 0
 }
 async function refreshRecordingTime(): Promise<void> {
   const version = generation; const account = crmOwner()
@@ -302,6 +386,10 @@ async function refreshRecordingTime(): Promise<void> {
     if (version == generation && account == crmOwner()) applyRecordingTime(recording)
   } catch (_) { /* Retain the last server measurement until the next refresh. */ }
 }
+function openRecordings(): void {
+  sheetTitle.value = '录音状态'; sheet.value = 'recording'
+  crmRefreshRecordingStatus(captureId.value); refreshRecordingTime()
+}
 async function refreshPhotoStatus(): Promise<void> {
   const version = generation; const account = crmOwner()
   try {
@@ -309,7 +397,50 @@ async function refreshPhotoStatus(): Promise<void> {
     if (version == generation && account == crmOwner()) applyPhotoStatus(evidence)
   } catch (e) { if (version == generation && account == crmOwner()) error.value = crmMessage(e) }
 }
+function clearVisitDistance(keepLast: boolean = false): void {
+  distanceRequest++
+  if (!keepLast || distanceLoading.value) distanceLabel.value = ''
+  distanceLoading.value = false
+}
+async function measureVisitDistance(): Promise<CrmVisitLocation> {
+  const request = ++distanceRequest; const account = crmOwner(); const capture = captureId.value
+  const current = (): boolean => request == distanceRequest && account == crmOwner() && capture == captureId.value && pageVisible && status.value == 'CHECKED_IN'
+  const began = Date.now()
+  distanceLoading.value = true; distanceLabel.value = '正在获取当前位置…'
+  try {
+    const fix = await crmLocationEvidence(rules.value.maximumLocationAccuracyMeters, 12000, workFixTimeoutReporter('VISIT_DISTANCE', { storeId: storeId.value, visitId: capture } as UTSJSONObject))
+    if (current()) {
+      const lng = distanceTarget?.getNumber('longitude'); const lat = distanceTarget?.getNumber('latitude')
+      if (lng == null || lat == null) distanceLabel.value = '门店坐标待核对'
+      else {
+        const meters = nearbyDistance(fix.location.getNumber('longitude')!, fix.location.getNumber('latitude')!, lng!, lat!)
+        recordWorkDiagnostic('VISIT_DISTANCE', 'SUCCEEDED', { visitId: capture, storeId: storeId.value, requestedAt: fix.requestedAt,
+          sampledAt: fix.observedAt, accuracyMeters: fix.location.getNumber('accuracyMeters'), distanceMeters: meters } as UTSJSONObject)
+        const time = attendanceClock(new Date(fix.observedAt + attendance.serverOffset).toISOString())
+        distanceLabel.value = '当前距门店' + nearbyDistanceText(meters) + ' · ' + time
+      }
+    }
+    return fix
+  } catch (e) {
+    if (current()) {
+      distanceLabel.value = '未取得当前位置'
+      recordWorkDiagnostic('VISIT_DISTANCE', 'FAILED', { visitId: capture, storeId: storeId.value, requestedAt: began, durationMs: Date.now() - began, reason: workDiagnosticReason(e) } as UTSJSONObject)
+    }
+    throw e
+  }
+  finally { if (current()) distanceLoading.value = false }
+}
+async function refreshVisitDistance(): Promise<void> {
+  if (!pageVisible || status.value != 'CHECKED_IN' || submitted.value) return
+  if (distanceTarget?.getNumber('longitude') == null || distanceTarget?.getNumber('latitude') == null) {
+    clearVisitDistance(); distanceLabel.value = '门店坐标待核对'
+    recordWorkDiagnostic('VISIT_DISTANCE', 'FAILED', { visitId: captureId.value, storeId: storeId.value, reason: 'STORE_COORDINATES_MISSING' } as UTSJSONObject)
+    return
+  }
+  try { await measureVisitDistance() } catch (_) { /* The distance row shows the outcome. */ }
+}
 async function reload(): Promise<void> {
+  clearVisitDistance(); distanceTarget = null
   const version = ++generation; loading.value = true; error.value = ''; ready.value = false; baseLoaded.value = false; historicalLabels.value = {} as UTSJSONObject; verificationState.value = ''
   const account = crmOwner(); const startedAt = Date.now()
   const current = (): boolean => version == generation && account == crmOwner()
@@ -325,11 +456,21 @@ async function reload(): Promise<void> {
     const arrived = detail.getString('checkedInAt') ?? ''; const departed = detail.getString('checkedOutAt') ?? ''; timeText.value = visitBoardTime(arrived, departed)
     uni.setNavigationBarTitle({ title: detail.getString('status') == 'CHECKED_IN' ? '拜访中' : '拜访详情' })
     storeName.value = detail.getJSON('targetSnapshot')?.getString('storeName') ?? '门店拜访'; status.value = detail.getString('status') ?? ''; submitted.value = (detail.getString('resultSubmittedAt') ?? '').length > 0 || status.value == 'CANCELLED'
-    note.value = detail.getString('resultNote') ?? ''; baseLoaded.value = true
-    if (status.value == 'CANCELLED') { stopCrmDeparture(captureId.value); ready.value = true; return }
+    interrupted.value = detail.getString('endReason') == 'PERMISSION_LOST'; if (interrupted.value) submitted.value = true
+    if (status.value == 'CHECKED_IN' && !submitted.value) crmRecoverVisitPhotos(captureId.value)
+    const keepEditedNote = !submitted.value && editedNoteKey == draftKey()
+    if (!keepEditedNote) note.value = detail.getString('resultNote') ?? ''
+    baseLoaded.value = true
+    if (status.value == 'CANCELLED') {
+      stopCrmDeparture(captureId.value); refreshMedia()
+      const raw = uni.getStorageSync(draftKey())
+      if (typeof raw == 'string' && (raw as string).length > 0) note.value = JSON.parse<UTSJSONObject>(raw as string)?.getString('note') ?? note.value
+      ready.value = true; return
+    }
     if (appEnvironment.environment == 'development') console.log('[DEV VISIT PAGE] baseMs=' + (Date.now() - startedAt).toString())
-    rules.value = captureRules; ending.value = crmEndingVisit(captureId.value)
-    if (detail.getString('status') == 'CHECKED_IN' && captureRules.automaticRecording && !ending.value) { try { crmEnsureAutomaticRecording(captureId.value) } catch (e) { error.value = crmMessage(e) } }
+    rules.value = captureRules; distanceTarget = detail.getJSON('targetSnapshot'); refreshVisitDistance(); ending.value = crmEndingVisit(captureId.value)
+    recordingProblem.value = ''
+    if (detail.getString('status') == 'CHECKED_IN' && captureRules.automaticRecording && !ending.value) { try { crmEnsureAutomaticRecording(captureId.value) } catch (e) { recordingProblem.value = crmMessage(e) } }
     if (captureRules.automaticCheckout && detail.getString('status') == 'CHECKED_IN') ensureCrmDeparture(captureId.value).catch((e) => { if (current()) error.value = e == null ? '离店监测暂不可用，请重试' : crmMessage(e!) })
     let people: CrmContact[] = []; let reception: CrmContact[] = []; let visit: CrmVisitRecord | null = null
     let evidence = {} as UTSJSONObject; let recording = {} as UTSJSONObject; let form: VisitFieldworkForm | null = null; let accepted: UTSJSONObject | null = null
@@ -345,7 +486,7 @@ async function reload(): Promise<void> {
     if (!current()) return
     reviewReason.value = crmVisitReason(visit?.reviewReason ?? '')
     contacts.value = people; selected.value = reception.map((c: CrmContact): string => c.id); receptionText.value = reception.map((c: CrmContact): string => c.name + '（' + c.role + '）').join('、')
-    note.value = detail.getString('resultNote') ?? ''; outcome.value = detail.getString('contactOutcome') ?? ''
+    outcome.value = detail.getString('contactOutcome') ?? ''
     dictionaries.value = form!.dictionaries; syncStatus.value = form!.syncStatus
     if (submitted.value) readVisitVerification(storeId.value, visitId.value).then((value: VisitVerification) => { if (current()) { verificationState.value = value.state; reviewReason.value = value.reason } }).catch((e) => { if (current()) { reviewReason.value = e == null ? '请稍后刷新结果' : crmMessage(e!) } })
     fieldwork.value = emptyVisitFieldwork(); fieldwork.value.storeRevision = form!.storeRevision
@@ -354,7 +495,25 @@ async function reload(): Promise<void> {
     applyPhotoStatus(evidence)
     minimumClipSeconds.value = recording.getNumber('minimumClipSeconds') ?? 30
     applyRecordingTime(recording)
-    if (!submitted.value) { const raw = uni.getStorageSync(draftKey()); if (raw != null && (raw as string).length > 0) { const saved = JSON.parse<UTSJSONObject>(raw as string); if (saved != null) { note.value = saved.getString('note') ?? ''; outcome.value = saved.getString('outcome') ?? ''; selected.value = ((saved['selected'] as string[] | null) ?? [] as string[]).filter((id: string): boolean => people.some((c: CrmContact): boolean => c.id == id && c.status == 'ACTIVE')); if (saved.getJSON('fieldwork') != null) { fieldwork.value = visitFieldworkDraft(saved.getJSON('fieldwork')!); if (fieldwork.value.storeRevision != form!.storeRevision) { fieldwork.value.storeRevision = form!.storeRevision; fieldwork.value.businessStatus = ''; fieldwork.value.businessTypeCode = ''; error.value = '门店资料已更新，请重新确认营业状态和经营类型' } } } } }
+    if (!submitted.value || interrupted.value) {
+      const raw = uni.getStorageSync(draftKey())
+      const saved = typeof raw == 'string' && (raw as string).length > 0 ? JSON.parse<UTSJSONObject>(raw as string) : null
+      if (saved != null) {
+        if (!keepEditedNote) note.value = saved.getString('note') ?? note.value
+        outcome.value = saved.getString('outcome') ?? ''
+        selected.value = ((saved['selected'] as string[] | null) ?? [] as string[])
+          .filter((id: string): boolean => people.some((c: CrmContact): boolean => c.id == id && c.status == 'ACTIVE'))
+        const storedFieldwork = saved.getJSON('fieldwork')
+        if (storedFieldwork != null) {
+          fieldwork.value = visitFieldworkDraft(storedFieldwork)
+          if (fieldwork.value.storeRevision != form!.storeRevision) {
+            fieldwork.value.storeRevision = form!.storeRevision
+            fieldwork.value.businessStatus = ''; fieldwork.value.businessTypeCode = ''
+            error.value = '门店资料已更新，请重新确认营业状态和经营类型'
+          }
+        }
+      }
+    }
     refreshMedia(); draftSaved.value = !submitted.value && note.value.length > 0; ready.value = true
     if (appEnvironment.environment == 'development') console.log('[DEV VISIT PAGE] readyMs=' + (Date.now() - startedAt).toString())
   } catch (e) { if (version == generation) { const message = crmMessage(e); error.value = baseLoaded.value && message == apiErrorMessage('FORBIDDEN', 403) ? '当前无权查看该客户的联系人及拜访材料' : message } } finally { if (version == generation) loading.value = false }
@@ -368,26 +527,29 @@ async function takePhoto(): Promise<void> {
 }
 function photoPath(photo: CrmPhoto): string { return crmPhotoPath(photo) }
 function preview(photo: CrmPhoto): void { uni.previewImage({ urls: [crmPhotoPath(photo)] }) }
-function resumeRecording(): void { try { crmResumeAutomaticRecording(captureId.value); ending.value = false } catch (e) { error.value = crmMessage(e) } }
+function resumeRecording(): void { try { crmResumeAutomaticRecording(captureId.value); ending.value = false; recordingProblem.value = '' } catch (e) { recordingProblem.value = crmMessage(e) } }
 function startRecording(): void { try { crmStartRecording(captureId.value) } catch (e) { error.value = crmMessage(e) } }
 function stopRecording(): void { crmStopRecording() }
 function retryRecording(): void { crmRetryRecording(); refreshMedia() }
 async function upload(): Promise<void> { if (busy.value) return; busy.value = true; error.value = ''; saveDraft(); try { await crmUpload(captureId.value, minimumClipSeconds.value); await reload() } catch (e) { error.value = crmMessage(e); refreshMedia() } finally { busy.value = false } }
 function completionStorageKey(): string { return 'rigour.crm.complete.v1.' + encodeURIComponent(crmMediaOwner()) + '.' + captureId.value }
-async function completionLocation(): Promise<UTSJSONObject> {
-  let point = crmRecentVisitLocation(customerNearbyVisitLocation(), rules.value.maximumLocationAccuracyMeters)
-  if (point != null) return point
+async function completionLocation(): Promise<CrmVisitLocation> {
   completionStage.value = '更新位置…'
-  await customerNearbyLocation('MINE', true)
-  point = crmRecentVisitLocation(customerNearbyVisitLocation(), rules.value.maximumLocationAccuracyMeters)
-  if (point == null) throw new Error('当前定位精度不足，请到开阔位置重试')
-  return point
+  return await measureVisitDistance()
 }
-function keepLocationFresh(): void {
-  if (pageVisible && status.value == 'CHECKED_IN' && !busy.value) customerNearbyLocation('MINE').catch((_e) => {})
+function openPermissionSettings(): void { openWorkPermissionSettings() }
+function refreshPermissions(): void {
+  permissionMessage.value = workPermissionIssue()
+  if (permissionMessage.value.length > 0 && workLocationIssue().length > 0) {
+    clearVisitDistance(); distanceLabel.value = '未取得当前位置'
+  }
 }
 async function completeVisit(): Promise<void> {
   if (busy.value || !ready.value || cancelled.value) return
+  if (status.value == 'CHECKED_IN') {
+    refreshPermissions()
+    if (permissionMessage.value.length > 0) { saveDraft(); return }
+  }
   if (completionBody == null) {
     const saved = uni.getStorageSync(completionStorageKey())
     if (saved != null && (saved as string).length > 0) completionBody = JSON.parse<UTSJSONObject>(saved as string)
@@ -399,24 +561,33 @@ async function completeVisit(): Promise<void> {
   busy.value = true; error.value = ''; completionStage.value = '保存录音和照片…'
   const account = crmOwner(); const version = generation; const startedAt = Date.now()
   try {
+    let checkoutPoint: CrmVisitLocation | null = null
     if (completionBody == null) {
       saveDraft()
-      let preparing = true
-      try {
-        await Promise.all<void>([
-          crmFinishRecording(captureId.value).then(() => { if (preparing) completionStage.value = '同步现场照片…' }),
-          crmUploadPhotos(captureId.value).then(() => { if (preparing) completionStage.value = '保存录音…' })
-        ])
-      } finally { preparing = false }
+      await crmUploadPhotos(captureId.value)
       if (account != crmOwner()) return
-      const checkoutPoint = status.value == 'CHECKED_IN' ? await completionLocation() : null
+      refreshMedia()
+      if (confirmedPhotoCount.value < requiredPhotos.value) throw new Error(visiblePhotoCount.value >= requiredPhotos.value ? '照片已保存在本机，请重试同步' : '请补拍所需的现场照片')
+      if (status.value == 'CHECKED_IN') checkoutPoint = await completionLocation()
+      if (account != crmOwner()) return
+      completionStage.value = '保存录音…'
+      await crmFinishRecording(captureId.value)
       if (account != crmOwner()) return
       ending.value = true
-      const eventId = crmId()
-      const checkout = checkoutPoint == null ? null : { idempotencyKey: eventId, deviceEventId: eventId, clientOccurredAt: new Date(Date.now() + attendance.serverOffset).toISOString(), location: checkoutPoint } as UTSJSONObject
-      completionBody = { result: { contactOutcome: outcome.value, kpName: null, kpPhone: null, intentionLevel: null, resultNote: note.value.trim(), fieldwork: visitFieldworkBody(fieldwork.value) } as UTSJSONObject, checkout } as UTSJSONObject
-      uni.setStorageSync(completionStorageKey(), JSON.stringify(completionBody))
+    } else {
+      const latest = crmObject(await crmCall('/sales/me/visits/' + captureId.value))
+      if (account != crmOwner()) return
+      const state = latest.getString('status') ?? ''
+      if (state != 'CHECKED_IN' && state != 'CHECKED_OUT') throw new Error('拜访状态已变化，请刷新后重试')
+      status.value = state
     }
+    if (status.value == 'CHECKED_IN' && crmRecentVisitLocation(checkoutPoint, rules.value.maximumLocationAccuracyMeters) == null) checkoutPoint = await completionLocation()
+    if (account != crmOwner()) return
+    if (completionBody == null) completionBody = { result: { contactOutcome: outcome.value, kpName: null, kpPhone: null, intentionLevel: null, resultNote: note.value.trim(), fieldwork: visitFieldworkBody(fieldwork.value) } as UTSJSONObject, checkout: null } as UTSJSONObject
+    const eventId = crmId()
+    // Never send a saved checkout point on a later tap. Reconcile first, then create a fresh attempt.
+    completionBody!['checkout'] = checkoutPoint == null ? null : { idempotencyKey: eventId, deviceEventId: eventId, clientOccurredAt: new Date(checkoutPoint!.observedAt + attendance.serverOffset).toISOString(), location: checkoutPoint!.location } as UTSJSONObject
+    uni.setStorageSync(completionStorageKey(), JSON.stringify(completionBody))
     if (appEnvironment.environment == 'development') console.log('[DEV VISIT COMPLETE] prepareMs=' + (Date.now() - startedAt).toString())
     completionStage.value = '提交拜访…'
     const receipt = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/complete', 'POST', completionBody))
@@ -433,24 +604,76 @@ async function completeVisit(): Promise<void> {
     const locationFailure = message == apiErrorMessage('SALES_VISIT_OUTSIDE_RADIUS', 409) || message == apiErrorMessage('LOCATION_ACCURACY_INSUFFICIENT', 409)
     if (field != null || locationFailure) { uni.removeStorageSync(completionStorageKey()); completionBody = null }
     if (field != null) { fieldErrors.value = [field]; uni.showToast({ title: message, icon: 'none' }); scrollTarget.value = ''; nextTick(() => { scrollTarget.value = 'visit-' + field.field }) }
-    else error.value = message
+    else {
+      error.value = message
+      if (message == apiErrorMessage('SALES_VOICE_PROFILE_REQUIRED',409)) {
+        uni.showModal({ title: '需要登记本人声音', content: '本次材料已保留，登记后可继续提交。', confirmText: '去登记',
+          success: (r) => { if (r.confirm && account == crmOwner()) openWorkVoiceEnrollment('complete:' + captureId.value) } })
+      }
+    }
     ending.value = crmEndingVisit(captureId.value); refreshMedia()
   } finally { busy.value = false; completionStage.value = '' }
+}
+async function exitEvidence(reason: string): Promise<UTSJSONObject> {
+  const body = { reason: reason } as UTSJSONObject
+  try {
+    if (workLocationIssue().length > 0) return body
+    const fix = await crmLocationEvidence(rules.value.maximumLocationAccuracyMeters, 12000, workFixTimeoutReporter('VISIT_CANCEL', { storeId: storeId.value, visitId: captureId.value } as UTSJSONObject))
+    body['location'] = fix.location
+    body['locationAt'] = new Date(fix.observedAt + attendance.serverOffset).toISOString()
+  } catch (_) { /* A missing new fix must still allow an exceptional exit without location evidence. */ }
+  return body
+}
+async function retainRecordingForExit(): Promise<boolean> {
+  try { await crmFinishRecording(captureId.value); return true }
+  catch (_) {
+    // The recorder retains its temporary file and retry handle while the visit is closed.
+    return false
+  }
 }
 async function cancelVisit(): Promise<void> {
   if (busy.value || submitted.value) return
   busy.value = true; error.value = ''; completionStage.value = '取消中…'; const account = crmOwner(); const version = generation
-  stopCrmDeparture(captureId.value)
+  saveDraft()
   try {
-    await crmFinishRecording(captureId.value); if (account != crmOwner()) return; ending.value = true
-    const receipt = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/cancel', 'POST', { reason: '用户取消拜访' } as UTSJSONObject))
+    const recordingSaved = await retainRecordingForExit()
+    if (account != crmOwner()) return
+    ending.value = true
+    const evidence = await exitEvidence('用户取消拜访')
+    if (account != crmOwner()) return
+    const receipt = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/cancel', 'POST', evidence))
     if (account != crmOwner()) return
     rememberVisitReceipt(captureId.value, 'CANCELLED', receipt.getString('checkedOutAt') ?? '')
     status.value = 'CANCELLED'; submitted.value = true; invalidateCustomerCache()
-    uni.removeStorageSync(draftKey()); uni.removeStorageSync(completionStorageKey()); completionBody = null; crmCompleteRecording(captureId.value)
+    uni.removeStorageSync(completionStorageKey()); completionBody = null
+    if (recordingSaved) crmCompleteRecording(captureId.value)
+    stopCrmDeparture(captureId.value)
     if (version == generation && pageVisible) { uni.showToast({ title: '拜访已取消', icon: 'none' }); uni.navigateBack() }
   } catch (e) { if (account == crmOwner()) { error.value = crmMessage(e); ending.value = crmEndingVisit(captureId.value) } }
   finally { busy.value = false; completionStage.value = '' }
+}
+async function interruptVisit(): Promise<void> {
+  if (busy.value || submitted.value || status.value != 'CHECKED_IN') return
+  saveDraft(); busy.value = true; error.value = ''
+  const account = crmOwner()
+  try {
+    const recordingSaved = await retainRecordingForExit()
+    if (account != crmOwner()) return
+    const evidence = await exitEvidence(permissionMessage.value.length > 0 ? permissionMessage.value : '外勤权限中断')
+    if (account != crmOwner()) return
+    const receipt = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/interrupt','POST', evidence))
+    if (account != crmOwner()) return
+    stopCrmDeparture(captureId.value); if (recordingSaved) crmCompleteRecording(captureId.value)
+    uni.removeStorageSync(completionStorageKey()); completionBody = null
+    interrupted.value = true; submitted.value = true; status.value = 'PENDING_REVIEW'
+    rememberVisitReceipt(captureId.value,'PENDING_REVIEW',receipt.getString('checkedOutAt') ?? '')
+    invalidateCustomerCache(); uni.showToast({ title: '已异常结束，材料已保留', icon: 'none' })
+  } catch (e) { if (account == crmOwner()) error.value = crmMessage(e) }
+  finally { busy.value = false }
+}
+function confirmInterruption(): void {
+  uni.showModal({ title: '异常结束本次拜访？', content: '已采集的材料会保留。本次记录为异常结束，交由风控核查。', confirmText: '异常结束',
+    success: (r) => { if (r.confirm) interruptVisit() } })
 }
 function confirmCancellation(): void {
   if (busy.value || submitted.value) return
@@ -472,14 +695,14 @@ function showPage(): void {
     if (departureRevisionAtHide != crmDeparture.completedRevision) { reload().then(() => { focusPhotos() }); return }
     refreshMedia(); focusPhotos(); refreshPhotoStatus(); return
   }
-  if (session.authenticated) reload()
+  if (session.authenticated) reload().then(() => { if (pageVisible && takeEnrolledAction('complete:' + captureId.value)) completeVisit() })
 }
-onShow(() => { pageVisible = true; showPage(); keepLocationFresh(); if (locationTimer == 0) locationTimer = setInterval(keepLocationFresh, 10000) })
+onShow(() => { pageVisible = true; refreshFollowupDay(); showPage(); refreshPermissions(); if (locationTimer == 0) locationTimer = setInterval(() => { refreshPermissions(); refreshFollowupDay() }, 10000) })
 watch((): number => crmDeparture.completedRevision, (_value: number) => { if (pageVisible && crmDeparture.captureId == captureId.value) { saveDraft(); reload() } })
 watch((): boolean => crmUploadState.busy, (uploading: boolean) => { if (!uploading && pageVisible && ready.value) { refreshPhotoStatus(); refreshRecordingTime() } })
-onHide(() => { pageVisible = false; if (locationTimer > 0) { clearInterval(locationTimer); locationTimer = 0 }; departureRevisionAtHide = crmDeparture.completedRevision; if (photoCaptureActive.value) photoReturnPending = true; saveDraft() })
+onHide(() => { pageVisible = false; clearVisitDistance(photoCaptureActive.value); if (locationTimer > 0) { clearInterval(locationTimer); locationTimer = 0 }; departureRevisionAtHide = crmDeparture.completedRevision; if (photoCaptureActive.value) photoReturnPending = true; saveDraft() })
 onUnload(() => {
-  generation++
+  pageVisible = false; clearVisitDistance(); generation++
   if (locationTimer > 0) clearInterval(locationTimer)
 })
 watch((): boolean => session.authenticated, (_authenticated: boolean) => { if (pageVisible) showPage() })
@@ -544,7 +767,6 @@ watch((): boolean => session.authenticated, (_authenticated: boolean) => { if (p
 .cv-input { width: 100%; height: 48px; padding: 8px 12px; background-color: var(--sw-surface); border-radius: 8px; color: var(--sw-ink); font-size: 15px; margin-top: 8px; }
 .cv-field-error { color: var(--sw-error); font-size: 13px; line-height: 20px; padding: 4px 0; }
 .cv-notes { padding-top: 12px; }
-.cv-textarea { width: 100%; height: 104px; padding: 12px; margin-top: 8px; background-color: var(--sw-surface); border-radius: 8px; font-size: 15px; line-height: 24px; color: var(--sw-ink); }
 .cv-saved { flex-direction: row; align-items: center; margin-top: 8px; }
 .cv-saved-icon { width: 14px; height: 14px; margin-right: 4px; }
 .cv-error { flex-direction: row; align-items: center; background-color: var(--sw-accent-soft); padding: 8px 12px; margin-top: 12px; border-radius: 8px; }
@@ -555,6 +777,8 @@ watch((): boolean => session.authenticated, (_authenticated: boolean) => { if (p
 .cv-footer-inner { flex-direction: row; align-items: center; width: 100%; max-width: 560px; align-self: center; padding: 12px 20px; }
 .cv-complete { min-height: 52px; line-height: 24px; padding: 14px 12px; margin: 0; border-width: 0; border-radius: 10px; background-color: var(--sw-accent); color: var(--sw-canvas); font-size: 16px; font-weight: bold; }
 .cv-primary { flex: 1; }
+.cv-permission { flex-direction: row; align-items: center; justify-content: space-between; padding: 4px 14px; }
+.cv-permission .cv-small { flex: 1; }
 .cv-cancel { min-height: 48px; line-height: 24px; padding: 12px 8px; margin: 0 12px 0 0; border-width: 0; background-color: transparent; color: var(--sw-muted); font-size: 14px; }
 .cv-sheet-mask { position: fixed; top: 0; bottom: 0; left: 0; right: 0; background-color: rgba(0,0,0,0.32); padding-top: 24px; justify-content: flex-end; z-index: 50; }
 .cv-sheet { flex-shrink: 1; background-color: var(--sw-canvas); border-top-left-radius: 20px; border-top-right-radius: 20px; padding: 6px 20px 24px; padding-bottom: env(safe-area-inset-bottom); }

@@ -9,30 +9,67 @@ function object(value) {
 }
 function load(file, modules={}) { const ctx={exports:{},require:n=>modules[n]??{}, Map, Error}; vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,ctx);return ctx.exports }
 const form = load('app/services/visit-fieldwork.uts'), recording = load('app/services/visit-recording-time.uts')
+function mountDateComponent(name, props, api) {
+ const path = 'app/components/' + name + '/' + name + '.uvue'
+ const page = fs.readFileSync(path, 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
+ const emitted = [], ctx = { exports: {}, defineProps: () => props, defineEmits: () => (...event) => emitted.push(event),
+   ref: value => ({value}), computed: read => ({get value() { return read() }}), watch: () => {}, nextTick: f => f() }
+ vm.runInNewContext(ts.transpileModule(page + '\nexports.api = {' + api + '}', {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText, ctx)
+ return { view: ctx.exports.api, emitted }
+}
+test('three follow-up date columns retain the real month and clamp leap days and the earliest date', () => {
+ const {view, emitted} = mountDateComponent('visit-followup-date-wheel',
+   {firstDay:'2026-12-09', selectedDay:'2028-02-29'}, 'years,months,days,chooseYear,chooseMonth,chooseDay,confirm')
+ view.chooseYear(2027); view.confirm(); assert.deepEqual(emitted.pop(), ['confirm','2027-02-28'])
+ view.chooseMonth(1); view.chooseDay(12); view.confirm(); assert.deepEqual(emitted.pop(), ['confirm','2027-01-12'])
+ view.chooseDay(1); view.chooseYear(2026); view.confirm(); assert.deepEqual(emitted.pop(), ['confirm','2026-12-09'])
+ assert.deepEqual(plain(view.months.value),[12]); assert.equal(view.days.value[0],9)
+})
+test('a date column can be swiped or tapped and ignores scroll events from relayout', () => {
+ const {view, emitted} = mountDateComponent('visit-date-column',
+   {values:[2026,2027,2028],selected:2026,unit:'年',label:'年份'}, 'begin,scroll,settle,pick,targetTop')
+ const at = y => ({ detail: {scrollTop:y} })
+ view.scroll(at(44)); assert.equal(emitted.length,0)
+ view.begin(); view.scroll(at(47)); assert.deepEqual(emitted.pop(),['pick',2027])
+ view.settle(at(47)); assert.equal(view.targetTop.value,44)
+ view.pick(2028); assert.deepEqual(emitted.pop(),['pick',2028]); assert.equal(view.targetTop.value,88)
+})
 const dictionaries = Object.entries({CRM_STORE_BUSINESS_STATUS:['OPEN','TEMP_CLOSED','CLOSED','UNKNOWN'],STORE_BUSINESS_TYPE:['TYPE'],VISIT_CONTACT_OUTCOME:['CONTACTED','OTHER_NO_CONTACT'],VISIT_NO_CONTACT_REASON:['BUSY','OTHER'],BUSINESS_LINE:['LINE','SECOND'],CUSTOMER_INTENTION_LEVEL:['HIGH','MEDIUM','LOW','NONE'],CUSTOMER_COOP_STATUS:['COOPERATED'],VISIT_NEXT_ACTION:['CONTACT']}).map(([code,values])=>({code,options:values.map(code=>({code,name:code}))}))
 const valid = () => ({...form.emptyVisitFieldwork(),storeRevision:3,businessStatus:'OPEN',businessTypeCode:'TYPE',contactOutcome:'CONTACTED',contactIds:['person'],noIntention:true})
 test('missing fields identify the first field and every required omission',()=>{
-  const errors=plain(form.validateVisitFieldwork(form.emptyVisitFieldwork(),dictionaries,0,2))
+  const errors=plain(form.validateVisitFieldwork(form.emptyVisitFieldwork(),dictionaries,0,2,'店长想看报价'))
   assert.deepEqual(errors.map(e=>e.field),['status','type','outcome','photos']);assert.equal(errors[3].message,'请拍摄至少2张门头照')
 })
 test('conditional requirements match contacted, closed, and no-contact scenarios',()=>{
-  let d=valid();assert.deepEqual(plain(form.validateVisitFieldwork(d,dictionaries,1,1)),[])
-  d.businessStatus='CLOSED';assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1)[0].message,'请填写停业依据')
-  d={...valid(),contactOutcome:'OTHER_NO_CONTACT',contactIds:[],noIntention:false,noContactReason:'BUSY'};assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1).length,0)
-  d.noContactReason='OTHER';assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1)[0].field,'reason-detail')
-  d.noContactDetail='没有接待';assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1).length,0)
+  let d=valid();assert.deepEqual(plain(form.validateVisitFieldwork(d,dictionaries,1,1,'店长想看报价')),[])
+  d.businessStatus='CLOSED';assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1,'店长想看报价')[0].message,'请填写停业依据')
+  d={...valid(),contactOutcome:'OTHER_NO_CONTACT',contactIds:[],noIntention:false,noContactReason:'BUSY'};assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1,'店长想看报价').length,0)
+  d.noContactReason='OTHER';assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1,'店长想看报价')[0].field,'reason-detail')
+  d.noContactDetail='没有接待';assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1,'店长想看报价').length,0)
 })
 test('each business needs progress and cooperation remains separate from intention',()=>{
  const d={...valid(),noIntention:false,businesses:[{businessLineCode:'LINE',intentionLevel:'',cooperationStatus:''}]}
- assert.match(form.validateVisitFieldwork(d,dictionaries,1,1)[0].message,/LINE.*合作进展/)
- d.businesses[0].cooperationStatus='COOPERATED';assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1).length,0)
+ assert.match(form.validateVisitFieldwork(d,dictionaries,1,1,'店长想看报价')[0].message,/LINE.*合作进展/)
+ d.businesses[0].cooperationStatus='COOPERATED';assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1,'店长想看报价').length,0)
  assert.equal(form.visitFieldworkBody(d).businesses[0].intentionLevel,'')
- d.businesses[0].businessLineCode='DISABLED';assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1)[0].message,'请重新选择有效业务')
+ d.businesses[0].businessLineCode='DISABLED';assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1,'店长想看报价')[0].message,'请重新选择有效业务')
 })
 test('switching contact outcome excludes hidden selections and follow-up fields are paired',()=>{
  const d={...valid(),contactOutcome:'OTHER_NO_CONTACT',noContactReason:'BUSY',businesses:[{businessLineCode:'LINE',intentionLevel:'HIGH',cooperationStatus:''}],nextAction:'CONTACT'}
  const body=plain(form.visitFieldworkBody(d));assert.deepEqual(body.contactIds,[]);assert.deepEqual(body.businesses,[]);assert.equal(body.noIntention,false);assert.equal(body.nextContactDate,null)
- assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1).at(-1).message,'请选择下次跟进日期')
+ assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1,'店长想看报价').at(-1).message,'请选择下次跟进日期')
+})
+test('follow-up dates start tomorrow in Shanghai and survive year, month and leap-year boundaries',()=>{
+ const first=form.visitFollowupTomorrow
+ assert.equal(first(Date.parse('2026-12-31T15:59:59Z')),'2027-01-01')
+ assert.equal(first(Date.parse('2026-12-31T16:00:00Z')),'2027-01-02')
+ assert.equal(first(Date.parse('2028-02-28T03:00:00Z')),'2028-02-29')
+ assert.equal(first(Date.parse('2028-02-29T03:00:00Z')),'2028-03-01')
+ const draft={...valid(),nextAction:'CONTACT'}
+ for(const [day,ok] of [['1970-01-01',false],['2026-12-08',false],['2026-12-09',true],['2028-02-29',true],['2027-02-29',false],['not-a-date',false]]){
+   draft.nextContactDate=day
+   assert.equal(form.validateVisitFieldwork(draft,dictionaries,1,1,'约访门店','2026-12-09').length===0,ok,day)
+ }
 })
 test('recording clock continues through five-minute rollover, upload, resume and restart',()=>{
  const clip={id:'first',durationMs:300000}
@@ -67,4 +104,12 @@ test('server rejections focus the precise field without hiding non-field failure
  assert.equal(form.visitServerFieldError('请补充未接触原因').field,'reason-detail')
  assert.equal(form.visitServerFieldError('门店资料已更新，请刷新后确认'),null)
  assert.equal(form.visitServerFieldError('网络不可用'),null)
+})
+
+test('communicated visits require a written outcome regardless of audio; no-contact visits use the reason',()=>{
+ const d=valid()
+ assert.equal(form.validateVisitFieldwork(d,dictionaries,1,1,'  ')[0].field,'communication-note')
+ assert.equal(form.visitServerFieldError('请填写本次沟通要点').field,'communication-note')
+ d.contactOutcome='OTHER_NO_CONTACT';d.noContactReason='BUSY'
+ assert.deepEqual(plain(form.validateVisitFieldwork(d,dictionaries,1,1,'')),[])
 })

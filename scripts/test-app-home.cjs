@@ -22,6 +22,7 @@ function fixture(options = {}, cacheOptions = {}) {
     '../../services/wecom.uts': { wecomSummary: async () => ({active: '—'}) },
     '../../services/visit-workbench.uts': { visitRefresh:reactive({revision:0}), showVisitPlans: date => navigations.push('/pages/visits/visits?tab=plans&date='+date), showVisitRecords: (from,to,kind)=>navigations.push('/pages/visits/visits?kind='+kind), loadVisitBoard: () => Promise.reject(new Error('not mocked')) },
     '../../services/home-cache.uts': cache,
+    '../../services/mobile-release.uts': { checkMobileRelease: () => {} },
     '../../services/config.uts': {appEnvironment: {environment: 'test'}},
     '../../services/session.uts': { session, hasPermission: value => session.authenticated && session.permissions.includes(value), requireSession: () => { if (session.authenticated) return true; navigations.push('/pages/login/login'); return false } },
     '../../services/sales-profile.uts': { requestSalesApi: (url, success, fail) => (url.includes('visit-plans') ? planRequests : requests).push({ url, success, fail }) },
@@ -155,6 +156,16 @@ test('metric drills carry the selected range and WeCom opens the authorized cust
 });
 
 
+test('negative adjustments and refunds keep the sign outside the thousands groups', () => {
+  const context = {exports:{}, require:()=>({})};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../app/services/workbench.uts'),'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, context);
+  const money = context.exports.workbenchMoney;
+  assert.equal(money(-999), '-999');
+  assert.equal(money(-123456.78), '-123,456.78');
+  assert.equal(money(123456.78), '123,456.78');
+  assert.equal(money(0), '0');
+  assert.equal(money(null), '—');
+});
 test('previous month spans the prior year and leap February correctly', () => {
   const context = {exports:{},require:()=>({})};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../app/services/workbench.uts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, context);

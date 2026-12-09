@@ -1,8 +1,8 @@
-import { crmCall, crmObject, crmDisplayRead, crmValidateCount, crmValidatePage, crmTime, crmClaimMessage, crmVisitStatus, crmStorePhase, CrmStore } from './crm.uts'
+import { crmCall, crmObject, crmDisplayRead, crmValidateCount, crmValidatePage, crmTime, crmClaimMessage, crmPoolReviewAt, crmVisitStatus, crmStorePhase, CrmStore } from './crm.uts'
 import { readCustomerSnapshot } from './customer-cache.uts'
 import { workbenchMoney, requestWorkbench } from './workbench.uts'
 
-export type CustomerRow = { distanceText: string, nearLongitude: number | null, nearLatitude: number | null, nearCoordinateSystem: string, id: string, name: string, address: string, relation: string, tag: string, meta: string, deadline: string, blocked: string, claimLabel: string, revision: number, source: string }
+export type CustomerRow = { distanceText: string, nearLongitude: number | null, nearLatitude: number | null, nearCoordinateSystem: string, id: string, name: string, address: string, relation: string, tag: string, meta: string, deadline: string, poolReviewAt: number, blocked: string, claimLabel: string, revision: number, source: string }
 export type CustomerPage = { total: number, items: CustomerRow[], cursor: string }
 export type CustomerMetric = { key: string, title: string, value: string }
 export type CustomerContactStore = { id: string, name: string, role: string }
@@ -25,12 +25,12 @@ export function customerStoreRow(s: CrmStore): CustomerRow {
   const submitted = s.lastSubmittedVisit.length > 0
   const status = crmVisitStatus(s.lastSubmittedVisitStatus)
   const visitText = submitted ? '最近拜访 ' + customerDate(s.lastSubmittedVisit) + ' · ' + status : s.lastVisit.length > 0 ? '有效拜访 ' + customerDate(s.lastVisit) : '尚未拜访'
-  return { distanceText: '距离未知', nearLongitude: s.longitude, nearLatitude: s.latitude, nearCoordinateSystem: s.coordinateSystem, id: s.id, name: s.name, address: s.displayAddress, relation: privateStore ? 'MINE' : 'PUBLIC', tag: privateStore ? phase : '', meta: privateStore ? visitText : (s.businessStatus == 'OPEN' ? '正常营业' : '经营待核实'), deadline: privateStore ? (s.holdReason.length > 0 ? '保护保留' : '保护至' + customerDate(s.deadline)) : '', blocked: privateStore ? '' : crmClaimMessage(s.claimBlocked, s.cooldown), claimLabel: s.claimBlocked == '本人冷却中' ? '冷却中' : s.claimBlocked.length > 0 ? '不可认领' : '认领', revision: s.revision, source: privateStore ? 'MINE' : 'PUBLIC' } as CustomerRow
+  return { distanceText: '距离未知', nearLongitude: s.longitude, nearLatitude: s.latitude, nearCoordinateSystem: s.coordinateSystem, id: s.id, name: s.name, address: s.displayAddress, relation: privateStore ? 'MINE' : 'PUBLIC', tag: privateStore ? phase : '', meta: privateStore ? visitText : (s.businessStatus == 'OPEN' ? '正常营业' : '经营待核实'), deadline: privateStore ? (s.holdReason.length > 0 ? '保护保留' : '保护至' + customerDate(s.deadline)) : '', poolReviewAt: crmPoolReviewAt(s), blocked: privateStore ? '' : crmClaimMessage(s.claimBlocked, s.cooldown), claimLabel: s.claimBlocked == '本人冷却中' ? '冷却中' : s.claimBlocked.length > 0 ? '不可认领' : '认领', revision: s.revision, source: privateStore ? 'MINE' : 'PUBLIC' } as CustomerRow
 }
 export function customerHistoryRow(row: UTSJSONObject): CustomerRow {
   const relation = row.getString('relation') ?? ''
   const last = row.getString('lastOrderAt') ?? ''
-  return { distanceText: '距离未知', nearLongitude: null, nearLatitude: null, nearCoordinateSystem: '', id: row.getString('id') ?? '', name: row.getString('name') ?? '', address: row.getString('address') ?? '', relation: relation, tag: relation == 'MINE' ? '我的私海' : relation == 'PUBLIC' ? '公海' : '已转交', meta: last.length == 0 ? '' : '上次下单' + customerDate(last) + ' · 向我下单' + customerCount(row, 'orderCount') + '笔', deadline: '', blocked: '', claimLabel: '', revision: 0, source: 'HISTORY' } as CustomerRow
+  return { distanceText: '距离未知', nearLongitude: null, nearLatitude: null, nearCoordinateSystem: '', id: row.getString('id') ?? '', name: row.getString('name') ?? '', address: row.getString('address') ?? '', relation: relation, tag: relation == 'MINE' ? '我的私海' : relation == 'PUBLIC' ? '公海' : '已转交', meta: last.length == 0 ? '' : '上次下单' + customerDate(last) + ' · 向我下单' + customerCount(row, 'orderCount') + '笔', deadline: '', poolReviewAt: 0, blocked: '', claimLabel: '', revision: 0, source: 'HISTORY' } as CustomerRow
 }
 function tradeRequest(endpoint: string, from: string, to: string, suffix: string): Promise<UTSJSONObject> {
   return new Promise<UTSJSONObject>((resolve, reject) => {
@@ -52,7 +52,7 @@ async function tradeCustomers(kind: string, from: string, to: string, keyword: s
     const key = row.getString('key') ?? ''; const name = row.getString('name') ?? ''
     if (!/^[CS][1-9][0-9]{0,18}$/.test(key) || name.length == 0) throw new Error('客户统计数据不完整')
     crmValidateCount(row, 'orderCount')
-    return { distanceText: '', nearLongitude: null, nearLatitude: null, nearCoordinateSystem: '', id: key, name: name, address: '', relation: '', tag: '', meta: '最近下单 ' + customerDate(row.getString('lastOrderAt') ?? '') + ' · 累计 ' + customerCount(row, 'orderCount') + '笔', deadline: '', blocked: '', claimLabel: '', revision: 0, source: 'ORDER' } as CustomerRow
+    return { distanceText: '', nearLongitude: null, nearLatitude: null, nearCoordinateSystem: '', id: key, name: name, address: '', relation: '', tag: '', meta: '最近下单 ' + customerDate(row.getString('lastOrderAt') ?? '') + ' · 累计 ' + customerCount(row, 'orderCount') + '笔', deadline: '', poolReviewAt: 0, blocked: '', claimLabel: '', revision: 0, source: 'ORDER' } as CustomerRow
   })
   const next = begin + items.length
   return { total: total, items: items, cursor: next < total ? next.toString() : '' } as CustomerPage

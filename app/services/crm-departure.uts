@@ -1,5 +1,7 @@
 import { reactive, watch } from 'vue'
+import { attendance } from './attendance.uts'
 import { acquireBackgroundLocation, releaseBackgroundLocation, BackgroundPoint } from './background-location.uts'
+import { rememberVisitReceipt, visitRefresh } from './visit-workbench.uts'
 import { crmCall, crmObject, crmId, crmOwner, crmMessage } from './crm.uts'
 import { crmMediaOwner, crmFinishRecording, crmCompleteRecording, crmEndingVisit } from './crm-media.uts'
 
@@ -15,6 +17,7 @@ let lastSampleAt = 0
 let outsideSince = 0
 let outsideLastAt = 0
 let pending: UTSJSONObject | null = null
+let resuming = false
 
 function storageKey(account: string): string { return 'rigour.crm.departure.v1.' + encodeURIComponent(account) }
 function pendingKey(account: string): string { return storageKey(account) + '.pending' }
@@ -49,13 +52,16 @@ async function completeDeparture(): Promise<void> {
     }
     if (account != crmMediaOwner() || revision != crmOwner()) return
     crmCompleteRecording(current.captureId); stopCrmDeparture(current.captureId)
+    rememberVisitReceipt(current.captureId, 'PENDING_SUBMIT', (command['clientOccurredAt'] as string | null) ?? '')
+    visitRefresh.revision++
     crmDeparture.message = '已自动结束拜访，材料后台上传；未填结果可继续补充'
     crmDeparture.completedRevision++
   } catch (e) { if (account == crmMediaOwner()) crmDeparture.message = '离店结束待重试：' + crmMessage(e) }
   finally { completing = false }
 }
-async function acceptLocation(longitude: number, latitude: number, accuracy: number): Promise<void> {
-  const current = target; const account = owner; const revision = crmOwner(); const now = Date.now()
+async function acceptLocation(point: BackgroundPoint): Promise<void> {
+  const longitude = point.longitude; const latitude = point.latitude; const accuracy = point.accuracy
+  const current = target; const account = owner; const revision = crmOwner(); const now = point.observedAt
   if (current == null || account != crmMediaOwner() || pending != null || processing || crmEndingVisit(current.captureId)) return
   if (now - lastSampleAt < 10000) return
   lastSampleAt = now
@@ -77,7 +83,7 @@ async function acceptLocation(longitude: number, latitude: number, accuracy: num
     crmDeparture.message = '正在确认已离开门店范围'
     if (now - outsideSince < 15000) return
     const id = crmId()
-    pending = { idempotencyKey: id, deviceEventId: id, clientOccurredAt: new Date().toISOString(), location: { longitude: lng!, latitude: lat!, accuracyMeters: accuracy, source: 'APP_NATIVE' } as UTSJSONObject } as UTSJSONObject
+    pending = { idempotencyKey: id, deviceEventId: id, clientOccurredAt: new Date(now + attendance.serverOffset).toISOString(), location: { longitude: lng!, latitude: lat!, accuracyMeters: accuracy, source: 'APP_NATIVE' } as UTSJSONObject } as UTSJSONObject
     uni.setStorageSync(pendingKey(account), JSON.stringify(pending)); stopLocation()
     await completeDeparture()
   } catch (e) { if (account == crmMediaOwner()) { outsideSince = 0; crmDeparture.message = '离店定位待恢复：' + crmMessage(e) } }
@@ -88,7 +94,7 @@ function beginLocation(): void {
   // #ifdef APP
   started = true
   const capture = target!.captureId; const account = owner
-  acquireBackgroundLocation('departure', (point: BackgroundPoint) => { if (Date.now() - point.observedAt <= 30000) acceptLocation(point.longitude, point.latitude, point.accuracy) }, (message: string) => { outsideSince = 0; crmDeparture.message = '离店监测定位失败：' + message }).then(() => {
+  acquireBackgroundLocation('departure', (point: BackgroundPoint) => { const age = Date.now() - point.observedAt; if (age >= 0 && age <= 30000) acceptLocation(point) }, (message: string) => { stopLocation(); crmDeparture.message = '离店监测定位失败，正在重试：' + message }).then(() => {
     if (started && target?.captureId == capture && owner == account) crmDeparture.message = '离店监测已开启，定位不可用时不会自动结束'
   }).catch((error) => { if (target?.captureId == capture && owner == account) { stopLocation(); crmDeparture.message = '离店监测未启动：' + (error == null ? '系统定位不可用' : crmMessage(error!)) + '；请恢复定位或手动完成拜访' } })
   // #endif
@@ -108,7 +114,8 @@ export async function ensureCrmDeparture(capture: string): Promise<void> {
 }
 export async function resumeCrmDeparture(): Promise<void> {
   const account = crmMediaOwner()
-  if (account.length == 0) return
+  if (account.length == 0 || resuming) return
+  resuming = true
   if (owner != account) { stopLocation(); target = null; pending = null; owner = account }
   try {
     if (target == null) {
@@ -121,20 +128,26 @@ export async function resumeCrmDeparture(): Promise<void> {
     if (target == null) return
     const capture = target!.captureId
     crmDeparture.captureId = capture
-    if (pending != null) { await completeDeparture(); return }
     const detail = crmObject(await crmCall('/sales/me/visits/' + capture))
     if (account != crmMediaOwner()) return
-    if (detail.getString('status') != 'CHECKED_IN') { stopCrmDeparture(capture); return }
+    if (detail.getString('status') != 'CHECKED_IN') {
+      await crmFinishRecording(capture)
+      if (account != crmMediaOwner()) return
+      crmCompleteRecording(capture); stopCrmDeparture(capture); crmDeparture.completedRevision++; visitRefresh.revision++
+      return
+    }
+    if (pending != null) { await completeDeparture(); return }
     // A cold launch never prompts for location. An active visit resumes only with prior permission.
     // #ifdef APP
     if (uni.getAppAuthorizeSetting().locationAuthorized == 'authorized') beginLocation()
     // #endif
   } catch (e) { if (account == crmMediaOwner()) crmDeparture.message = '离店监测待恢复：' + crmMessage(e) }
+  finally { resuming = false }
 }
 let initialized = false
 export function startCrmDeparture(): void {
   if (initialized) return
   initialized = true
   watch((): string => crmMediaOwner(), (_account: string) => { stopLocation(); target = null; pending = null; crmDeparture.message = ''; resumeCrmDeparture() })
-  setInterval(() => { if (pending != null) completeDeparture() }, 30000)
+  setInterval(() => { if (target != null) resumeCrmDeparture() }, 30000)
 }

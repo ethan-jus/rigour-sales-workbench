@@ -12,9 +12,10 @@ const flushCallbacks = () => new Promise((resolve) => setImmediate(resolve))
 function selectAppBranch(source, app) {
   const active = [true]
   return source.split('\n').filter((line) => {
-    const directive = line.match(/^\s*\/\/ #(ifdef|ifndef) APP$/)
+    const directive = line.match(/^\s*\/\/ #(ifdef|ifndef) (.+)$/)
     if (directive) {
-      active.push(active.at(-1) && (directive[1] === 'ifdef' ? app : !app))
+      const matches = directive[2].split('||').some(flag => app && flag.trim() === 'APP')
+      active.push(active.at(-1) && (directive[1] === 'ifdef' ? matches : !matches))
       return false
     }
     if (line.match(/^\s*\/\/ #endif$/)) { active.pop(); return false }
@@ -45,9 +46,10 @@ function harness() {
   let startOptions = null
   let startCount = 0
   let stopCount = 0
+  let resumeCount = 0
   const recorder = {
     start: (options) => { startOptions = options; startCount += 1 },
-    pause() {}, resume() {}, stop: () => { stopCount += 1 },
+    pause() {}, resume() { resumeCount++ }, stop: () => { stopCount += 1 },
   }
   for (const event of ['Start', 'Pause', 'Resume', 'Stop', 'Error', 'InterruptionBegin', 'InterruptionEnd']) {
     recorder['on' + event] = (callback) => handlers.set(event, [...(handlers.get(event) || []), callback])
@@ -78,6 +80,7 @@ function harness() {
     getStartOptions: () => startOptions,
     getStartCount: () => startCount,
     getStopCount: () => stopCount,
+    getResumeCount: () => resumeCount,
     getListeners: (name) => [...(handlers.get(name) || [])],
     event: (name, result = {}) => [...(handlers.get(name) || [])].forEach((callback) => callback(result)),
     completeCopy: (error = null) => {
@@ -109,42 +112,6 @@ test('Web preview never calls native APIs or reports a successful recording', ()
   let error = ''
   loadService('location.uts', false, inaccessible).requestDeviceLocation(assert.fail, (message) => { error = message })
   assert.match(error, /浏览器/)
-})
-
-test('missing location callback times out and a late fix cannot complete the expired request', context => {
-  context.mock.timers.enable({ apis: ['setTimeout'] })
-  let request, successes = 0
-  const failures = []
-  const service = loadService('location.uts', true, { getLocation: value => { request = value } })
-  service.requestDeviceLocation(() => successes++, message => failures.push(message), 3000)
-  context.mock.timers.tick(15000)
-  request.success({latitude:31,longitude:121,accuracy:5})
-  assert.equal(successes,0)
-  assert.equal(failures.length,1)
-  assert.match(failures[0],/定位超时/)
-})
-
-test('location requests WGS84 and distinguishes callback receipt from missing accuracy', () => {
-  let request
-  let now = 1000
-  const service = loadService('location.uts', true, { getLocation: (value) => { request = value } }, { now: () => now })
-  let result
-  service.requestDeviceLocation((value) => { result = value }, assert.fail)
-  assert.equal(request.provider, 'system')
-  assert.equal(request.type, 'wgs84')
-  assert.equal(request.geocode, false)
-  now = 4000
-  request.success({ latitude: 31, longitude: 121, accuracy: 0 })
-  assert.equal(result.accuracy, null)
-  assert.equal(result.requestedAt, 1000)
-  assert.equal(result.receivedAt, 4000)
-  service.requestDeviceLocation((value) => { result = value }, assert.fail)
-  request.success({ latitude: 31, longitude: 121, accuracy: 0, horizontalAccuracy: 8 })
-  assert.equal(result.accuracy, 8)
-  let invalid = ''
-  service.requestDeviceLocation(assert.fail, (value) => { invalid = value })
-  request.success({ latitude: 91, longitude: 121, accuracy: 10 })
-  assert.match(invalid, /无效坐标/)
 })
 
 test('saved receipt follows asynchronous file and metadata writes; pauses do not count', async () => {
@@ -184,6 +151,36 @@ test('an interruption does not claim automatic resume or count interrupted time'
   h.event('Resume')
   h.setTime(31000)
   assert.equal(h.session.snapshot().activeDurationEstimateMs, 2000)
+})
+
+test('a live visit resumes the same clip after the system releases the mic and excludes the interruption', async () => {
+  const h = harness()
+  let mayResume = true
+  const capture = h.service.createCaptureSession(() => {}, { owner: 'tenant:user', captureId: 'visit' }, 300000, 0, true, () => mayResume)
+  capture.start(); h.event('Start')
+  h.setTime(11000); h.event('InterruptionBegin')
+  h.setTime(20000); h.event('InterruptionEnd')
+  assert.equal(h.getResumeCount(), 1)
+  assert.equal(capture.snapshot().phase, 'interrupted')
+  h.event('Resume'); h.setTime(22000)
+  assert.equal(capture.snapshot().systemInterrupted, false)
+  assert.equal(capture.snapshot().activeDurationEstimateMs, 3000)
+  mayResume = false; h.event('InterruptionBegin'); h.event('InterruptionEnd')
+  assert.equal(h.getResumeCount(), 1)
+  capture.stop(); h.event('InterruptionEnd'); h.event('Stop', { tempFilePath: '/tmp/visit.aac' })
+  await flushCallbacks(); h.completeCopy(); h.completeWrite()
+  assert.equal(capture.snapshot().savedClip.interrupted, true)
+  assert.equal(capture.snapshot().savedClip.activeDurationEstimateMs, 3000)
+})
+
+test('an interruption ending during an intentional pause does not restart the microphone', () => {
+  const h = harness()
+  const capture = h.service.createCaptureSession(() => {}, { owner: 'tenant:user', captureId: 'visit' }, 300000, 0, true, () => true)
+  capture.start(); h.event('Start')
+  capture.pause(); h.event('Pause')
+  h.event('InterruptionBegin'); h.event('InterruptionEnd')
+  assert.equal(h.getResumeCount(), 0)
+  assert.equal(capture.snapshot().phase, 'paused')
 })
 
 for (const failure of ['copy', 'metadata']) {
@@ -281,6 +278,8 @@ test('a corrupt index or missing audio does not hide intact recordings or delete
   await stopWithFile(h)
   h.completeCopy(); h.completeWrite()
   const validMetadata = JSON.parse([...h.files.entries()].find(([name]) => name.endsWith('.json'))[1])
+  h.files.set('/data/rigour-capture/native.m4a', 'audio')
+  h.files.set('/data/rigour-capture/native.json', JSON.stringify({ ...validMetadata, id: 'native', fileName: 'native.m4a' }))
   h.files.set('/data/rigour-capture/broken.json', '{broken')
   h.files.set('/data/rigour-capture/missing.json', JSON.stringify({ ...validMetadata, fileName: 'missing.aac' }))
   const before = h.files.size
@@ -288,13 +287,13 @@ test('a corrupt index or missing audio does not hide intact recordings or delete
   let warning = ''
   h.service.loadSavedClips((value) => { clips = value }, assert.fail, (message) => { warning = message })
   await flushCallbacks()
-  assert.equal(clips.length, 1)
+  assert.deepEqual(Array.from(clips, clip => clip.fileName).sort(), [validMetadata.fileName, 'native.m4a'].sort())
   assert.match(warning, /损坏/)
   assert.match(warning, /不可读取/)
   assert.equal(h.files.size, before)
 })
 
-test('CRM short recordings discard only their new temporary audio before persistent copy', async () => {
+test('legacy minimum-duration sessions discard only their new temporary audio', async () => {
   const h = harness(), states = []
   const capture = h.service.createCaptureSession(state => states.push(state), { owner: 'tenant:user', captureId: 'visit' }, 300000, 30000)
   capture.start(); h.event('Start'); h.setTime(39999); capture.stop()
@@ -305,7 +304,19 @@ test('CRM short recordings discard only their new temporary audio before persist
   assert.deepEqual(h.unlinks, ['/tmp/new-short.aac'])
   assert.equal(h.copies.length, 0); assert.equal(h.writes.length, 0)
 })
-test('CRM thirty-second recording reaches durable storage and is not discarded', async () => {
+test('native visit short tails reach durable storage with the full-recording policy', async () => {
+  const h = harness()
+  const capture = h.service.createCaptureSession(() => {}, { owner: 'tenant:user', captureId: 'visit' }, 300000, 0)
+  capture.start(); h.event('Start'); h.setTime(11500); capture.stop()
+  h.event('Stop', { tempFilePath: '/tmp/tail.aac' }); await flushCallbacks()
+  assert.equal(h.copies.length, 1); assert.deepEqual(h.unlinks, [])
+  h.completeCopy(); h.completeWrite()
+  assert.equal(capture.snapshot().phase, 'saved')
+  let clips
+  h.service.loadSavedClips(value => { clips = value }, assert.fail); await flushCallbacks()
+  assert.equal(clips[0].activeDurationEstimateMs, 1500)
+})
+test('legacy thirty-second recording reaches durable storage and is not discarded', async () => {
   const h = harness()
   const capture = h.service.createCaptureSession(() => {}, { owner: 'tenant:user', captureId: 'visit' }, 300000, 30000)
   capture.start(); h.event('Start'); h.setTime(40000); capture.stop()
@@ -324,19 +335,4 @@ test('a late enrollment Stop after leaving deletes audio without creating visit 
   const h=harness(),sample=h.service.createCaptureSession(()=>{},null,30000,0,false)
   sample.start();h.event('Start');sample.dispose();h.event('Stop',{tempFilePath:'/tmp/late-voice.aac'})
   await flushCallbacks();assert.deepEqual(h.unlinks,['/tmp/late-voice.aac']);assert.equal(h.copies.length,0);assert.equal(h.writes.length,0)
-})
-
-
-test('fresh shared iOS location avoids a second timeout-prone request without refreshing its age', () => {
-  let point
-  const uni = { getLocation: () => assert.fail('unnecessary one-shot GPS'), getSystemSetting: () => ({locationEnabled:true}), getAppAuthorizeSetting: () => ({locationAuthorized:'authorized'}) }
-  const service = loadService('location.uts', true, uni, {now:()=>20000}, {recentBackgroundLocation:()=>({longitude:116,latitude:40,accuracy:8,observedAt:9000})})
-  service.requestDeviceLocation(value=>point=value, assert.fail)
-  assert.equal(point.requestedAt,9000); assert.equal(point.receivedAt,20000); assert.equal(point.accuracy,8)
-})
-test('revoked location permission cannot reuse a cached native point', () => {
-  let requested=false
-  const uni={getLocation: options=>{requested=true;options.fail({errCode:1505600,errMsg:'timeout'})},getSystemSetting:()=>({locationEnabled:true}),getAppAuthorizeSetting:()=>({locationAuthorized:'denied'})}
-  const service=loadService('location.uts',true,uni,Date,{recentBackgroundLocation:()=>({longitude:116,latitude:40,accuracy:8,observedAt:Date.now()})})
-  service.requestDeviceLocation(assert.fail,message=>assert.match(message,/允许/));assert.equal(requested,true)
 })

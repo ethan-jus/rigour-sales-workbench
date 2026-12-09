@@ -1,7 +1,6 @@
 import { crmCall, crmObject, crmOwner } from './crm.uts'
-import { ensureAccessToken } from './auth.uts'
-import { appEnvironment } from './config.uts'
-import { parseApiJson } from './json.uts'
+import { uploadFieldFile } from './field-media-upload.uts'
+import { readFieldValue, writeFieldValue, clearFieldValue } from './field-storage.uts'
 export type VoiceProfile = { registered: boolean, employeeName: string, revision: number }
 function profile(data: UTSJSONObject): VoiceProfile {
   const revision = data.getNumber('revision'); const name = data.getString('employeeName'); const registered = data.getBoolean('registered')
@@ -10,22 +9,109 @@ function profile(data: UTSJSONObject): VoiceProfile {
 }
 export async function readVoiceProfile(): Promise<VoiceProfile> { return profile(crmObject(await crmCall('/sales/me/voice-profile'))) }
 export async function deleteVoiceProfile(revision: number): Promise<VoiceProfile> { return profile(crmObject(await crmCall('/sales/me/voice-profile?revision=' + revision.toString(), 'DELETE'))) }
-export function registerVoiceProfile(file: string, revision: number, owner: string, renewed: boolean = false): Promise<VoiceProfile> {
-  return new Promise<VoiceProfile>((resolve, reject) => {
-    if (owner != crmOwner()) { reject(new Error('账号已变更')); return }
-    ensureAccessToken(renewed, (token) => {
-      if (owner != crmOwner()) { reject(new Error('账号已变更')); return }
-      uni.uploadFile({ url: appEnvironment.gatewayOrigin + '/api/v1/sales/me/voice-profile', filePath: file, name: 'file', header: { Authorization: 'Bearer ' + token } as UTSJSONObject,
-        formData: { revision: revision.toString(), consent: 'true' } as UTSJSONObject, timeout: 120000,
-        success: (response) => {
-          if (owner != crmOwner()) { reject(new Error('账号已变更')); return }
-          if (response.statusCode == 401 && !renewed) { registerVoiceProfile(file, revision, owner, true).then(resolve).catch(reject); return }
-          try {
-            const body = parseApiJson(response.data)
-            if (response.statusCode >= 200 && response.statusCode < 300 && body?.getString('code') == 'OK') { resolve(profile(crmObject(body!))); return }
-            reject(new Error(body?.getString('message') ?? '登记失败，请重试'))
-          } catch (error) { reject(error) }
-        }, fail: (_) => reject(new Error('网络中断，请重试登记')) })
-    }, (message) => reject(new Error(message)))
-  })
+export type VoiceEnrollment = { requestId: string, status: string, revision: number, message: string }
+const enrollmentPath = '/sales/me/voice-profile/enrollments'
+function enrollment(data: UTSJSONObject): VoiceEnrollment {
+  const status = data.getString('status') ?? ''
+  const requestId = data.getString('requestId') ?? ''
+  const revision = data.getNumber('revision')
+  if (!['NONE', 'QUEUED', 'PROCESSING', 'RETRYING', 'SUCCEEDED', 'REJECTED', 'CANCELLED'].includes(status)
+    || (status != 'NONE' && requestId.length == 0) || revision == null) throw new Error('登记进度读取失败，请刷新')
+  return { requestId, status, revision: revision!, message: data.getString('message') ?? '' } as VoiceEnrollment
+}
+export async function readVoiceEnrollment(): Promise<VoiceEnrollment> {
+  return enrollment(crmObject(await crmCall(enrollmentPath)))
+}
+export function voiceEnrollmentPending(task: VoiceEnrollment | null): boolean {
+  return task != null && ['QUEUED', 'PROCESSING', 'RETRYING'].includes(task!.status)
+}
+export function voiceEnrollmentLabel(task: VoiceEnrollment | null): string {
+  if (task?.status == 'QUEUED') return '已提交，等待核验'
+  if (task?.status == 'PROCESSING') return '正在核验声音'
+  if (task?.status == 'RETRYING') return '等待自动重试'
+  return ''
+}
+
+export type VoiceDraft = { requestId: string, revision: number, format: string }
+const draftKey = 'voice-enrollment'
+function draftPath(id: string, format: string): string {
+  // #ifdef APP
+  return uni.env.USER_DATA_PATH + '/rigour-voice-' + id + '.' + format
+  // #endif
+  // #ifndef APP
+  return ''
+  // #endif
+}
+export async function readVoiceDraft(scope: string): Promise<VoiceDraft | null> {
+  const saved = await readFieldValue(scope, draftKey)
+  if (saved == null) return null
+  const requestId = saved!.getString('requestId') ?? ''
+  const revision = saved!.getNumber('revision')
+  if (!/^[a-zA-Z0-9-]{1,96}$/.test(requestId) || revision == null) throw new Error('本机待上传登记信息不完整')
+  const format = saved!.getString('format') ?? 'aac'
+  if (format != 'aac' && format != 'wav') throw new Error('本机待上传录音格式异常')
+  return { requestId, revision: revision!, format } as VoiceDraft
+}
+export async function stageVoiceDraft(file: string, revision: number, requestId: string, scope: string): Promise<VoiceDraft> {
+  // #ifdef APP
+  const fs = uni.getFileSystemManager()
+  const format = file.toLowerCase().endsWith('.wav') ? 'wav' : 'aac'
+  const path = draftPath(requestId, format)
+  await new Promise<void>((resolve, reject) => fs.copyFile({ srcPath: file, destPath: path,
+    success: () => resolve(), fail: (_) => reject(new Error('录音保存失败，请重新录制')) }))
+  try { await writeFieldValue(scope, draftKey, { requestId, revision, format } as UTSJSONObject) }
+  catch (e) { fs.unlink({ filePath: path, fail: (_) => {} }); throw e }
+  return { requestId, revision, format } as VoiceDraft
+  // #endif
+  // #ifndef APP
+  throw new Error('请在销售工作台 App 中录制声音')
+  // #endif
+}
+export async function clearVoiceDraft(scope: string, draft: VoiceDraft): Promise<void> {
+  // #ifdef APP
+  const fs = uni.getFileSystemManager()
+  const path = draftPath(draft.requestId, draft.format)
+  await new Promise<void>((resolve, reject) => fs.access({ path, fail: (_) => resolve(),
+    success: () => fs.unlink({ filePath: path, success: () => resolve(), fail: (_) => reject(new Error('本机录音待清理')) }) }))
+  // #endif
+  if ((await readVoiceDraft(scope))?.requestId == draft.requestId) await clearFieldValue(scope, draftKey)
+}
+export async function submitVoiceEnrollment(draft: VoiceDraft, owner: string, onDeclined: () => void): Promise<VoiceEnrollment> {
+  if (owner.length == 0 || owner != crmOwner()) throw new Error('账号已变更')
+  const form = { revision: draft.revision.toString(), consent: 'true', requestId: draft.requestId } as UTSJSONObject
+  let conflict = false
+  try {
+    const data = await uploadFieldFile(enrollmentPath, draftPath(draft.requestId, draft.format), form, false, false, (status: number, code: string) => {
+      conflict = status == 409 && code == 'CONFLICT'
+      if (code == 'SALES_VOICE_ENROLLMENT_DISABLED' || (!conflict && status >= 400 && status < 500 && status != 408 && status != 429)) onDeclined()
+    })
+    const accepted = enrollment(data)
+    if (accepted.requestId != draft.requestId) throw new Error('服务器收件状态待确认')
+    return accepted
+  } catch (e) {
+    if (!conflict) throw e
+    const latest = await readVoiceEnrollment()
+    if (owner != crmOwner()) throw new Error('账号已变更')
+    if (latest.requestId == draft.requestId || voiceEnrollmentPending(latest)) return latest
+    const revision = latest.status == 'NONE' ? latest.revision : (await readVoiceProfile()).revision
+    if (owner != crmOwner()) throw new Error('账号已变更')
+    if (revision != draft.revision) return latest
+    onDeclined()
+    throw e
+  }
+}
+
+// Resume only the originating account and action, once, after a successful enrollment.
+let enrollmentOwner = ''
+let enrollmentIntent = ''
+let enrolled = false
+export function openWorkVoiceEnrollment(intent: string): void {
+  enrollmentOwner = crmOwner(); enrollmentIntent = intent; enrolled = false
+  uni.navigateTo({ url: '/pages/voice-profile/voice-profile?from=visit' })
+}
+export function finishWorkVoiceEnrollment(): void { enrolled = enrollmentOwner == crmOwner() }
+export function takeEnrolledAction(intent: string): boolean {
+  if (!enrolled || enrollmentOwner != crmOwner() || enrollmentIntent != intent) return false
+  enrolled = false; enrollmentOwner = ''; enrollmentIntent = ''
+  return true
 }

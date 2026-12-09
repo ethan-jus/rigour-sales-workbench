@@ -103,6 +103,10 @@ final class AmapMarkerAnnotationView: MAAnnotationView {
             return
         }
 
+        if let image = RigourMapSupport.localImage(marker.iconPath) {
+            completion(image)
+            return
+        }
         UTSiOS.loadImage(marker.iconPath) { [weak self] image, _ in
             DispatchQueue.main.async {
                 completion(image ?? self?.defaultMarkerImage())

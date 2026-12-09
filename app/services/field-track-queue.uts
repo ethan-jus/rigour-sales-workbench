@@ -1,0 +1,348 @@
+// #ifdef APP-IOS || APP-ANDROID
+import { sendWorkdayBatch } from '../uni_modules/rigour-location-service'
+import { ensureAccessToken } from './auth.uts'
+import { appEnvironment } from './config.uts'
+import { apiResponseErrorMessage } from './api.uts'
+// #endif
+import { recordWorkDiagnostic } from './work-diagnostics.uts'
+import { workDiagnosticReason } from './work-diagnostic-reason.uts'
+import { reactive } from 'vue'
+import { attendance, refreshAttendance, WorkDay } from './attendance.uts'
+import { crmOwner, crmCall, crmObject, crmId } from './crm.uts'
+import { session, hasPermission } from './session.uts'
+import { fieldStorageScope, readFieldValue, writeFieldValue, clearFieldValue } from './field-storage.uts'
+
+type TrackHttpReply = { status: number, text: string }
+export type TrackPoint = { id: string, longitude: number, latitude: number, accuracy: number, observedAt: string, source: string, routePath: string[] }
+type TrackBatch = { id: string, day: string, session: string, confirmedTrack: boolean, expiresAt: number, sealed: boolean, serverClock: boolean, retryKey: string, points: TrackPoint[], normalized: UTSJSONObject[] }
+export type TrackQueue = { scope: string, owner: string, batches: TrackBatch[], indexed: string[], uploading: boolean, retryAfter: number, uploadAt: number, failedBatchId: string, expiredThrough: number }
+export type LocalTrackPoint = { id: string, day: string, session: string, confirmedTrack: boolean, longitude: number, latitude: number, accuracy: number, time: number, source: string, routePath: string[] }
+type SyncState = { online: boolean, pendingPoints: number, localRevision: number, uploadRevision: number, uploadedDayId: string, message: string }
+export const trackSync = reactive({ online: true, pendingPoints: 0, localRevision: 0, uploadRevision: 0, uploadedDayId: '', message: '' } as SyncState)
+const queueKey = 'track:queue'
+const maxPointsPerBatch = 40
+const maxPendingPoints = 20000
+let queue: TrackQueue | null = null
+let recentlyUploaded = [] as LocalTrackPoint[]
+let opening: Promise<TrackQueue> | null = null
+let openingOwner = ''
+let writes: Promise<void> = Promise.resolve()
+let revision = 0
+
+let workdayScope = ''
+export function bindWorkdayQueue(scope: string): void { workdayScope = scope }
+
+function ownsQueue(context: TrackQueue): boolean {
+  const signedIn = crmOwner()
+  return queue == context && (signedIn.length > 0 ? context.owner == signedIn : workdayScope.length > 0 && context.scope == workdayScope)
+}
+function batchKey(id: string): string { return 'track:batch:' + id }
+function writeIndex(scope: string, ids: string[]): Promise<void> {
+  return writeFieldValue(scope, queueKey, { batchIds: ids } as UTSJSONObject)
+}
+function saveBatch(context: TrackQueue, batch: TrackBatch): Promise<void> {
+  const snapshot = JSON.parseObject(JSON.stringify(batch))!
+  writes = writes.catch((_) => {}).then(async (): Promise<void> => {
+    await writeFieldValue(context.scope, batchKey(batch.id), snapshot)
+    if (!context.indexed.includes(batch.id)) {
+      const ids = context.indexed.concat([batch.id])
+      await writeIndex(context.scope, ids)
+      context.indexed = ids
+    }
+  })
+  return writes
+}
+function removeAcknowledgedBatch(context: TrackQueue, batch: TrackBatch): Promise<void> {
+  writes = writes.catch((_) => {}).then(async (): Promise<void> => {
+    const ids = context.indexed.filter((id: string): boolean => id != batch.id)
+    await writeIndex(context.scope, ids)
+    context.indexed = ids
+    context.batches = context.batches.filter((item: TrackBatch): boolean => item.id != batch.id)
+    try { await clearFieldValue(context.scope, batchKey(batch.id)) } catch (_) {}
+  })
+  return writes
+}
+function updatePending(context: TrackQueue): void {
+  if (ownsQueue(context)) trackSync.pendingPoints = context.batches.reduce((count: number, batch: TrackBatch): number => count + batch.points.length, 0)
+}
+function parseBatch(row: UTSJSONObject): TrackBatch {
+  const points = (row['points'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
+  const id = row.getString('id') ?? ''; const day = row.getString('day') ?? ''; const segment = row.getString('session') ?? ''
+  if (id.length == 0 || day.length == 0 || segment.length == 0) throw new Error('本机轨迹队列不完整，原记录已保留')
+  return {
+    id, day, session: segment, confirmedTrack: row.getBoolean('confirmedTrack') == true, expiresAt: row.getNumber('expiresAt') ?? 0, sealed: row.getBoolean('sealed') ?? false, serverClock: row.getBoolean('serverClock') == true, retryKey: row.getString('retryKey') ?? '',
+    points: points.map((point: UTSJSONObject): TrackPoint => ({
+      id: point.getString('id') ?? '', longitude: point.getNumber('longitude') ?? 0, latitude: point.getNumber('latitude') ?? 0,
+      accuracy: point.getNumber('accuracy') ?? 0, observedAt: point.getString('observedAt') ?? '',
+      source: point.getString('source') ?? 'APP_LOCATION_CALLBACK', routePath: point.getArray<string>('routePath') ?? [] as string[]
+    } as TrackPoint)),
+    normalized: (row['normalized'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
+  } as TrackBatch
+}
+async function readBatches(scope: string): Promise<TrackBatch[]> {
+  const root = await readFieldValue(scope, queueKey)
+  if (root == null) return [] as TrackBatch[]
+  const ids = root!.getArray<string>('batchIds')
+  const batches = [] as TrackBatch[]
+  if (ids != null) {
+    for (const id of ids!) {
+      const raw = await readFieldValue(scope, batchKey(id))
+      if (raw == null) throw new Error('本机轨迹批次读取失败，原记录已保留')
+      batches.push(parseBatch(raw!))
+    }
+    return batches
+  }
+  // Move the previous encrypted queue into smaller encrypted records; commit the index last.
+  const old = root!.getArray<UTSJSONObject>('batches')
+  if (old == null) throw new Error('本机轨迹索引读取失败，原记录已保留')
+  for (const row of old!) {
+    const batch = parseBatch(row)
+    await writeFieldValue(scope, batchKey(batch.id), row)
+    batches.push(batch)
+  }
+  await writeFieldValue(scope, queueKey, { batchIds: batches.map((batch: TrackBatch): string => batch.id) } as UTSJSONObject)
+  return batches
+}
+function localBatchPoints(batch: TrackBatch): LocalTrackPoint[] {
+  return batch.points.map((point: TrackPoint): LocalTrackPoint => ({
+    id: point.id, day: batch.day, session: batch.session, confirmedTrack: batch.confirmedTrack,
+    longitude: point.longitude, latitude: point.latitude, accuracy: point.accuracy,
+    time: Date.parse(point.observedAt), source: point.source, routePath: point.routePath
+  } as LocalTrackPoint))
+}
+export function localTrackPoints(workDayId: string): LocalTrackPoint[] {
+  if (trackSync.localRevision == 0 || workDayId.length == 0 || !hasPermission('sales:track:own:read')) return [] as LocalTrackPoint[]
+  const current = queue
+  if (current == null || !ownsQueue(current!)) return [] as LocalTrackPoint[]
+  const points = recentlyUploaded.filter((point: LocalTrackPoint): boolean => point.day == workDayId)
+  for (const batch of current!.batches) {
+    if (batch.day == workDayId) for (const point of localBatchPoints(batch)) points.push(point)
+  }
+  return points
+}
+function batchPayload(batch: TrackBatch): UTSJSONObject[] {
+  // A previously sent batch must replay the same body with its existing idempotency key.
+  if (batch.normalized.length == batch.points.length) return batch.normalized
+  return batch.points.map((point: TrackPoint): UTSJSONObject => {
+    const payload = {
+      deviceEventId: point.id, longitude: null, latitude: null, accuracyMeters: point.accuracy,
+      clientOccurredAt: point.observedAt, source: point.source,
+      rawLongitude: point.longitude, rawLatitude: point.latitude, rawCoordinateSystem: 'WGS84'
+    } as UTSJSONObject
+    if (point.routePath.length > 0) payload['routePath'] = point.routePath
+    return payload
+  })
+}
+async function sendTrackBatch(batch: TrackBatch): Promise<UTSJSONObject> {
+  const path = '/sales/work-days/' + batch.day + '/location-points:batch'
+  const key = batch.retryKey.length > 0 ? batch.retryKey : batch.id
+  const body = { idempotencyKey: key, locationSessionId: batch.session, points: batchPayload(batch) } as UTSJSONObject
+  // #ifdef APP-IOS || APP-ANDROID
+  const owner = crmOwner()
+  let rejectedVersion = -1
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const token = await new Promise<string>((resolve, reject) => ensureAccessToken(attempt > 0 && rejectedVersion == session.tokenVersion, (value) => resolve(value), (m) => reject(new Error(m)), true))
+    if (owner.length == 0 || crmOwner() != owner) throw new Error('账号已变更')
+    const version = session.tokenVersion
+    const response = await new Promise<TrackHttpReply>((resolve, _) => {
+      sendWorkdayBatch(appEnvironment.gatewayOrigin + '/api/v1' + path, key, token, JSON.stringify(body),
+        (status, text) => resolve({ status, text } as TrackHttpReply))
+    })
+    if (crmOwner() != owner) throw new Error('账号已变更')
+    const status = response.status
+    if (status == 401 && attempt == 0) { rejectedVersion = version; continue }
+    const raw = response.text
+    if (status == 0) throw new Error('网络连接失败，请重试')
+    const json = raw.length > 0 ? JSON.parseObject(raw) : null
+    const code = json?.getString('code') ?? ''
+    if (status < 200 || status >= 300 || json == null || code != 'OK') throw new Error(apiResponseErrorMessage(code, status, json))
+    return crmObject(json!)
+  }
+  throw new Error('轨迹待同步')
+  // #endif
+  // #ifndef APP-IOS || APP-ANDROID
+  return crmObject(await crmCall(path, 'POST', body))
+  // #endif
+}
+async function flush(context: TrackQueue, force: boolean = false): Promise<void> {
+  if (!trackSync.online || context.uploading || !ownsQueue(context) || Date.now() < context.retryAfter || !hasPermission('sales:location:write')) return
+  if (!force && (context.uploadAt == 0 || Date.now() < context.uploadAt)) return
+  const now = Date.now() + attendance.serverOffset
+  // Expired batches remain on disk; each deadline is reported once per open queue.
+  let expiredThrough = context.expiredThrough
+  for (const batch of context.batches) {
+    if (batch.expiresAt <= now && batch.expiresAt > context.expiredThrough) {
+      recordWorkDiagnostic('TRACK_BATCH', 'FAILED', { workDayId: batch.day, operationId: batch.id, count: batch.points.length, reason: 'DEADLINE_EXPIRED' } as UTSJSONObject)
+      expiredThrough = Math.max(expiredThrough, batch.expiresAt)
+    }
+  }
+  context.expiredThrough = expiredThrough
+  const due = context.batches.filter((item: TrackBatch): boolean => item.points.length > 0 && item.expiresAt > now)
+  if (due.length == 0) {
+    context.uploadAt = 0
+    if (context.batches.length > 0) trackSync.message = '部分轨迹超过补传时限，原记录已保留'
+    return
+  }
+  context.uploading = true
+  context.uploadAt = 0
+  let failed = false
+  let currentBatch: TrackBatch | null = null
+  let reason = ''
+  try {
+    for (const batch of due) {
+      if (!trackSync.online || !ownsQueue(context)) return
+      currentBatch = batch
+      reason = 'STORAGE_FAILED'
+      const firstSend = !batch.sealed
+      batch.sealed = true
+      await saveBatch(context, batch)
+      if (!trackSync.online || !ownsQueue(context)) return
+      if (firstSend) recordWorkDiagnostic('TRACK_BATCH', 'STARTED', { workDayId: batch.day, operationId: batch.id, count: batch.points.length, sampledAt: Date.parse(batch.points[batch.points.length - 1].observedAt) } as UTSJSONObject)
+      reason = ''
+      let receipt: UTSJSONObject
+      try { receipt = await sendTrackBatch(batch) }
+      catch (e) {
+        if (!(e instanceof Error) || e.message != '定位点不在原作业时段内') throw e
+        if (!batch.serverClock) {
+          await refreshAttendance(true)
+          if (!ownsQueue(context)) return
+          if (attendance.day?.id == batch.day && Math.abs(attendance.serverOffset) >= 1000) {
+            // The server definitively rejected the original transaction. Only the replacement gets a new key.
+            const offset = attendance.serverOffset
+            batch.points.forEach((point: TrackPoint) => { point.observedAt = new Date(Date.parse(point.observedAt) + offset).toISOString() })
+            if (batch.normalized.length == batch.points.length) {
+              batch.normalized.forEach((row: UTSJSONObject, i: number) => { row['clientOccurredAt'] = batch.points[i].observedAt })
+            }
+            batch.retryKey = crmId()
+            batch.serverClock = true
+            await saveBatch(context, batch)
+            if (!ownsQueue(context)) return
+          }
+        }
+        // A rejected old session must not block newer, independent batches in the same queue.
+        if (context.failedBatchId != batch.id) recordWorkDiagnostic('TRACK_BATCH', 'FAILED', { workDayId: batch.day, operationId: batch.id, count: batch.points.length, reason: 'REJECTED' } as UTSJSONObject)
+        context.failedBatchId = batch.id
+        trackSync.message = '轨迹待同步'
+        continue
+      }
+      if (receipt.getString('workDayId') != batch.day || (receipt.getNumber('acceptedCount') ?? 0) + (receipt.getNumber('duplicateCount') ?? 0) != batch.points.length || (receipt.getNumber('rejectedCount') ?? 0) > 0) {
+        reason = 'RECEIPT_INCOMPLETE'
+        throw new Error('轨迹回执不完整，已保留本机记录')
+      }
+      if (!ownsQueue(context)) return
+      reason = 'STORAGE_FAILED'
+      await removeAcknowledgedBatch(context, batch)
+      if (!ownsQueue(context)) return
+      recordWorkDiagnostic('TRACK_BATCH', 'SUCCEEDED', { workDayId: batch.day, operationId: batch.id, count: batch.points.length, sampledAt: Date.parse(batch.points[batch.points.length - 1].observedAt) } as UTSJSONObject)
+      context.failedBatchId = ''
+      recentlyUploaded = recentlyUploaded.concat(localBatchPoints(batch)).slice(-240)
+      updatePending(context)
+      trackSync.uploadedDayId = batch.day
+      trackSync.uploadRevision++
+      trackSync.localRevision++
+    }
+    context.retryAfter = 0
+    if (ownsQueue(context) && trackSync.pendingPoints == 0 && trackSync.message == '轨迹待同步') trackSync.message = ''
+  } catch (e) {
+    failed = true
+    if (ownsQueue(context)) {
+      if (currentBatch != null && context.failedBatchId != currentBatch!.id) {
+        context.failedBatchId = currentBatch!.id
+        recordWorkDiagnostic('TRACK_BATCH', 'FAILED', { workDayId: currentBatch!.day, operationId: currentBatch!.id,
+          count: currentBatch!.points.length, reason: reason.length > 0 ? reason : workDiagnosticReason(e) } as UTSJSONObject)
+      }
+      trackSync.message = '轨迹待同步'
+      context.retryAfter = Date.now() + 30000
+    }
+  } finally {
+    context.uploading = false
+    if (ownsQueue(context) && context.batches.length > 0) {
+      if (failed) context.uploadAt = context.retryAfter
+      else if (context.uploadAt == 0) context.uploadAt = Date.now() + attendance.uploadIntervalSeconds * 1000
+    }
+  }
+}
+export function openTrackQueue(owner: string, captureScope: string = ''): Promise<TrackQueue> {
+  const scope = captureScope.length > 0 ? captureScope : fieldStorageScope()
+  if (captureScope.length > 0 && (crmOwner().length > 0 ? fieldStorageScope() != scope : captureScope != workdayScope)) {
+    return new Promise<TrackQueue>((_, reject) => reject(new Error('账号已变更')))
+  }
+  if (queue != null && queue!.scope == scope && owner == crmOwner()) queue!.owner = owner
+  if (queue != null && queue!.scope == scope && queue!.owner == owner) return Promise.resolve(queue!)
+  if (opening != null && openingOwner == scope) return opening!
+  openingOwner = scope
+  const version = revision
+  const request = writes.catch((_) => {}).then((): Promise<TrackBatch[]> => readBatches(scope)).then((batches: TrackBatch[]): TrackQueue => {
+    if (version != revision || (owner != crmOwner() && !(captureScope.length > 0 && scope == workdayScope && (crmOwner().length == 0 || scope == fieldStorageScope())))) throw new Error('账号已变更')
+    const currentOwner = crmOwner()
+    const queueOwner = currentOwner.length > 0 && fieldStorageScope() == scope ? currentOwner : owner
+    const context = { scope, owner: queueOwner, batches, indexed: batches.map((batch: TrackBatch): string => batch.id), uploading: false, retryAfter: 0, uploadAt: 0, failedBatchId: '', expiredThrough: 0 } as TrackQueue
+    queue = context; updatePending(context); trackSync.localRevision++
+    if (batches.length > 0) flush(context, true)
+    return context
+  }).finally(() => { if (openingOwner == scope && version == revision) { opening = null; openingOwner = '' } })
+  opening = request; return request
+}
+export function resetTrackQueue(): void {
+  revision++; queue = null; opening = null; openingOwner = ''
+  recentlyUploaded = [] as LocalTrackPoint[]
+  trackSync.pendingPoints = 0; trackSync.localRevision++
+  trackSync.uploadedDayId = ''; trackSync.message = ''
+}
+export function flushTrackQueue(): void {
+  const current = queue
+  if (current != null) flush(current)
+}
+export function setTrackNetworkAvailable(connected: boolean): void {
+  const changed = trackSync.online != connected
+  trackSync.online = connected
+  const current = queue
+  if (changed && current != null && ownsQueue(current!) && (attendance.day?.status == 'ACTIVE' || trackSync.pendingPoints > 0)) {
+    const dayId = attendance.day?.id ?? (current!.batches.length > 0 ? current!.batches[0].day : '')
+    recordWorkDiagnostic('TRACK_NETWORK', connected ? 'ONLINE' : 'OFFLINE', { workDayId: dayId, count: trackSync.pendingPoints } as UTSJSONObject)
+  }
+  if (current == null) return
+  if (connected) { current.retryAfter = 0; flush(current, true) }
+  else if (trackSync.pendingPoints > 0) trackSync.message = '轨迹待同步'
+}
+export async function appendTrackPoint(context: TrackQueue, day: WorkDay, point: TrackPoint,
+    deadline: number = attendance.captureUntil + attendance.offlineDeadline * 60000, uploadSeconds: number = attendance.uploadIntervalSeconds): Promise<void> {
+  if (!ownsQueue(context)) throw new Error('轨迹保存账号已变更')
+  // A crash can leave a journal row whose encrypted batch was already committed.
+  for (const existing of context.batches) {
+    if (existing.session == day.sessionId && existing.points.some((row: TrackPoint): boolean => row.id == point.id)) {
+      await saveBatch(context, existing)
+      return
+    }
+  }
+  if (trackSync.pendingPoints >= maxPendingPoints) {
+    recordWorkDiagnostic('TRACK_BATCH', 'FAILED', { workDayId: day.id, count: trackSync.pendingPoints, reason: 'STORAGE_FAILED' } as UTSJSONObject)
+    throw new Error('本机轨迹待同步，请恢复网络')
+  }
+  let batch = context.batches.length > 0 ? context.batches[context.batches.length - 1] : null
+  const added = batch == null || batch!.sealed || !batch!.serverClock || batch!.session != day.sessionId || batch!.points.length >= maxPointsPerBatch
+  if (added) {
+    batch = { id: crmId(), day: day.id, session: day.sessionId, confirmedTrack: day.confirmedTrack, expiresAt: deadline, sealed: false, serverClock: true, retryKey: '', points: [], normalized: [] } as TrackBatch
+    context.batches.push(batch!)
+  }
+  batch!.points.push(point)
+  const count = batch!.points.length
+  try { await saveBatch(context, batch!) } catch (_) {
+    if (ownsQueue(context)) recordWorkDiagnostic('TRACK_BATCH', 'FAILED', { workDayId: day.id, operationId: batch!.id, count, reason: 'STORAGE_FAILED' } as UTSJSONObject)
+    throw new Error('轨迹保存失败，已停止采集')
+  }
+  if (!ownsQueue(context)) return
+  if (count == 1 || count == maxPointsPerBatch) recordWorkDiagnostic('TRACK_BATCH', 'SAVED', { workDayId: day.id, operationId: batch!.id, sampledAt: Date.parse(point.observedAt), count } as UTSJSONObject)
+  updatePending(context)
+  trackSync.localRevision++
+  if (!trackSync.online) trackSync.message = '轨迹待同步'
+  if (context.uploadAt == 0) context.uploadAt = Date.now() + uploadSeconds * 1000
+  // A native location callback can run while the page timer is suspended.
+  else if (Date.now() >= context.uploadAt) await flush(context)
+}
+
+export async function flushWorkdayQueue(context: TrackQueue): Promise<void> {
+  if (crmOwner().length > 0 && context.scope == fieldStorageScope()) {
+    await flush(context, context.uploadAt == 0 && context.batches.length > 0 && context.expiredThrough == 0)
+  }
+}

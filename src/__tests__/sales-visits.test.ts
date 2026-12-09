@@ -242,10 +242,9 @@ describe('salesStore 拜访闭环', () => {
   it('门头照由App相机采集并固定声明APP_CAMERA后上传', async () => {
     const uploadPhoto = vi.fn(async () => {});
     const discardPhoto = vi.fn(async () => {});
+    const getCurrentLocation = vi.fn(async () => { throw new Error('室内定位超时'); });
     setWorkbenchCapabilities(workbenchMock({
-      getCurrentLocation: async () => ({
-        latitude: 31.23, longitude: 121.47, accuracy: 12, timestamp: Date.now(),
-      }),
+      getCurrentLocation,
       captureStorefrontPhoto: async () => ({
         localPhotoId: 'photo-1', tempFilePath: 'ttfile://photo.jpg', capturedAt: Date.now(),
       }),
@@ -264,12 +263,13 @@ describe('salesStore 拜访闭环', () => {
     expect(uploadPhoto).toHaveBeenCalledWith(
       expect.objectContaining({ localPhotoId: 'photo-1' }),
       expect.objectContaining({
-        formData: expect.objectContaining({
+        formData: {
           clientEvidenceId: 'photo-1', captureSource: 'APP_CAMERA',
-          longitude: '121.47', latitude: '31.23', accuracyMeters: '12',
-        }),
+          capturedAt: expect.any(String),
+        },
       }),
     );
+    expect(getCurrentLocation).not.toHaveBeenCalled();
     expect(discardPhoto).toHaveBeenCalledTimes(1);
     expect(store.hasPendingStorefrontPhoto).toBe(false);
   });

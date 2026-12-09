@@ -131,7 +131,6 @@ const photoRequirementSatisfied = computed(() => (
 const photoOperationLabel = computed(() => {
   switch (salesStore.photoOperationStage) {
     case 'CAMERA': return '正在打开相机';
-    case 'LOCATION': return '正在确认拍照位置';
     case 'UPLOAD': return '正在上传门头照';
     default: return '';
   }

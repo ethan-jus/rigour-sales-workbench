@@ -72,6 +72,7 @@
   </view>
 </template>
 <script setup lang="uts">
+import { checkMobileRelease } from '../../services/mobile-release.uts'
 import { wecomSummary } from '../../services/wecom.uts'
 import { visitRefresh, loadVisitBoard, showVisitPlans, showVisitRecords } from '../../services/visit-workbench.uts'
 import { session, hasPermission, requireSession } from '../../services/session.uts'
@@ -365,7 +366,7 @@ function loadHome(): void {
   if (appEnvironment.environment == 'development') console.log('[DEV HOME] snapshotSections=' + [summaryCachedAt.value, financeCachedAt.value, receiptCachedAt.value, planCachedAt.value].filter((value: number): boolean => value > 0).length.toString() + ' hydrateMs=' + (Date.now() - startedAt).toString())
 }
 watch((): number => homeReadRevision(), (_revision: number) => { if (visible) { loadSummary(); loadFinance(); loadPlanCount(); loadWorkDay() } })
-onShow(() => { visible = true; loadHome() })
+onShow(() => { visible = true; checkMobileRelease(); loadHome() })
 // Keep same-generation reads in flight across tab switches; mutations change homeReadKey.
 onHide(() => { visible = false })
 onUnload(() => { visible = false; resetRemoteState() })

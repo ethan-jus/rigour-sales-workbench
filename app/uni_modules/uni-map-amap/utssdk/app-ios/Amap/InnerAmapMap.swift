@@ -1601,11 +1601,13 @@ final class InnerAmapMap: MAMapView, MAMapViewDelegate, CLLocationManagerDelegat
             renderer?.lineJoinType = kMALineJoinRound
             renderer?.lineCapType = kMALineCapButt
             if let arrowIconPath = model.arrowIconPath, !arrowIconPath.isEmpty {
-                UTSiOS.loadImage(arrowIconPath) { [weak renderer] image, _ in
-                    DispatchQueue.main.async {
-                        renderer?.strokeColor = .white
-                        renderer?.strokeImage = image?.amapLineTextureImage()
-                            ?? UIImage.amapDefaultArrowImage()
+                if let texture = RigourMapSupport.localImage(arrowIconPath) {
+                    renderer?.strokeImage = texture.amapLineTextureImage()
+                } else {
+                    UTSiOS.loadImage(arrowIconPath) { [weak renderer] image, _ in
+                        DispatchQueue.main.async {
+                            renderer?.strokeImage = image?.amapLineTextureImage()
+                        }
                     }
                 }
             }
@@ -1653,7 +1655,7 @@ private extension UIImage {
     func amapLineTextureImage() -> UIImage {
         guard size.width > 0, size.height > 0 else { return self }
 
-        let targetSize = CGSize(width: size.height, height: size.width)
+        let targetSize = CGSize(width: size.height, height: max(size.width, size.height * 6.5))
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = false
@@ -1671,10 +1673,4 @@ private extension UIImage {
         }
     }
 
-    static func amapDefaultArrowImage() -> UIImage? {
-        guard let bundlePath = Bundle.main.path(forResource: "AMap", ofType: "bundle") else {
-            return nil
-        }
-        return UIImage(contentsOfFile: bundlePath + "/images/traffic_texture_blue.png")
-    }
 }

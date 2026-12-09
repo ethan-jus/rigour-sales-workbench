@@ -41,21 +41,22 @@ export function displayTime(value: string): string {
   return date.getUTCFullYear().toString() + '-' + (date.getUTCMonth() + 1).toString().padStart(2, '0') + '-' + date.getUTCDate().toString().padStart(2, '0') + ' ' + date.getUTCHours().toString().padStart(2, '0') + ':' + date.getUTCMinutes().toString().padStart(2, '0') + ':' + date.getUTCSeconds().toString().padStart(2, '0')
 }
 export function findCustomer(id: string): Customer | null {
-  if (!hasPermission('crm:customer:read')) return null
+  if (!commerceOwnerCurrent() || !hasPermission('crm:customer:read')) return null
   if (commerce.customerDetail?.id == id) return commerce.customerDetail
   return commerce.customers.find((row: Customer): boolean => row.id == id) ?? null
 }
 export function findProduct(id: string): Product | null {
-  if (!hasPermission('erp:product:read')) return null
+  if (!commerceOwnerCurrent() || !hasPermission('erp:product:read')) return null
   if (commerce.productDetail?.id == id) return commerce.productDetail
   return commerce.products.find((row: Product): boolean => row.id == id) ?? null
 }
 export function findOrder(id: string): SalesOrder | null {
-  if (!hasPermission('order:read')) return null
+  if (!commerceOwnerCurrent() || !hasPermission('order:read')) return null
   if (commerce.orderDetail?.id == id) return commerce.orderDetail
   return commerce.orders.find((row: SalesOrder): boolean => row.id == id) ?? null
 }
 function ownerKey(): string { return session.tenantId + ':' + session.userId }
+export function commerceOwnerCurrent(): boolean { return session.authenticated && commerce.draftOwner == ownerKey() }
 function draftStorageKey(): string { return 'rigour-sales-cart:' + ownerKey() }
 export function loadDrafts(): void {
   const owner = ownerKey()
@@ -80,12 +81,13 @@ export function loadDrafts(): void {
   try { commerce.drafts = JSON.parse<CartDraft[]>(saved) ?? [] as CartDraft[] } catch (error) { commerce.drafts = [] as CartDraft[] }
 }
 export function saveDrafts(): boolean {
-  if (!session.authenticated) return false
+  if (!commerceOwnerCurrent()) return false
   try { uni.setStorageSync(draftStorageKey(), JSON.stringify(commerce.drafts)); return true }
   catch (error) { uni.showToast({ title: '本机草稿保存失败，请检查存储空间', icon: 'none' }); return false }
 }
+export function canCreateCommerceDraft(): boolean { return hasPermission('crm:customer:read') && hasPermission('erp:product:read') }
 export function selectOrderCustomer(customer: Customer): boolean {
-  if (!requireSession() || customer.id.length == 0 || customer.status == 'INACTIVE') return false
+  if (!requireSession() || !canCreateCommerceDraft() || customer.id.length == 0 || customer.status == 'INACTIVE') return false
   loadDrafts()
   const previousId = commerce.selectedCustomerId
   commerce.selectedCustomerId = customer.id
@@ -98,6 +100,7 @@ export function selectOrderCustomer(customer: Customer): boolean {
   return false
 }
 export function currentDraft(): CartDraft | null {
+  if (!commerceOwnerCurrent()) return null
   return commerce.drafts.find((draft: CartDraft): boolean => draft.customerId == commerce.selectedCustomerId) ?? null
 }
 export function addToCart(product: Product, quantity: number): boolean {
@@ -199,6 +202,12 @@ const listFreshnessMs = 30000
 function listScope(): string { return ownerKey() + ':' + session.revision.toString() + ':' + session.permissions.join(',') }
 let customersLoadedAt = 0
 let ordersLoadedAt = 0
+export function orderTotalLabel(): string {
+  return commerceOwnerCurrent() && hasPermission('order:read') && !commerce.ordersLoading && commerce.ordersError.length == 0 && ordersLoadedAt > 0 ? commerce.ordersTotal.toString() : '—'
+}
+export function customerTotalLabel(): string {
+  return commerceOwnerCurrent() && hasPermission('crm:customer:read') && !commerce.customersLoading && commerce.customersError.length == 0 && customersLoadedAt > 0 ? commerce.customersTotal.toString() : '—'
+}
 let customersScope = ''
 let ordersScope = ''
 let customerRequest = 0
@@ -235,20 +244,25 @@ export function loadCustomers(query: string = '', append: boolean = false, refre
   commerce.customerQuery = query
   commerce.customersLoading = true
   commerce.customersError = ''
+  const failList = (message: string): void => {
+    if (revision != customerRequest || owner != ownerKey() || !session.authenticated) return
+    commerce.customers = [] as Customer[]; commerce.customersTotal = 0; commerce.customerDetail = null; commerce.customersLoading = false; commerce.customersError = message
+  }
   requestApi('/crm/internal-customers?begin=' + begin.toString() + '&step=20&customerName=' + encodeURIComponent(query), 'GET', null, (response: UTSJSONObject) => {
     if (revision != customerRequest || owner != ownerKey() || !session.authenticated) return
     if (!hasPermission('crm:customer:read')) { loadCustomers(query); return }
     const data = response.getJSON('data')
-    if (data == null) { commerce.customersLoading = false; commerce.customersError = '客户数据格式不正确，请稍后重试'; return }
+    if (data == null) { failList('客户数据格式不正确，请稍后重试'); return }
     const rows = data.getArray<UTSJSONObject>('items')
-    if (rows == null) { commerce.customersLoading = false; commerce.customersError = '客户列表格式不正确，请稍后重试'; return }
+    const total = data.getNumber('total')
+    if (rows == null || total == null || !Number.isInteger(total!) || total! < 0) { failList('客户列表格式不正确，请稍后重试'); return }
     const items = rows.map((row: UTSJSONObject): Customer => parseCustomer(row))
-    if (items.some((item: Customer): boolean => item.id.length == 0)) { commerce.customersLoading = false; commerce.customersError = '记录编号无效或超出安全范围，请联系管理员'; return }
+    if (items.some((item: Customer): boolean => item.id.length == 0)) { failList('记录编号无效或超出安全范围，请联系管理员'); return }
     commerce.customers = more ? commerce.customers.concat(items) : items
     customersLoadedAt = Date.now()
-    commerce.customersTotal = data.getNumber('total') ?? items.length
+    commerce.customersTotal = total!
     commerce.customersLoading = false
-  }, (message: string) => { if (revision == customerRequest && owner == ownerKey() && session.authenticated) { commerce.customers = [] as Customer[]; commerce.customersTotal = 0; commerce.customerDetail = null; commerce.customersLoading = false; commerce.customersError = message } })
+  }, failList)
 }
 export function loadProducts(query: string = '', append: boolean = false): void {
   loadDrafts()
@@ -262,19 +276,24 @@ export function loadProducts(query: string = '', append: boolean = false): void 
   commerce.productQuery = query
   commerce.productsLoading = true
   commerce.productsError = ''
+  const failList = (message: string): void => {
+    if (revision != productRequest || owner != ownerKey() || !session.authenticated) return
+    commerce.products = [] as Product[]; commerce.productsTotal = 0; commerce.productDetail = null; commerce.productsLoading = false; commerce.productsError = message
+  }
   requestApi('/erp/product-management/products?begin=' + begin.toString() + '&step=20&withVariants=false&productName=' + encodeURIComponent(query), 'GET', null, (response: UTSJSONObject) => {
     if (revision != productRequest || owner != ownerKey() || !session.authenticated) return
     if (!hasPermission('erp:product:read')) { loadProducts(query); return }
     const data = response.getJSON('data')
-    if (data == null) { commerce.productsLoading = false; commerce.productsError = '商品数据格式不正确，请稍后重试'; return }
+    if (data == null) { failList('商品数据格式不正确，请稍后重试'); return }
     const rows = data.getArray<UTSJSONObject>('items')
-    if (rows == null) { commerce.productsLoading = false; commerce.productsError = '商品列表格式不正确，请稍后重试'; return }
+    const total = data.getNumber('total')
+    if (rows == null || total == null || !Number.isInteger(total!) || total! < 0) { failList('商品列表格式不正确，请稍后重试'); return }
     const items = rows.map((row: UTSJSONObject): Product => parseProduct(row))
-    if (items.some((item: Product): boolean => item.id.length == 0)) { commerce.productsLoading = false; commerce.productsError = '记录编号无效或超出安全范围，请联系管理员'; return }
+    if (items.some((item: Product): boolean => item.id.length == 0)) { failList('记录编号无效或超出安全范围，请联系管理员'); return }
     commerce.products = more ? commerce.products.concat(items) : items
-    commerce.productsTotal = data.getNumber('total') ?? items.length
+    commerce.productsTotal = total!
     commerce.productsLoading = false
-  }, (message: string) => { if (revision == productRequest && owner == ownerKey() && session.authenticated) { commerce.products = [] as Product[]; commerce.productsTotal = 0; commerce.productDetail = null; commerce.productsLoading = false; commerce.productsError = message } })
+  }, failList)
 }
 export function loadOrders(query: string = '', status: string = '', append: boolean = false, refresh: boolean = true): void {
   loadDrafts()
@@ -298,20 +317,25 @@ export function loadOrders(query: string = '', status: string = '', append: bool
   commerce.orderStatusQuery = status
   commerce.ordersLoading = true
   commerce.ordersError = ''
+  const failList = (message: string): void => {
+    if (revision != orderRequest || owner != ownerKey() || !session.authenticated) return
+    commerce.orders = [] as SalesOrder[]; commerce.ordersTotal = 0; commerce.orderDetail = null; commerce.ordersLoading = false; commerce.ordersError = message
+  }
   requestApi('/orders/sales?begin=' + begin.toString() + '&step=20&customerName=' + encodeURIComponent(query) + '&orderStatusCode=' + encodeURIComponent(status), 'GET', null, (response: UTSJSONObject) => {
     if (revision != orderRequest || owner != ownerKey() || !session.authenticated) return
     if (!hasPermission('order:read')) { loadOrders(query, status); return }
     const data = response.getJSON('data')
-    if (data == null) { commerce.ordersLoading = false; commerce.ordersError = '订单数据格式不正确，请稍后重试'; return }
+    if (data == null) { failList('订单数据格式不正确，请稍后重试'); return }
     const rows = data.getArray<UTSJSONObject>('items')
-    if (rows == null) { commerce.ordersLoading = false; commerce.ordersError = '订单列表格式不正确，请稍后重试'; return }
+    const total = data.getNumber('total')
+    if (rows == null || total == null || !Number.isInteger(total!) || total! < 0) { failList('订单列表格式不正确，请稍后重试'); return }
     const items = rows.map((row: UTSJSONObject): SalesOrder => parseOrder(row))
-    if (items.some((item: SalesOrder): boolean => item.id.length == 0)) { commerce.ordersLoading = false; commerce.ordersError = '记录编号无效或超出安全范围，请联系管理员'; return }
+    if (items.some((item: SalesOrder): boolean => item.id.length == 0)) { failList('记录编号无效或超出安全范围，请联系管理员'); return }
     commerce.orders = more ? commerce.orders.concat(items) : items
     ordersLoadedAt = Date.now()
-    commerce.ordersTotal = data.getNumber('total') ?? items.length
+    commerce.ordersTotal = total!
     commerce.ordersLoading = false
-  }, (message: string) => { if (revision == orderRequest && owner == ownerKey() && session.authenticated) { commerce.orders = [] as SalesOrder[]; commerce.ordersTotal = 0; commerce.orderDetail = null; commerce.ordersLoading = false; commerce.ordersError = message } })
+  }, failList)
 }
 export function loadOrderDetail(id: string, success: (order: SalesOrder) => void, fail: (message: string) => void): void {
   loadDrafts()

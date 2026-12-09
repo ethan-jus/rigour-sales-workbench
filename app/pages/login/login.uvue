@@ -2,8 +2,13 @@
   <view class="sw-page">
   <view v-if="launching" class="login-launch">
     <image class="login-launch-logo" src="/static/sales/logo.png" mode="aspectFit" />
-    <text v-if="message.length > 0" class="sw-error login-error">{{ message }}</text>
-    <button v-if="message.length > 0" class="sw-button sw-primary login-submit" @click="home">重试</button>
+    <template v-if="session.recoveryPending && !session.restoring">
+      <text class="sw-muted login-error">{{ session.loginError }}</text>
+      <button class="sw-button sw-primary login-submit" @click="retryRestore">重试恢复登录</button>
+      <button class="sw-button login-submit" @click="switchAccount">切换账号</button>
+    </template>
+    <text v-else-if="message.length > 0" class="sw-error login-error">{{ message }}</text>
+    <button v-if="!session.recoveryPending && message.length > 0" class="sw-button sw-primary login-submit" @click="home">重试</button>
   </view>
   <scroll-view v-else class="sw-page" direction="vertical">
     <view class="sw-content login-content">
@@ -43,8 +48,9 @@
   </view>
 </template>
 <script setup lang="uts">
-import { beginCompanyLogin, cancelCompanyLogin, logoutCompany } from '../../services/auth.uts'
+import { beginCompanyLogin, cancelCompanyLogin, logoutCompany, restoreCompanySession } from '../../services/auth.uts'
 import { session } from '../../services/session.uts'
+import { checkMobileRelease, releaseGate, showRequiredUpdate } from '../../services/mobile-release.uts'
 import { readLoginPreference, saveLoginPreference } from '../../services/login-preferences.uts'
 const preference = readLoginPreference()
 const busy = ref(false)
@@ -56,11 +62,14 @@ const usernameError = ref('')
 const passwordError = ref('')
 const passwordVisible = ref(false)
 let pageReady = false
+const releaseChecked = ref(false)
 let navigating = false
-const launching = computed((): boolean => session.restoring || session.authenticated)
+const launching = computed((): boolean => !releaseChecked.value || releaseGate.required || session.restoring || session.recoveryPending || session.authenticated)
 const logoutPending = computed((): boolean => session.logoutState == 'clearing' || session.logoutState == 'failed')
 const errorText = computed((): string => session.logoutError.length > 0 ? session.logoutError : (message.value.length > 0 ? message.value : session.loginError))
 function home(): void {
+  if (!releaseChecked.value) return
+  if (releaseGate.required) { showRequiredUpdate(); return }
   if (!pageReady || navigating || session.restoring || !session.authenticated) return
   navigating = true; message.value = ''
   uni.switchTab({ url: '/pages/home/home', fail: (_error) => { navigating = false; message.value = '无法打开首页，请重试' } })
@@ -70,6 +79,8 @@ function updateEntry(): void {
   uni.setNavigationBarTitle({ title: launching.value ? '' : '登录' })
   home()
 }
+function retryRestore(): void { restoreCompanySession() }
+function switchAccount(): void { logoutCompany() }
 function retryLogout(): void { if (session.logoutState == 'failed') logoutCompany() }
 function togglePassword(): void { passwordVisible.value = !passwordVisible.value }
 function clearUsernameError(): void { usernameError.value = '' }
@@ -88,9 +99,15 @@ function signIn(): void {
   password.value = ''
   beginCompanyLogin(username.value, submittedPassword, () => { busy.value = false; home() }, (error) => { busy.value = false; message.value = error }, rememberLogin.value)
 }
-onReady(() => { pageReady = true; updateEntry() })
+onReady(() => {
+  pageReady = true
+  checkMobileRelease().finally(() => { releaseChecked.value = true; updateEntry() })
+})
 onShow(() => { updateEntry() })
-watch((): boolean => session.restoring, (_restoring: boolean) => { updateEntry() })
+watch((): boolean => session.restoring, (restoring: boolean) => {
+  updateEntry()
+  if (pageReady && releaseChecked.value && !restoring && !session.authenticated) checkMobileRelease()
+})
 watch((): boolean => session.authenticated, (_authenticated: boolean) => { updateEntry() })
 onUnload(() => { password.value = ''; cancelCompanyLogin() })
 </script>

@@ -13,7 +13,7 @@ function fixture() {
  const requests=[]; let reply={data:{total:0,items:[]}}
  let now=Date.now();const locations=[]
  class Clock extends Date { static now(){return now} }
- let locate=success=>success({longitude:120,latitude:30,accuracy:20,coordinateSystem:'WGS84',requestedAt:now-3000,receivedAt:now})
+ let locate=success=>success({longitude:120,latitude:30,accuracy:20,coordinateSystem:'WGS84',requestedAt:now-3000,observedAt:now-2000,receivedAt:now})
  const session=reactive({authenticated:true,tenantId:'tenant',userId:'one',revision:1,permissions:['crm:pool:private-read','crm:pool:public-read']})
  const modules={
   vue:{watch}, './session.uts':{session}, './config.uts':{appEnvironment:{environment:'development',gatewayOrigin:'http://localhost:26880',issuer:'http://localhost:26881'}},
@@ -150,7 +150,7 @@ test('display-only origin without accuracy or collection timestamps cannot becom
 
 test('a newly saved origin with old collection time is refreshed instead of falsely treated as ready',async()=>{
  const f=fixture();f.respond({data:nearbyOrigin})
- await f.cache.refreshCustomerSnapshot('customer-nearby:origin',async()=>json({...nearbyOrigin,accuracyMeters:20,requestedAt:f.now()-31000,receivedAt:f.now()-27000}))
+ await f.cache.refreshCustomerSnapshot('customer-nearby:origin',async()=>json({...nearbyOrigin,accuracyMeters:20,requestedAt:f.now()-32000,observedAt:f.now()-31000,receivedAt:f.now()-27000}))
  assert.equal(f.nearby.customerNearbyVisitLocation(),null)
  await f.nearby.customerNearbyLocation('MINE')
  assert.equal(f.locations.length,1);assert.equal(f.requests.length,1);assert.ok(f.nearby.customerNearbyVisitLocation())
@@ -163,7 +163,7 @@ test('preloading renews before expiry, shares one refresh and keeps valid eviden
  const first=f.nearby.customerNearbyLocation('MINE'),second=f.nearby.customerNearbyLocation('PUBLIC')
  assert.equal(f.locations.length,2);assert.equal(f.nearby.customerNearbyVisitLocation().requestedAt,initial.requestedAt)
  assert.equal(f.requests.length,1,'conversion waits for the single in-flight device fix')
- f.advance(4000);finish({longitude:120,latitude:30,accuracy:20,coordinateSystem:'WGS84',requestedAt:f.now()-4000,receivedAt:f.now()})
+ f.advance(4000);finish({longitude:120,latitude:30,accuracy:20,coordinateSystem:'WGS84',requestedAt:f.now()-4000,observedAt:f.now()-1000,receivedAt:f.now()})
  await Promise.all([first,second]);assert.equal(f.requests.length,2)
  assert.ok(f.nearby.customerNearbyVisitLocation().requestedAt>initial.requestedAt)
  await f.nearby.customerNearbyLocation('MINE');assert.equal(f.locations.length,2)
@@ -221,6 +221,7 @@ test('claim guidance preserves the reason and displays the full Beijing deadline
  assert.match(row.blocked,/2026-12-04 16:12:51（北京时间）/)
  assert.match(row.blocked,/门店仍在公海且状态正常/)
  assert.equal(row.blocked,crm.crmClaimMessage(store.claimBlocked,store.cooldown))
+ assert.equal(crm.crmClaimAvailableAt('2026-12-06T13:18:56.000001Z'),'2026-12-06 21:18:57')
  assert.match(crm.crmClaimMessage('本人冷却中','2026-12-31T16:00:00Z'),/2027-01-01 00:00:00/)
  assert.match(crm.crmClaimMessage('本人冷却中','2027-01-01T00:00:00+08:00'),/2027-01-01 00:00:00/)
 })

@@ -8,18 +8,20 @@ function fixture(page, nearby = false, deferAreas = false) {
   const request = (...args) => new Promise((resolve, reject) => requests.push({ args, resolve, reject }))
   const owner = () => session.authenticated ? session.revision + ':' + session.permissions.join(',') : ''
   const modules = {
+    '../../services/api.uts': { apiErrorMessage: () => '暂无此功能或数据的权限，请联系管理员。' },
+    '../../services/voice-profile.uts': {takeEnrolledAction:()=>false},
     '../../services/wecom.uts': { wecomSummary: async () => ({active: '—'}), wecomStoreCount: async () => '—' },
     '../../services/config.uts': {appEnvironment:{environment:'test'}},
     '../../services/session.uts': { session, hasPermission: p => session.authenticated && session.permissions.includes(p), requireSession: () => session.authenticated },
     '../../services/crm.uts': { crmOwner: owner, crmToday: () => '2026-11-12', crmMessage: e => e.message,
       crmList: request, crmListSnapshot: (kind, term, filters) => snapshots.get(kind + (filters ?? '')) ?? null,
-      crmPublicAreas: () => deferAreas ? new Promise(resolve => areaRequests.push(resolve)) : Promise.resolve([]), crmAreaChildren: () => [], crmMutation: request },
+      crmPublicAreas: () => deferAreas ? new Promise(resolve => areaRequests.push(resolve)) : Promise.resolve([]), crmAreaChildren: () => [], crmMutation: request, crmClaimStore: request },
     '../../services/customer-workbench.uts': { customerPublicCount: () => request('public-count'), customerPublicCountSnapshot: () => snapshots.get('public-count') ?? null, customerSummary: request, customerSummarySnapshot: from => snapshots.get(from) ?? null,
       customerCount: (data, field) => data?.[field]?.toString() ?? '—', customerRatio: () => '—', customerPeriodQuery: () => '',
       customerList: request, customerListSnapshot: () => null, customerStoreRow: row => row, customerOpen: () => {} },
     '../../services/customer-nearby.uts': {
       customerNearbySnapshot: kind => nearbySnapshots.get(kind) ?? null,
-      customerNearbyOriginSnapshot: () => null,
+      customerNearbyOriginSnapshot: () => nearbySnapshots.get('origin') ?? null,
       customerNearbyLocation: () => nearby ? new Promise((resolve, reject) => locations.push({resolve,reject})) : Promise.reject(new Error('定位未授权')),
       customerNearbyList: (...args) => new Promise((resolve, reject) => nearbyRequests.push({args,resolve,reject})),
       nearbyDistance: (a,b,c,d) => Math.hypot(a-c,b-d)*111000,
@@ -27,7 +29,7 @@ function fixture(page, nearby = false, deferAreas = false) {
     },
     '../../services/workbench.uts': { workbenchPeriod: period => ({ from: period == 'today' ? '2026-11-12' : '2026-11-01', to: '2026-11-12' }) }
   }
-  const state = page == 'customers' ? 'data, publicCount, loading, period, error' : 'rows, total, cursor, loading, kind, province, city, county, error, nearAnchor, nearCurrent, nearChanged, locationError, nearDisplayed'
+  const state = page == 'customers' ? 'data, publicCount, loading, period, error' : 'rows, total, cursor, loading, kind, showCustomerTabs, province, city, county, error, nearAnchor, nearCurrent, nearChanged, locationError, nearDisplayed'
   const actions = page == 'customers' ? 'reload, selectPeriod' : 'load, switchView, more, claim, refreshLocation'
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/' + page + '/' + page + '.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
   const context = { exports: {}, require: name => modules[name], ref, computed, watch, setInterval: callback => {timers.push(callback);return timers.length}, clearInterval: () => {},
@@ -59,6 +61,32 @@ test('revoking access while overview is hidden clears the previously rendered cu
   const f = fixture('customers'); f.hooks.show(); f.requests[0].resolve({ mine: 3 }); await flush(); f.hooks.hide()
   f.session.permissions = []; await nextTick()
   assert.equal(f.view.data.value, null); assert.equal(f.view.publicCount.value, '—')
+})
+test('customer tabs stay available from visit selection and direct entry while order drilldowns keep their header', async () => {
+  const page = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
+  assert.match(page, /<view v-if="showCustomerTabs" class="c-tabs">/)
+  const f = fixture('customer-list', true)
+  f.session.permissions.push('order:read')
+  const assertTabs = expected => assert.equal(f.view.showCustomerTabs.value, expected, f.view.kind.value)
+  f.hooks.load({ kind: 'MINE' }); f.hooks.show()
+  assertTabs(true)
+  await f.actions.switchView('COOPERATED')
+  assertTabs(true)
+  assert.equal(f.requests.at(-1).args[0], 'COOPERATED')
+  f.requests.at(-1).resolve({ items: [], total: 0, cursor: '' }); await flush()
+  f.locations[0].resolve(center()); await flush()
+  assertTabs(true)
+  assert.equal(f.nearbyRequests.length, 0)
+  f.hooks.hide(); f.hooks.show()
+  f.requests.at(-1).reject(new Error('订单查询失败')); await flush()
+  assert.equal(f.view.error.value, '订单查询失败'); assertTabs(true)
+  for (const kind of ['PUBLIC', 'MINE']) {
+    await f.actions.switchView(kind)
+    assert.equal(f.view.kind.value, kind); assertTabs(true)
+  }
+  for (const kind of ['COOPERATED', 'PURCHASING', 'NEW', 'RETURNING', 'DUE_SOON', 'DORMANT', 'CONTACT_PENDING']) {
+    f.hooks.load({ kind }); assertTabs(kind === 'COOPERATED')
+  }
 })
 test('pool switching hydrates the exact filtered snapshot and stale responses cannot replace the current pool', async () => {
   const f = fixture('customer-list'); f.hooks.load({ kind: 'MINE' }); f.hooks.show(); await flush()
@@ -97,6 +125,38 @@ test('public-only overview uses a date-independent count and no list, private or
 })
 
 const center = (lng=120) => ({gpsLongitude:lng,gpsLatitude:30,gcjLongitude:lng+.005,gcjLatitude:30.002})
+test('an open private list rechecks an elapsed protection deadline even when the phone stays still', async () => {
+  const f = fixture('customer-list'); f.hooks.load({ kind: 'MINE' }); f.hooks.show()
+  f.requests[0].resolve({ items: [{ id: 'expired', poolReviewAt: Date.now() - 1 }], total: 1, cursor: '' })
+  await flush(); f.timers[0](); await flush()
+  assert.equal(f.requests.length, 2)
+  f.requests[1].resolve({ items: [], total: 0, cursor: '' }); await flush()
+  assert.equal(f.view.rows.value.length, 0); assert.equal(f.view.total.value, 0)
+})
+test('an overdue private snapshot stays out of My Customers while CRM decides whether to retain it', async () => {
+  const f = fixture('customer-list', true)
+  const stale = { id:'due', poolReviewAt:Date.now() - 1 }, protectedRow = { id:'held', poolReviewAt:0 }
+  f.nearbySnapshots.set('origin', center())
+  f.nearbySnapshots.set('MINE', {items:[stale,protectedRow],total:2,cursor:'old',origin:center()})
+  f.hooks.load({kind:'MINE'});f.hooks.show()
+  assert.deepEqual(Array.from(f.view.rows.value,r=>r.id),[])
+  assert.equal(f.view.total.value,null);assert.equal(f.view.cursor.value,'')
+  f.nearbyRequests[0].resolve({items:[{...stale,poolReviewAt:0},protectedRow],total:2,cursor:'',origin:center()});await flush()
+  assert.deepEqual(Array.from(f.view.rows.value,r=>r.id),['due','held'])
+})
+test('a rejected public claim refreshes the visible row without leaving the list', async () => {
+  const f = fixture('customer-list'); f.hooks.load({ kind: 'PUBLIC' }); f.hooks.show()
+  const row = { id: '100', name: '门店', revision: 7, blocked: '', source: 'PUBLIC' }
+  f.requests[0].resolve({ items: [row], total: 1, cursor: '' }); await flush()
+  const click = f.actions.claim(f.view.rows.value[0]); f.modals[0].success({ confirm: true }); await flush()
+  f.requests[1].reject(new Error('本人认领冷却中')); await flush()
+  assert.equal(f.requests.length, 3)
+  f.requests[2].resolve({ items: [{ ...row, revision: 8, blocked: '本人认领冷却中' }], total: 1, cursor: '' })
+  await click
+  assert.equal(f.view.rows.value[0].blocked, '本人认领冷却中')
+  assert.equal(f.modals.at(-1).title, '认领提示')
+  await f.actions.claim(f.view.rows.value[0]); assert.equal(f.requests.length, 3)
+})
 test('nearby updates distance without moving rows; pagination retains its original anchor until refresh', async()=>{
  const f=fixture('customer-list',true);f.hooks.load({kind:'PUBLIC'});f.hooks.show();await flush();assert.equal(f.requests.length,1)
  f.locations[0].resolve(center());await flush();assert.equal(f.nearbyRequests.length,1)
@@ -134,10 +194,10 @@ test('first visit loads customers before GPS resolves and preserves them during 
  f.nearbyRequests[0].resolve({items:[{id:'nearest'}],total:1,cursor:'',origin:center()});await flush()
  assert.equal(f.view.rows.value[0].id,'nearest');assert.equal(f.view.nearDisplayed.value,true)
 })
-test('nearby snapshots render before network and manual refresh never blanks existing rows', async () => {
+test('public nearby snapshots render before network and manual refresh never blanks existing rows', async () => {
  const f=fixture('customer-list',true)
- f.nearbySnapshots.set('MINE',{items:[{id:'cached'}],total:1,cursor:'',origin:center()})
- f.hooks.load({kind:'MINE'});f.hooks.show()
+ f.nearbySnapshots.set('PUBLIC',{items:[{id:'cached'}],total:1,cursor:'',origin:center()})
+ f.hooks.load({kind:'PUBLIC'});f.hooks.show()
  assert.equal(f.view.rows.value[0].id,'cached');assert.equal(f.requests.length,0);assert.equal(f.nearbyRequests.length,1)
  f.nearbyRequests[0].resolve({items:[{id:'fresh'}],total:1,cursor:'',origin:center()});await flush()
  f.locations[0].resolve(center());await flush();assert.equal(f.nearbyRequests.length,1)
@@ -158,10 +218,10 @@ test('cold public list starts while area metadata and GPS are pending', async ()
  assert.equal(f.requests.length,1);assert.equal(f.view.province.value,'');assert.equal(f.view.cursor.value,'next')
 })
 
-function visitEntryFixture(microphoneGranted = true) {
+function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
   const session = reactive({ authenticated: true, revision: 1 })
   const owner = () => 'tenant:user:' + session.revision
-  const hooks = {}, modals = [], navigations = [], starts = [], checks = [], locationCalls = []
+  const hooks = {}, modals = [], navigations = [], diagnostics = [], starts = [], checks = [], locationCalls = [], invalidations = []
   const origin = { gpsLongitude: 120, gpsLatitude: 30, gcjLongitude: 120.005, gcjLatitude: 30.002 }
   const policy = { radiusMeters: 200, captureRules: { maximumLocationAccuracyMeters: 100, automaticRecording: false } }
   let prepared = { owner: owner(), requestedAt: Date.now(), receivedAt: Date.now(), location: { getNumber: () => 15 } }
@@ -172,41 +232,46 @@ function visitEntryFixture(microphoneGranted = true) {
   let records = [], captureRead = async () => ({ getString: () => 'CHECKED_IN' })
   let start = () => Promise.resolve({ storeId: '100', visitId: 'visit', captureId: 'capture' })
   const modules = {
-    '../../services/wecom.uts': { wecomSummary: async () => ({active: '—'}), wecomStoreCount: async () => '—' },
-    '../../services/api.uts': { apiErrorMessage: code => code === 'CRM_STORE_VISIT_OUTSIDE_RADIUS' ? '请到店后再开始拜访' : '开始拜访前请先登记本人声音' },
+    '../../services/work-diagnostics.uts': {recordWorkDiagnostic:(action,stage,details)=>diagnostics.push({action,stage,...details})},
+    '../../services/work-diagnostic-reason.uts': {workDiagnosticReason:message=>message==='请到店后再开始拜访'?'OUTSIDE_RADIUS':'UNKNOWN'},
+    '../../services/voice-profile.uts': {takeEnrolledAction:()=>false},
+    '../../services/wecom.uts': { wecomSummary: async () => ({active: '—'}), wecomStoreCount: contactReads.wecom ?? (async () => '—') },
+    '../../services/api.uts': { apiErrorMessage: code => ({CRM_STORE_VISIT_OUTSIDE_RADIUS:'请到店后再开始拜访', CRM_STORE_OWNERSHIP_CHANGED:'门店归属已变化，请刷新客户状态。', FORBIDDEN:'暂无此功能或数据的权限，请联系管理员。', SALES_VOICE_PROFILE_REQUIRED:'开始拜访前请先登记本人声音'}[code] ?? code) },
+    '../../services/customer-cache.uts': { invalidateCustomerCache: () => invalidations.push(true) },
     '../../services/config.uts': { appEnvironment: { environment: 'test' } },
     '../../services/session.uts': { hasPermission: () => true },
     '../../services/visit-return.uts': { signInForStore: (...args) => returns.push(args) },
     '../../services/attendance.uts': { attendance: {day:null}, refreshAttendance: async () => { checks.push('attendance'); return day }, checkInAttendance: async () => checks.push('checkin') },
     '../../services/crm.uts': { crmOwner: owner, crmMessage: e => e.message, crmStartVisit: (...args) => { starts.push(args); return start(...args) },
-      crmObject: x=>x, crmCall: async path=>{if(path.startsWith('/sales/me/visits/')) {captureReads.push(path);return captureRead()};return {getString: k=>k==='employeeId'?'employee':'',getNumber:()=>0,getArray:()=>[],getJSON:()=>null}},
-      crmDetail: async()=>store, crmClaimMessage:(reason,cooldown)=>reason.length > 0 ? reason+'|'+cooldown : '', crmMutation:async(...args)=>claims.push(args),
-      crmContacts: async()=>[],crmVisitRecords:async()=>records,crmTime:x=>x,crmStorePhase:()=>'',crmVisitStatus:x=>x,crmVisitReason:x=>x },
+      workFixTimeoutReporter:()=>()=>{}, crmLocationEvidence: async (...args) => { locationCalls.push(args); await locate(); return prepared }, crmObject: x=>x, crmCall: async path=>{if(path.startsWith('/sales/me/visits/')) {captureReads.push(path);return captureRead()};return {getString: k=>k==='employeeId'?'employee':'',getNumber:()=>0,getArray:()=>[],getJSON:()=>null}},
+      crmDetail: async(_id, view)=>{if ((view==='MINE' && store.pool==='PUBLIC') || (view==='PUBLIC' && store.pool==='PRIVATE')) throw Error('暂无此功能或数据的权限，请联系管理员。');return store},
+      crmClaimAvailableAt:cooldown=>cooldown, crmClaimMessage:(reason,cooldown)=>reason.length > 0 ? reason+'|'+cooldown : '', crmPoolReviewAt:()=>0, crmMutation:async(...args)=>claims.push(args), crmClaimStore:async(...args)=>claims.push(args),
+      crmContacts: contactReads.people ?? (async()=>[]),crmVisitRecords:async()=>records,crmTime:x=>x,crmStorePhase:()=>'',crmVisitStatus:x=>x,crmVisitReason:x=>x },
     '../../services/customer-workbench.uts': {}, '../../services/workbench.uts': {},
+    '../../services/location.uts': { requireWorkBackgroundLocation:async()=>{} },
     '../../services/visit-policy.uts': { currentVisitEntryPolicy: () => policyLoad(), validateLocationAccuracy: (a,m) => { if(a > m) throw new Error('定位误差超过范围') }, requestVisitMicrophone: async () => {
       checks.push('microphone')
       if (!microphoneGranted) throw new Error('开始拜访需要麦克风权限')
     } },
-    '../../services/customer-nearby.uts': { customerNearbyOriginSnapshot: () => origin, customerNearbyVisitLocation: () => prepared,
-      customerNearbyLocation: (...args) => { locationCalls.push(args); return locate() }, nearbyDistance: (a,b,c,d) => Math.hypot(a-c,b-d)*100000 }
+
   }
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-detail/customer-detail.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-  const exports = '\nexports.view={busy,loading,visitPhase,entryOrigin,detail,activeVisit,resumeVisit,visits,error,blocked,claimMessage,publicStore}; exports.claim=claim; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; entryOrigin.value=origin;detail.value={longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
+  const exports = '\nexports.view={busy,loading,visitPhase,needsAttendance,detail,activeVisit,resumeVisit,visits,error,blocked,claimAvailableAt,claimMessage,publicStore}; exports.contactState=()=>({contactsLoaded:contactsLoaded.value,contactsError:contactsError.value,wecomError:wecomError.value,wecomCount:wecomCount.value}); exports.claim=claim; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; detail.value={ownershipId:"owned",ownerEmployeeId:"employee",longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
   const ctx = { exports:{}, require:n=>modules[n], origin, policy, ref, computed, watch, Error, setInterval:()=>1,clearInterval:()=>{},
     onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,
     uni:{getAppAuthorizeSetting:()=>({locationAuthorized:"authorized"}),showModal:o=>modals.push(o),navigateTo:o=>navigations.push(o)} }
   vm.runInNewContext(ts.transpileModule(source+exports,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
   ctx.exports.ready()
-  return {...ctx.exports,session,hooks,modals,navigations,starts,checks,locationCalls,policy,returns,claims,setStore:s=>store=s,setDay:d=>day=d,
+  return {...ctx.exports,session,hooks,modals,navigations,diagnostics,starts,checks,locationCalls,origin,policy,returns,claims,invalidations,setStore:s=>store=s,setDay:d=>day=d,
     captureReads,setRecords:r=>records=r,setCaptureRead:f=>captureRead=f,setPrepared:p=>prepared=p,setPolicyLoad:f=>policyLoad=f,setLocate:f=>locate=f,setStart:f=>start=f}
 }
 
 test('visit click immediately locks, shows progress, coalesces clicks and keeps lock until navigation completes',async()=>{
   const f=visitEntryFixture();let finish
   f.setStart(()=>new Promise(resolve=>finish=resolve))
-  const first=f.visit();assert.equal(f.view.busy.value,true);assert.equal(f.view.visitPhase.value,'检查上班状态…')
-  await f.visit();await flush();assert.equal(f.starts.length,1);assert.equal(f.locationCalls.length,0)
-  assert.ok(f.starts[0][2],'recent normalized location is forwarded')
+  const first=f.visit();assert.equal(f.view.busy.value,true);assert.equal(f.view.visitPhase.value,'核对门店归属…')
+  await f.visit();await flush();assert.equal(f.starts.length,1);assert.equal(f.locationCalls.length,1)
+  assert.ok(f.starts[0][2],'newly collected normalized location is forwarded')
   assert.equal(f.starts[0][5],'day','the shared attendance receipt is forwarded for server validation')
   f.starts[0][3]('核对拜访…');assert.equal(f.view.visitPhase.value,'核对拜访…')
   finish({storeId:'100',visitId:'visit',captureId:'capture'});await flush()
@@ -214,52 +279,51 @@ test('visit click immediately locks, shows progress, coalesces clicks and keeps 
   await f.visit();assert.equal(f.starts.length,1)
   f.navigations[0].success({});await first;assert.equal(f.view.busy.value,false)
 })
-test('known outside-radius visit prompts arrival without exposing distances before microphone, location or creation',async()=>{
-  const f=visitEntryFixture();f.view.detail.value.longitude=120.015
+test('outdated or missing local store coordinates and radius never prevent authoritative server acceptance',async()=>{
+ for(const coordinates of [{longitude:125,latitude:40,coordinateSystem:'GCJ02'},{longitude:null,latitude:null,coordinateSystem:''}]) {
+  const f=visitEntryFixture();Object.assign(f.view.detail.value,coordinates);f.policy.radiusMeters=1
   const pending=f.visit();await flush()
-  assert.equal(f.modals.length,1);assert.equal(f.modals[0].content,'请到店后再开始拜访')
-  assert.equal(f.modals[0].cancelText,'已到店');assert.equal(f.modals[0].confirmText,'知道了')
-  assert.equal(f.starts.length,0);assert.equal(f.locationCalls.length,0);assert.equal(f.checks.filter(c=>c!=='attendance').length,0)
-  assert.equal(f.view.busy.value,true);await f.visit();assert.equal(f.modals.length,1)
-  f.modals[0].success({confirm:true});await pending;assert.equal(f.view.busy.value,false)
+  assert.equal(f.locationCalls.length,1);assert.equal(f.starts.length,1);assert.equal(f.modals.length,0);assert.equal(f.navigations.length,1)
+  f.navigations[0].success({});await pending
+ }
 })
-test('a valid outside point responds immediately while the next background location is still pending',async()=>{
-  const f=visitEntryFixture();f.view.detail.value.longitude=120.015
-  let finish;f.setLocate(()=>new Promise(resolve=>finish=resolve));f.prepare();await flush()
-  assert.equal(f.locationCalls.length,1)
-  const pending=f.visit();await flush()
-  assert.equal(f.modals.length,1);assert.equal(f.locationCalls.length,1);assert.equal(f.starts.length,0)
-  f.modals[0].success({confirm:true});await pending
-  finish(f.view.entryOrigin.value);await flush();assert.equal(f.modals.length,1)
+test('only a server outside-radius response shows the arrival retry prompt',async()=>{
+ const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})
+ const pending=f.visit();await flush()
+ assert.equal(f.locationCalls.length,1);assert.equal(f.starts.length,1);assert.equal(f.modals[0].content,'请到店后再开始拜访')
+ assert.equal(f.modals[0].cancelText,'已到店');assert.equal(f.view.busy.value,true)
+ await f.visit();assert.equal(f.starts.length,1);f.modals[0].success({confirm:true});await pending
 })
-test('arrival action forces one new fix despite a cached location and keeps the lock while still outside',async()=>{
-  const f=visitEntryFixture();f.view.detail.value.longitude=120.015
-  let finish;f.setLocate(()=>new Promise(resolve=>finish=resolve))
-  const pending=f.visit();await flush();f.modals[0].success({cancel:true,confirm:false});await flush()
-  assert.equal(f.view.visitPhase.value,'更新位置…');assert.equal(f.view.busy.value,true)
-  assert.deepEqual(Array.from(f.locationCalls[0]),['MINE',true]);await f.visit();assert.equal(f.locationCalls.length,1)
-  finish(f.view.entryOrigin.value);await flush()
-  assert.equal(f.modals.length,2);assert.equal(f.starts.length,0);assert.equal(f.checks.filter(c=>c!=='attendance').length,0)
-  f.modals[1].success({confirm:true,cancel:false});await pending;assert.equal(f.view.busy.value,false)
+test('each arrival tap takes another fresh fix before submitting another server decision request',async()=>{
+ const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})
+ const pending=f.visit();await flush();let finish
+ f.setLocate(()=>new Promise(resolve=>finish=resolve));f.modals[0].success({cancel:true,confirm:false});await flush()
+ assert.equal(f.view.visitPhase.value,'更新位置…');assert.equal(f.starts.length,1);assert.equal(f.locationCalls.length,2)
+ await f.visit();assert.equal(f.locationCalls.length,2)
+ finish(f.origin);await flush();assert.equal(f.starts.length,2);assert.equal(f.modals.length,2)
+ f.modals[1].success({confirm:true,cancel:false});await pending;assert.equal(f.view.busy.value,false)
 })
-test('arrival retry continues normal checks with the fresh location only after reaching the store',async()=>{
-  const f=visitEntryFixture();f.view.detail.value.longitude=120.015
-  const fresh={owner:'fresh',requestedAt:Date.now(),receivedAt:Date.now(),location:{getNumber:()=>10}}
-  f.setLocate(async()=>{const point=f.view.entryOrigin.value;point.gcjLongitude=120.015;f.setPrepared(fresh);return point})
-  const pending=f.visit();await flush();f.modals[0].success({cancel:true,confirm:false});await flush()
-  assert.equal(f.locationCalls.length,1);assert.equal(f.starts.length,1);assert.equal(f.starts[0][2],fresh)
-  assert.deepEqual(f.checks,['attendance','attendance','microphone']);assert.equal(f.navigations.length,1)
-  f.navigations[0].success({});await pending;assert.equal(f.view.busy.value,false)
+test('arrival retry opens the visit only after a fresh point is accepted by the server',async()=>{
+ const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})
+ const pending=f.visit();await flush()
+ const fresh={owner:'fresh',requestedAt:Date.now(),observedAt:Date.now(),receivedAt:Date.now(),location:{getNumber:()=>10}}
+ f.setPrepared(fresh);f.setStart(async()=>({storeId:'100',visitId:'visit',captureId:'capture'}))
+ f.modals[0].success({cancel:true,confirm:false});await flush()
+ assert.equal(f.locationCalls.length,2);assert.equal(f.starts.length,2);assert.equal(f.starts[1][2],fresh);assert.equal(f.navigations.length,1)
+ f.navigations[0].success({});await pending
+ assert.deepEqual(f.diagnostics.map(e=>[e.action,e.stage]),[['VISIT_START','STARTED'],['VISIT_START','FAILED'],['VISIT_ARRIVED','STARTED'],['VISIT_ARRIVED','SUCCEEDED']])
+ assert.equal(f.diagnostics[1].reason,'OUTSIDE_RADIUS');assert.equal(f.diagnostics[3].visitId,'capture')
+ assert.equal(f.starts[1][7],'VISIT_ARRIVED')
 })
-test('leaving during arrival refresh cancels continuation and refresh failure gets one ordinary error prompt',async()=>{
-  for(const mode of ['leave','fail']){
-    const f=visitEntryFixture();f.view.detail.value.longitude=120.015;let finish,fail
-    f.setLocate(()=>new Promise((resolve,reject)=>{finish=resolve;fail=reject}))
-    const pending=f.visit();await flush();f.modals[0].success({cancel:true,confirm:false});await flush()
-    if(mode==='leave'){f.hooks.hide();finish(f.view.entryOrigin.value);await pending;assert.equal(f.modals.length,1)}
-    else{fail(new Error('定位权限被拒绝'));await flush();assert.equal(f.modals.length,2);assert.equal(f.modals[1].showCancel,false);f.modals[1].success({confirm:true,cancel:false});await pending}
-    assert.equal(f.starts.length,0);assert.equal(f.checks.filter(c=>c!=='attendance').length,0);assert.equal(f.view.busy.value,false)
-  }
+test('leaving or failed fresh positioning after arrival never submits a cached point',async()=>{
+ for(const mode of ['leave','fail']) {
+  const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})
+  const pending=f.visit();await flush();let finish,fail
+  f.setLocate(()=>new Promise((resolve,reject)=>{finish=resolve;fail=reject}));f.modals[0].success({cancel:true,confirm:false});await flush()
+  if(mode==='leave'){f.hooks.hide();finish(f.origin);await pending;assert.equal(f.modals.length,1)}
+  else{fail(new Error('定位权限被拒绝'));await flush();assert.equal(f.modals.length,2);assert.equal(f.modals[1].showCancel,false);f.modals[1].success({confirm:true});await pending}
+  assert.equal(f.starts.length,1);assert.equal(f.view.busy.value,false)
+ }
 })
 test('missing recent location has explicit progress; permission failure is visible and permits retry',async()=>{
   const f=visitEntryFixture();f.setPrepared(null);let fail
@@ -290,6 +354,7 @@ test('a known active capture opens directly without rerunning creation preflight
   assert.equal(f.starts.length,0);assert.equal(f.locationCalls.length,0);assert.equal(f.checks.filter(c=>c!=='attendance').length,0)
   assert.equal(f.navigations.length,1);assert.match(f.navigations[0].url,/visit=existing&capture=capture$/)
   f.navigations[0].success({});await pending;assert.equal(f.view.busy.value,false)
+  assert.deepEqual(f.diagnostics.map(e=>[e.action,e.stage,e.visitId]),[['VISIT_CONTINUE','STARTED','capture'],['VISIT_CONTINUE','SUCCEEDED','capture']])
 })
 test('server rejection and navigation failure appear in one dismissible visit prompt',async()=>{
   for(const mode of ['server','navigation']) {
@@ -312,8 +377,41 @@ for (const status of ['CANCELLED','CHECKED_OUT','CHECKED_IN']) test('customer de
   assert.deepEqual(f.captureReads,['/sales/me/visits/capture']);
   assert.equal(f.view.activeVisit.value,status==='CHECKED_IN');
   assert.equal(f.view.resumeVisit.value?.captureId??'',status==='CHECKED_IN'?'capture':'');
-  assert.equal(f.view.visits.value[0].label,status==='CHECKED_IN'?'IN_PROGRESS':status==='CANCELLED'?'已取消':'已结束');
+  const expectedState = status === 'CHECKED_IN' ? 'IN_PROGRESS' : status;
+  assert.equal(f.view.visits.value[0].state,expectedState);
+  assert.equal(f.view.visits.value[0].label,expectedState); // crmVisitStatus is stubbed to return its input.
 });
+for (const failure of ['people', 'wecom']) test('a failing optional contact read still resumes the same Sales capture: '+failure, async () => {
+  const error = new Error(failure+' 服务不可用')
+  const f = visitEntryFixture(true, {
+    people: async () => { if (failure === 'people') throw error; return [] },
+    wecom: async () => { if (failure === 'wecom') throw error; return '4' }
+  })
+  f.setRecords([{id:'existing',captureId:'recording',ownershipId:'owned',salespersonId:'employee',status:'IN_PROGRESS'}])
+  await f.reload(); await flush()
+  assert.equal(f.view.activeVisit.value, true)
+  assert.deepEqual(f.captureReads, ['/sales/me/visits/recording'])
+  const contact = f.contactState()
+  assert.equal(contact.contactsLoaded, failure !== 'people')
+  assert.equal(contact.contactsError, failure === 'people' ? error.message : '')
+  assert.equal(contact.wecomError, failure === 'wecom' ? error.message : '')
+  assert.equal(contact.wecomCount, failure === 'wecom' ? '—' : '4')
+  const click = f.visit(); await flush()
+  assert.equal(f.starts.length, 0); assert.match(f.navigations[0].url, /visit=existing&capture=recording$/)
+  f.navigations[0].success({}); await click
+})
+test('unresolved contact queries neither delay resume nor apply stale counts from a hidden detail', async () => {
+  let resolvePeople, resolveWecom
+  const f = visitEntryFixture(true, {
+    people: () => new Promise(resolve => { resolvePeople = resolve }),
+    wecom: () => new Promise(resolve => { resolveWecom = resolve })
+  })
+  f.setRecords([{id:'existing',captureId:'recording',ownershipId:'owned',salespersonId:'employee',status:'IN_PROGRESS'}])
+  f.reload(); await flush()
+  assert.equal(f.view.activeVisit.value, true); assert.equal(f.view.loading.value, false)
+  f.hooks.hide(); resolvePeople([]); resolveWecom('99'); await flush()
+  assert.equal(f.contactState().contactsLoaded, false); assert.equal(f.contactState().wecomCount, '—')
+})
 test('late Sales capture state cannot restore a resume action after leaving customer detail',async()=>{
   const f=visitEntryFixture();f.setRecords([{id:'visit',captureId:'capture',ownershipId:'owned',salespersonId:'employee',status:'IN_PROGRESS'}]);
   let resolve;f.setCaptureRead(()=>new Promise(done=>resolve=done));const load=f.reload();await flush();
@@ -346,4 +444,45 @@ test('detail refresh updates the visible claim explanation and blocked claims ne
  assert.equal(f.view.blocked.value,'')
  assert.equal(f.view.claimMessage.value,'')
  f.view.loading.value=true;await f.claim();assert.equal(f.claims.length,0)
+})
+for (const reason of ['门店归属已变化，请刷新客户状态。', '暂无此功能或数据的权限，请联系管理员。']) {
+  test('visit racing with a drop refreshes into public cooldown immediately: ' + reason, async () => {
+    const f = visitEntryFixture()
+    f.setStart(async () => {
+      f.setStore({pool:'PUBLIC',ownerEmployeeId:'',name:'门店',deadline:'',holdReason:'',claimBlocked:'本人冷却中',cooldown:'2026-12-06T08:00:29Z'})
+      throw Error(reason)
+    })
+    const click = f.visit(); await flush()
+    assert.equal(f.view.publicStore.value, true)
+    assert.equal(f.view.blocked.value, '本人冷却中'); assert.ok(f.invalidations.length > 0)
+    assert.equal(f.modals.length, 0)
+    await click; await f.claim(); assert.equal(f.claims.length, 0)
+  })
+}
+test('a genuine forbidden operation still shows the permission error for a current owner', async () => {
+  const f = visitEntryFixture(), reason = '暂无此功能或数据的权限，请联系管理员。'
+  f.setStart(async () => {throw Error(reason)})
+  const click = f.visit(); await flush()
+  assert.equal(f.modals.length,1); assert.equal(f.modals[0].content,reason)
+  f.modals[0].success({confirm:true});await click
+})
+
+for (const entry of ['start','attendance','resume']) test('ownership checked before '+entry+' leaves a dropped customer in public cooldown', async()=>{
+ const f=visitEntryFixture()
+ f.view.needsAttendance.value=entry==='attendance'
+ if(entry==='resume'){f.view.activeVisit.value=true;f.view.resumeVisit.value={storeId:'100',visitId:'existing',captureId:'capture',ownershipId:'owned'}}
+ f.setStore({pool:'PUBLIC',ownerEmployeeId:'',name:'门店',deadline:'',holdReason:'',claimBlocked:'本人冷却中',cooldown:'2026-12-06T13:18:57Z'})
+ const click=f.visit();await flush()
+ assert.equal(f.view.publicStore.value,true);assert.equal(f.view.blocked.value,'本人冷却中');assert.match(f.view.claimAvailableAt.value,/13:18:57/)
+ assert.deepEqual([f.navigations.length,f.returns.length,f.starts.length,f.locationCalls.length,f.modals.length],[0,0,0,0,0]);await click
+})
+
+test('the order section requires order read permission even with the public store orders tab selected', () => {
+  const page = fs.readFileSync(path.join(__dirname, '../app/pages/customer-detail/customer-detail.uvue'), 'utf8')
+  const orderSection = /<template v-if="([^"]+)"><view class="c-filters">/.exec(page)
+  assert.ok(orderSection, 'the order filter and order rows share the same visibility condition')
+  const visible = new Function('canOrders', 'tab', 'return (' + orderSection[1] + ')')
+  assert.equal(visible(false, 'orders'), false)
+  assert.equal(visible(true, 'contacts'), false)
+  assert.equal(visible(true, 'orders'), true)
 })

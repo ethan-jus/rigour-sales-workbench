@@ -1,0 +1,184 @@
+import { session } from './session.uts'
+import { workbenchPlatform } from './config.uts'
+import { fieldStorageScope, fieldStorageDurable, readFieldValue, writeFieldValue, clearFieldValue } from './field-storage.uts'
+
+type DiagnosticSender = (events: UTSJSONObject[]) => Promise<string[]>
+const queueKey = 'work-diagnostics.v1'
+const maxAge = 7 * 86400000
+const maxEvents = 1024
+const batchSize = 32
+const actions = ['CHECK_IN', 'CHECK_OUT', 'RESUME', 'RECORDING', 'RECORDING_UPLOAD', 'PHOTO_UPLOAD', 'VOICE_ENROLLMENT',
+  'VISIT_START', 'VISIT_ENTRY', 'VISIT_ARRIVED', 'VISIT_CONTINUE', 'VISIT_DISTANCE', 'VISIT_COMPLETE', 'VISIT_CANCEL',
+  'TRACK_SUBSCRIPTION', 'TRACK_FIX_GAP', 'TRACK_BATCH', 'TRACK_NETWORK', 'TRACK_HEARTBEAT', 'TRACK_TASK_REMOVED']
+const stages = ['STARTED', 'SUCCEEDED', 'FAILED', 'INTERRUPTED', 'SAVED', 'REPLAYED', 'STOPPED', 'DETECTED',
+  'RECOVERED', 'OFFLINE', 'ONLINE', 'FIX_ACQUIRED', 'FIX_REJECTED', 'HTTP_FAILED', 'HTTP_ACCEPTED']
+const reasons = ['NETWORK', 'TIMEOUT', 'PERMISSION', 'LOCATION', 'ACCURACY', 'CANCELLED', 'STORAGE', 'SERVER',
+  'INVALID_MEDIA', 'REJECTED', 'UNKNOWN', 'OUTSIDE_RADIUS', 'LOCATION_UNAVAILABLE', 'RECEIPT_INCOMPLETE',
+  'STORAGE_FAILED', 'DEADLINE_EXPIRED', 'STORE_COORDINATES_MISSING', 'STALE_FIX']
+const serviceCodes = ['SALES_VOICE_ENROLLMENT_DISABLED', 'SALES_VOICE_PROFILE_REQUIRED', 'LOCATION_ACCURACY_INSUFFICIENT',
+  'SALES_VISIT_OUTSIDE_RADIUS', 'CRM_STORE_VISIT_OUTSIDE_RADIUS', 'CRM_STORE_OWNERSHIP_CHANGED',
+  'SALES_IDEMPOTENCY_IN_PROGRESS', 'SALES_IDEMPOTENCY_CONFLICT', 'VALIDATION_FAILED', 'CONFLICT', 'INTERNAL_ERROR',
+  'FORBIDDEN', 'UNAUTHORIZED']
+const uuidPattern = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+let writeTail: Promise<void> = Promise.resolve()
+let sender: DiagnosticSender | null = null
+let uploading = false
+let online = true
+let timer = 0
+let retryDelay = 15000
+let scheduledRevision = -1
+let serviceBuild = 0
+
+function newEventId(): string {
+  let value = ''
+  for (let i = 0; i < 32; i++) {
+    if (i == 8 || i == 12 || i == 16 || i == 20) value += '-'
+    const digit = i == 12 ? 4 : i == 16 ? 8 + Math.floor(Math.random() * 4) : Math.floor(Math.random() * 16)
+    value += digit.toString(16)
+  }
+  return value
+}
+
+function captureFields(row: UTSJSONObject, data: UTSJSONObject): void {
+  for (const key of ['workDayId', 'visitId', 'storeId', 'operationId', 'requestId']) {
+    const value = data.getString(key) ?? ''
+    if (uuidPattern.test(value)
+      || (key == 'storeId' && /^[1-9][0-9]{0,18}$/.test(value))
+      || (key == 'requestId' && /^[0-9a-fA-F]{32}$/.test(value))
+      || (key == 'operationId' && (/^crm-[a-z0-9]{1,13}-[a-z0-9]{1,12}$/.test(value) || /^[0-9]{13}-[0-9]{1,6}$/.test(value)))) row[key] = value
+  }
+  for (const key of ['accuracyMeters', 'distanceMeters', 'durationMs', 'count', 'httpStatus']) {
+    const value = data.getNumber(key)
+    if (value == null || !Number.isFinite(value!) || value! < 0 || value! > 2147483647) continue
+    if (key == 'httpStatus' && (value! < 100 || value! > 599)) continue
+    if (key == 'durationMs' && value! > 691200000) continue
+    if ((key == 'accuracyMeters' || key == 'distanceMeters') && value! > 20040000) continue
+    row[key] = Math.round(value!)
+  }
+  for (const key of ['requestedAt', 'sampledAt']) {
+    const value = data.getNumber(key)
+    if (value != null && Number.isFinite(value!) && value! >= 1000000000000 && value! < 4102444800000)
+      row[key] = new Date(value!).toISOString()
+  }
+  const reason = data.getString('reason') ?? ''
+  if (reasons.includes(reason)) row['reason'] = reason
+  const code = data.getString('serviceCode') ?? ''
+  if (serviceCodes.includes(code)) row['serviceCode'] = code
+}
+
+function freshEvents(rows: UTSJSONObject[]): UTSJSONObject[] {
+  const now = Date.now()
+  return rows.filter((row: UTSJSONObject): boolean => {
+    const at = Date.parse(row.getString('occurredAt') ?? '')
+    return at >= now - maxAge && at <= now + 600000
+  })
+}
+
+async function readQueue(scope: string): Promise<UTSJSONObject[]> {
+  const stored = await readFieldValue(scope, queueKey)
+  if (stored == null) return [] as UTSJSONObject[]
+  const events = stored!.getArray<UTSJSONObject>('events')
+  if (events == null) throw new Error('作业诊断记录读取失败')
+  return events!
+}
+
+// Serialize disk mutations only. An offline upload never holds the queue's write lock.
+function editQueue(scope: string, change: (rows: UTSJSONObject[]) => UTSJSONObject[]): Promise<void> {
+  const edited = writeTail.then(async (): Promise<void> => {
+    const rows = change(freshEvents(await readQueue(scope))).slice(-maxEvents)
+    if (rows.length == 0) await clearFieldValue(scope, queueKey)
+    else await writeFieldValue(scope, queueKey, { events: rows } as UTSJSONObject)
+  })
+  writeTail = edited.catch((_) => {})
+  return edited
+}
+
+function scheduleUpload(delay: number): void {
+  if (timer != 0 || sender == null || !online || !session.authenticated) return
+  timer = setTimeout(() => { timer = 0; flushWorkDiagnostics() }, delay)
+}
+
+function cancelScheduledUpload(): void {
+  if (timer != 0) { clearTimeout(timer); timer = 0 }
+}
+
+function owns(scope: string, version: number): boolean {
+  return session.authenticated && session.revision == version && fieldStorageScope() == scope
+}
+
+export async function flushWorkDiagnostics(): Promise<void> {
+  if (uploading || !online || sender == null || !session.authenticated || !fieldStorageDurable()) return
+  const scope = fieldStorageScope()
+  const version = session.revision
+  const send = sender!
+  uploading = true
+  try {
+    await writeTail
+    const stored = await readQueue(scope)
+    const rows = freshEvents(stored)
+    if (rows.length == 0) {
+      if (stored.length > 0) await editQueue(scope, (current: UTSJSONObject[]): UTSJSONObject[] => current)
+      return
+    }
+    if (!online || !owns(scope, version)) return
+    const batch = rows.slice(0, batchSize)
+    const ids = batch.map((row: UTSJSONObject): string => row.getString('eventId')!)
+    const accepted = await send(batch)
+    if (!owns(scope, version)) return
+    if (accepted.length != ids.length || !ids.every((id: string): boolean => accepted.includes(id)))
+      throw new Error('作业诊断回执不完整')
+    let remaining = 0
+    await editQueue(scope, (current: UTSJSONObject[]): UTSJSONObject[] => {
+      const next = current.filter((row: UTSJSONObject): boolean => !ids.includes(row.getString('eventId') ?? ''))
+      remaining = next.length
+      return next
+    })
+    retryDelay = 15000
+    if (remaining > 0) scheduleUpload(1000)
+  } catch (_) {
+    if (owns(scope, version)) {
+      cancelScheduledUpload()
+      scheduleUpload(retryDelay)
+      retryDelay = Math.min(300000, retryDelay * 2)
+    }
+  } finally {
+    uploading = false
+    if (!owns(scope, version)) scheduleUpload(1000)
+  }
+}
+
+export function recordWorkDiagnostic(action: string, stage: string, details: UTSJSONObject | null = null): void {
+  try {
+    if (!session.authenticated || !actions.includes(action) || !stages.includes(stage) || !fieldStorageDurable()) return
+    const scope = fieldStorageScope()
+    const platform = workbenchPlatform().toUpperCase()
+    const build = serviceBuild > 0 ? serviceBuild : parseInt(uni.getAppBaseInfo().appVersionCode ?? '', 10)
+    if (!['ANDROID', 'IOS', 'HARMONY'].includes(platform) || !Number.isFinite(build) || build <= 0 || build > 2147483647) return
+    const row = { eventId: newEventId(), occurredAt: new Date(Date.now()).toISOString(), action, stage, platform, build } as UTSJSONObject
+    if (details != null) captureFields(row, details!)
+    editQueue(scope, (rows: UTSJSONObject[]): UTSJSONObject[] => { rows.push(row); return rows })
+      .then(() => { if (action == 'TRACK_HEARTBEAT' && online) flushWorkDiagnostics(); else scheduleUpload(3000) }).catch((_) => {})
+  } catch (_) { /* Diagnostics must not change the outcome of a field operation. */ }
+}
+
+export function resumeWorkDiagnostics(): void {
+  if (scheduledRevision != session.revision) {
+    scheduledRevision = session.revision
+    cancelScheduledUpload()
+    retryDelay = 15000
+  }
+  scheduleUpload(1000)
+}
+
+export function setWorkDiagnosticNetwork(connected: boolean): void {
+  if (online == connected) return
+  online = connected
+  cancelScheduledUpload()
+  if (online) { retryDelay = 15000; resumeWorkDiagnostics() }
+}
+
+export function startWorkDiagnostics(upload: DiagnosticSender, installedBuild: number = 0): void {
+  if (installedBuild > 0) serviceBuild = installedBuild
+  sender = upload
+  resumeWorkDiagnostics()
+}

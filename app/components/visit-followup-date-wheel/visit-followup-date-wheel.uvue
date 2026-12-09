@@ -1,0 +1,56 @@
+<template>
+  <view class="fw-panel">
+    <view class="fw-header">
+      <button class="fw-button fw-cancel" hover-class="sw-pressed" @click="emit('cancel')">取消</button>
+      <text class="fw-title">跟进日期</text>
+      <button class="fw-button fw-confirm" hover-class="sw-pressed" @click="confirm">确定</button>
+    </view>
+    <view class="fw-wheel">
+      <visit-date-column label="年份" unit="年" :values="years" :selected="year" @pick="chooseYear" />
+      <visit-date-column label="月份" unit="月" :values="months" :selected="month" @pick="chooseMonth" />
+      <visit-date-column label="日期" unit="日" :values="days" :selected="day" @pick="chooseDay" />
+    </view>
+  </view>
+</template>
+<script setup lang="uts">
+const props = defineProps<{ firstDay: string, selectedDay: string }>()
+const emit = defineEmits<{ (event: 'confirm', date: string): void; (event: 'cancel'): void }>()
+const year = ref(parseInt(props.selectedDay.substring(0, 4)))
+const month = ref(parseInt(props.selectedDay.substring(5, 7)))
+const day = ref(parseInt(props.selectedDay.substring(8, 10)))
+const firstYear = computed((): number => parseInt(props.firstDay.substring(0, 4)))
+function range(low: number, high: number): number[] {
+  const values: number[] = []
+  for (let n = low; n <= high; n++) values.push(n)
+  return values
+}
+function firstMonth(y: number): number { return y == firstYear.value ? parseInt(props.firstDay.substring(5, 7)) : 1 }
+function firstDate(y: number, m: number): number { return y == firstYear.value && m == firstMonth(y) ? parseInt(props.firstDay.substring(8, 10)) : 1 }
+function lastDate(y: number, m: number): number { return new Date(y, m, 0).getDate() }
+const years = computed((): number[] => range(firstYear.value, Math.max(2099, parseInt(props.selectedDay.substring(0, 4)))))
+const months = computed((): number[] => range(firstMonth(year.value), 12))
+const days = computed((): number[] => range(firstDate(year.value, month.value), lastDate(year.value, month.value)))
+function setDay(y: number, m: number, d: number): void {
+  year.value = Math.max(firstYear.value, y)
+  month.value = Math.max(firstMonth(year.value), m)
+  day.value = Math.max(firstDate(year.value, month.value), Math.min(d, lastDate(year.value, month.value)))
+}
+function chooseYear(y: number): void { setDay(y, month.value, day.value) }
+function chooseMonth(m: number): void { setDay(year.value, m, day.value) }
+function chooseDay(d: number): void { setDay(year.value, month.value, d) }
+watch((): string => props.firstDay, () => { setDay(year.value, month.value, day.value) })
+function confirm(): void {
+  const m = month.value.toString().padStart(2, '0')
+  const d = day.value.toString().padStart(2, '0')
+  emit('confirm', year.value.toString() + '-' + m + '-' + d)
+}
+</script>
+<style>
+.fw-panel { padding-bottom: 12px; }
+.fw-header { flex-direction: row; align-items: center; justify-content: space-between; }
+.fw-title { color: var(--sw-ink); font-size: 18px; font-weight: bold; }
+.fw-button { min-width: 48px; min-height: 44px; padding: 10px 2px; line-height: 24px; margin: 0; border-width: 0; background-color: transparent; font-size: 16px; }
+.fw-cancel { color: var(--sw-muted); }
+.fw-confirm { color: var(--sw-accent); font-weight: bold; }
+.fw-wheel { width: 100%; margin-top: 8px; flex-direction: row; }
+</style>

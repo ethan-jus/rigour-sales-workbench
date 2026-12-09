@@ -4,42 +4,56 @@
       <view class="sw-between"><text class="c-detail-name sw-grow">{{ name }}</text><view v-if="canManage && own" class="c-control" @click="editProfile"><text class="c-text c-orange">编辑</text></view><view v-if="own && (canStatus || canRelease)" class="c-control" @click="moreActions"><text class="c-more">···</text></view></view>
       <view class="c-detail-tags"><text class="c-tag">{{ relationLabel }}</text><text v-if="phase.length > 0" class="c-tag">{{ phase }}</text><text v-if="workBlocked" class="c-tag">{{ detail?.businessStatus == 'CLOSED' ? '已停业' : '暂停营业' }}</text></view>
       <view class="sw-row c-control" @click="navigate"><image class="c-icon" src="/static/home/map-pin.svg" /><text class="c-text sw-grow">{{ address }}</text><image class="c-arrow" src="/static/home/chevron-right.svg" /></view><text v-if="deadline.length > 0" class="c-muted">{{ deadline }}</text>
-      <view v-if="publicStore && blocked.length > 0" class="c-claim-notice"><text class="c-text">认领说明</text><text class="c-claim-message">{{ claimMessage }}</text><button class="c-claim-refresh" :disabled="busy || loading" @click="reload">{{ loading ? '刷新中…' : '刷新认领状态' }}</button></view>
+      <view v-if="publicStore && blocked.length > 0 && (claimAvailableAt.length == 0 || !canClaim)" class="c-claim-notice"><text class="c-text">认领说明</text><text class="c-claim-message">{{ claimMessage }}</text><button class="c-claim-refresh" :disabled="busy || loading" @click="reload">{{ loading ? '刷新中…' : '刷新认领状态' }}</button></view>
       <view v-if="own && (businessTypeLabel.length > 0 || businessProgress.length > 0)" class="c-fieldwork-profile"><text v-if="businessTypeLabel.length > 0" class="c-muted">经营类型 · {{ businessTypeLabel }}</text><view v-for="item in businessProgress" :key="item.code" class="sw-between c-progress-row"><text class="c-text">{{ item.name }}</text><text :class="item.cooperated ? 'c-cooperated' : 'c-orange'">{{ item.progress }}</text></view></view>
       <view v-if="canOrders" class="c-money-row"><view class="c-money-cell" @click="showOrders(false)"><view class="sw-row"><text class="c-muted">累计成交</text><image class="c-arrow" src="/static/home/chevron-right.svg" /></view><text class="c-money">{{ amount }}</text></view><view class="c-money-cell c-money-right" @click="showOrders(true)"><view class="sw-row"><text class="c-muted">待回款</text><image class="c-arrow" src="/static/home/chevron-right.svg" /></view><text class="c-money">{{ unpaid }}</text></view></view>
       <view v-if="orderError.length > 0" class="c-error"><text class="c-error-text">{{ orderError }}</text><button class="sw-text-button" :disabled="orderLoading" @click="retryOrders">重试订单</button></view>
       <view class="c-tabs c-section"><view v-if="own" class="c-tab" @click="tab = 'contacts'"><text :class="tab == 'contacts' ? 'c-tab-text c-tab-active' : 'c-tab-text'">联系人</text><view v-if="tab == 'contacts'" class="c-tab-line" /></view><view v-if="own" class="c-tab" @click="tab = 'visits'"><text :class="tab == 'visits' ? 'c-tab-text c-tab-active' : 'c-tab-text'">拜访</text><view v-if="tab == 'visits'" class="c-tab-line" /></view><view v-if="canOrders" class="c-tab" @click="showOrders(false)"><text :class="tab == 'orders' ? 'c-tab-text c-tab-active' : 'c-tab-text'">订单</text><view v-if="tab == 'orders'" class="c-tab-line" /></view></view>
-      <template v-if="own && tab == 'contacts'"><view v-if="canVisit" class="sw-between"><view class="c-control" @click="linkContact"><text class="c-muted">关联已有</text></view><view class="c-control" @click="newContact"><text class="c-text c-orange">＋ 联系人</text></view></view><view class="wc-filters"><view class="wc-filter" @click="contactFilter = 'all'"><text :class="contactFilter == 'all' ? 'c-orange' : 'c-muted'">全部 {{ loading ? '—' : people.length.toString() }}</text></view><view class="wc-filter" @click="contactFilter = 'wecom'"><image class="wc-mark" src="/static/wecom/wecom.png" /><text :class="contactFilter == 'wecom' ? 'c-orange' : 'c-muted'">企微 {{ wecomCount }}</text></view><view class="wc-filter" @click="contactFilter = 'phone'"><text :class="contactFilter == 'phone' ? 'c-orange' : 'c-muted'">有电话 {{ loading ? '—' : phonePeople.length.toString() }}</text></view></view><view v-for="person in filteredPeople" :key="person.id" class="c-person"><view class="sw-row"><text class="c-name">{{ person.name }} · {{ person.role }}</text><text v-if="person.primary || person.status == 'LEFT'" class="c-tag">{{ person.status == 'LEFT' ? '已离职' : '主要' }}</text><view v-if="canVisit" class="c-control" @click="editContact(person)"><image class="c-icon" src="/static/customers/edit.svg" /></view></view><view v-if="person.wecom" class="wc-channel"><image class="wc-mark" src="/static/wecom/wecom.png" /><text class="c-text">企微联系人</text></view><text v-if="person.wecom" class="c-muted">{{ person.relationText }}</text><view v-for="method in person.methods" :key="method.id" class="c-phone"><view class="sw-grow"><text class="c-text">{{ method.value }}</text><text class="c-muted">{{ method.status == 'VERIFIED' ? '✓ 电话已核实' : method.status == 'INVALID' ? '号码已失效' : method.type == 'PHONE' ? '电话待核实' : '微信线索 · 未确认建联' }}</text></view><view v-if="canVisit && method.type == 'PHONE' && person.status == 'ACTIVE'" class="c-control" @click="verify(person, method)"><text class="c-muted">核实</text></view><view v-if="method.type == 'PHONE' && method.status != 'INVALID' && person.status == 'ACTIVE'" class="c-control" @click="phone(method.value)"><image class="c-icon" src="/static/customers/phone.svg" /></view></view></view><view v-if="!loading && people.length == 0" class="c-empty"><text class="c-muted">暂无联系人</text></view></template>
-      <template v-if="own && tab == 'visits'"><view v-for="record in visits" :key="record.id" class="c-list-row" @click="openVisit(record)"><view class="sw-row"><text class="c-name">{{ record.label }}</text><image class="c-arrow" src="/static/home/chevron-right.svg" /></view><text class="c-muted">{{ record.time }}</text><text v-if="record.reason.length > 0" class="c-muted">{{ record.reason }}</text></view><view v-if="!loading && visits.length == 0" class="c-empty"><text class="c-muted">暂无拜访记录</text></view></template>
-      <template v-if="tab == 'orders'"><view class="c-filters"><view class="c-filter" @click="showOrders(!unpaidOnly)"><text class="c-muted">{{ unpaidOnly ? '待回款' : '全部订单' }}⌄</text></view><text class="c-muted">{{ orderLoading || orderError.length > 0 ? '—' : orderTotal.toString() }}笔</text></view><view v-for="order in orders" :key="order.id" class="c-list-row" @click="openOrder(order.id)"><view class="sw-between"><text class="c-text">{{ order.number }}</text><text class="c-text">¥{{ order.amount }}</text></view><view class="sw-between"><text class="c-muted">{{ order.time }}</text><text class="c-muted">{{ order.status }}</text></view></view><view v-if="!orderLoading && orders.length == 0 && orderError.length == 0" class="c-empty"><text class="c-muted">暂无已关联订单</text></view><button v-if="orders.length < orderTotal" class="sw-text-button" :disabled="orderLoading" @click="moreOrders">加载更多</button><text v-if="orderLoading" class="c-muted c-section">加载中…</text></template>
+      <template v-if="own && tab == 'contacts'"><view v-if="canVisit" class="sw-between"><view class="c-control" @click="linkContact"><text class="c-muted">关联已有</text></view><view class="c-control" @click="newContact"><text class="c-text c-orange">＋ 联系人</text></view></view><view class="wc-filters"><view class="wc-filter" @click="contactFilter = 'all'"><text :class="contactFilter == 'all' ? 'c-orange' : 'c-muted'">全部 {{ contactsLoaded ? people.length.toString() : '—' }}</text></view><view class="wc-filter" @click="contactFilter = 'wecom'"><image class="wc-mark" src="/static/wecom/wecom.png" /><text :class="contactFilter == 'wecom' ? 'c-orange' : 'c-muted'">企微 {{ wecomCount }}</text></view><view class="wc-filter" @click="contactFilter = 'phone'"><text :class="contactFilter == 'phone' ? 'c-orange' : 'c-muted'">有电话 {{ contactsLoaded ? phonePeople.length.toString() : '—' }}</text></view></view><view v-for="person in filteredPeople" :key="person.id" class="c-person"><view class="sw-row"><text class="c-name">{{ person.name }} · {{ person.role }}</text><text v-if="person.primary || person.status == 'LEFT'" class="c-tag">{{ person.status == 'LEFT' ? '已离职' : '主要' }}</text><view v-if="canVisit" class="c-control" @click="editContact(person)"><image class="c-icon" src="/static/customers/edit.svg" /></view></view><view v-if="person.wecom" class="wc-channel"><image class="wc-mark" src="/static/wecom/wecom.png" /><text class="c-text">企微联系人</text></view><text v-if="person.wecom" class="c-muted">{{ person.relationText }}</text><view v-for="method in person.methods" :key="method.id" class="c-phone"><view class="sw-grow"><text class="c-text">{{ method.value }}</text><text class="c-muted">{{ method.status == 'VERIFIED' ? '✓ 电话已核实' : method.status == 'INVALID' ? '号码已失效' : method.type == 'PHONE' ? '电话待核实' : '微信线索 · 未确认建联' }}</text></view><view v-if="canVisit && method.type == 'PHONE' && person.status == 'ACTIVE'" class="c-control" @click="verify(person, method)"><text class="c-muted">核实</text></view><view v-if="method.type == 'PHONE' && method.status != 'INVALID' && person.status == 'ACTIVE'" class="c-control" @click="phone(method.value)"><image class="c-icon" src="/static/customers/phone.svg" /></view></view></view><view v-if="contactsLoaded && people.length == 0" class="c-empty"><text class="c-muted">暂无联系人</text></view></template>
+      <view v-if="own && tab == 'contacts' && (contactsError.length > 0 || wecomError.length > 0)" class="c-error"><view class="sw-grow"><text v-if="contactsError.length > 0" class="c-error-text">联系人 · {{ contactsError }}</text><text v-if="wecomError.length > 0" class="c-error-text">企微 · {{ wecomError }}</text></view><button class="sw-text-button" :disabled="loading" @click="reload">重试</button></view>
+      <template v-if="own && tab == 'visits'">
+        <view v-for="record in visits" :key="record.id" class="c-list-row" @click="openVisit(record)">
+          <view class="sw-row"><view class="sw-row sw-grow"><visit-status-badge :status="record.state" :label="record.label" /></view><image class="c-arrow" src="/static/home/chevron-right.svg" /></view>
+          <text class="c-muted">{{ record.time }}</text><text v-if="record.reason.length > 0" class="c-muted">{{ record.reason }}</text>
+        </view>
+        <view v-if="!loading && visits.length == 0" class="c-empty"><text class="c-muted">暂无拜访记录</text></view>
+      </template>
+      <template v-if="canOrders && tab == 'orders'"><view class="c-filters"><view class="c-filter" @click="showOrders(!unpaidOnly)"><text class="c-muted">{{ unpaidOnly ? '待回款' : '全部订单' }}⌄</text></view><text class="c-muted">{{ orderLoading || orderError.length > 0 ? '—' : orderTotal.toString() }}笔</text></view><view v-for="order in orders" :key="order.id" class="c-list-row" @click="openOrder(order.id)"><view class="sw-between"><text class="c-text">{{ order.number }}</text><text class="c-text">¥{{ order.amount }}</text></view><view class="sw-between"><text class="c-muted">{{ order.time }}</text><text class="c-muted">{{ order.status }}</text></view></view><view v-if="!orderLoading && orders.length == 0 && orderError.length == 0" class="c-empty"><text class="c-muted">暂无已关联订单</text></view><button v-if="orders.length < orderTotal" class="sw-text-button" :disabled="orderLoading" @click="moreOrders">加载更多</button><text v-if="orderLoading" class="c-muted c-section">加载中…</text></template>
       <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button class="sw-text-button" :disabled="loading" @click="reload">重试</button></view><text v-if="loading" class="c-muted c-section">加载中…</text>
     </view></scroll-view>
     <view v-if="own || publicStore" class="c-detail-footer">
+    <text v-if="publicStore && canClaim && claimAvailableAt.length > 0" class="c-muted c-cooldown-until">可再次认领 {{ claimAvailableAt }}（北京时间）</text>
     <text v-if="own && canVisit && !activeVisit && !needsAttendance" class="c-muted">开始拜访需要定位和麦克风权限。录音前请告知在场人员并取得同意。</text>
     <view v-if="own && needsAttendance" class="c-intake-attendance"><text class="c-muted sw-grow">{{ attendance.day == null ? '签到后即可开始拜访' : '当天作业已结束，恢复后可继续拜访' }}</text></view><view class="c-bottom"><view v-if="own && canVisit" class="c-bottom-control"><image v-if="visitPhase.length == 0" class="c-bottom-icon" src="/static/home/visit.svg" @click="visit" /><button :class="busy || loading ? 'c-bottom-button c-visit-disabled' : 'c-bottom-button'" :loading="visitPhase.length > 0" :disabled="busy || loading || (workBlocked && !activeVisit)" @click="visit">{{ visitPhase.length > 0 ? visitPhase : activeVisit ? '继续拜访' : needsAttendance ? attendanceLabel : '开始拜访' }}</button></view><view v-if="own && canProducts" class="c-bottom-control c-bottom-gap"><image class="c-bottom-icon" src="/static/customers/bag-orange.svg" /><button class="c-bottom-button c-bottom-secondary" :disabled="busy || loading || workBlocked" @click="startOrder">下单</button></view><button v-if="publicStore && canClaim" :class="blocked.length > 0 ? 'c-bottom-button c-bottom-claim c-claim-button-disabled' : 'c-bottom-button c-bottom-claim'" :disabled="busy || loading || blocked.length > 0" @click="claim">{{ blocked == '本人冷却中' ? '冷却中，暂不可认领' : blocked.length > 0 ? '暂不可认领' : '认领' }}</button></view></view>
   </view>
 </template>
 <script setup lang="uts">
+import { recordWorkDiagnostic } from '../../services/work-diagnostics.uts'
+import { workDiagnosticReason } from '../../services/work-diagnostic-reason.uts'
 import { attendance, refreshAttendance } from '../../services/attendance.uts'
 import { signInForStore } from '../../services/visit-return.uts'
 import { apiErrorMessage } from '../../services/api.uts'
+import { invalidateCustomerCache } from '../../services/customer-cache.uts'
 import { hasPermission } from '../../services/session.uts'
-import { crmOwner, crmDetail, crmContacts, crmVisitRecords, crmVisitStatus, crmVisitReason, crmTime, crmClaimMessage, crmMessage, crmMutation, crmStartVisit, crmCall, crmObject, CrmStore, crmStorePhase, CrmContact, CrmMethod, CrmVisit, CrmVisitRecord, CrmVisitLocation } from '../../services/crm.uts'
+import { crmOwner, crmDetail, crmContacts, crmVisitRecords, crmVisitStatus, crmVisitReason, crmTime, crmClaimAvailableAt, crmClaimMessage, crmMessage, crmClaimStore, crmPoolReviewAt, crmStartVisit, crmLocationEvidence, workFixTimeoutReporter, crmCall, crmObject, CrmStore, crmStorePhase, CrmContact, CrmMethod, CrmVisit, CrmVisitRecord, CrmVisitLocation } from '../../services/crm.uts'
 import { wecomStoreCount } from '../../services/wecom.uts'
 import { customerOrders } from '../../services/customer-workbench.uts'
 import { workbenchMoney, parseWorkbenchRow, WorkbenchRow } from '../../services/workbench.uts'
+import { openWorkVoiceEnrollment, takeEnrolledAction } from '../../services/voice-profile.uts'
+import { requireWorkBackgroundLocation } from '../../services/location.uts'
 import { currentVisitEntryPolicy, VisitEntryPolicy, validateLocationAccuracy, requestVisitMicrophone } from '../../services/visit-policy.uts'
-import { NearbyOrigin, customerNearbyOriginSnapshot, customerNearbyLocation, customerNearbyVisitLocation, nearbyDistance } from '../../services/customer-nearby.uts'
 import { appEnvironment } from '../../services/config.uts'
-type DetailVisit = { id: string, capture: string, label: string, time: string, reason: string }
+type DetailVisit = { id: string, capture: string, state: string, label: string, time: string, reason: string }
 const admissionNotice = ref('')
 const needsAttendance = ref(false)
 const attendanceLabel = computed((): string => attendance.day == null ? '前往签到' : '恢复作业后拜访')
 const visitPlanId = ref(''); const id = ref(''); const source = ref('MINE'); const relation = ref(''); const name = ref(''); const address = ref(''); const detail = ref<CrmStore | null>(null)
 function goToAttendance(): void { signInForStore(id.value, name.value, visitPlanId.value) }
 const own = ref(false); const publicStore = ref(false); const phase = ref(''); const deadline = ref(''); const blocked = ref(''); const people = ref<CrmContact[]>([]); const visits = ref<DetailVisit[]>([]); const activeVisit = ref(false)
+const claimAvailableAt = computed((): string => blocked.value == '本人冷却中' ? crmClaimAvailableAt(detail.value?.cooldown ?? '') : '')
 const claimMessage = computed((): string => detail.value == null ? '' : crmClaimMessage(detail.value!.claimBlocked, detail.value!.cooldown))
 const contactFilter = ref('all'); const wecomCount = ref('—')
+const contactsLoaded = ref(false); const contactsError = ref(''); const wecomError = ref('')
 const activePeople = computed((): CrmContact[] => people.value.filter((p: CrmContact): boolean => p.status == 'ACTIVE'))
 const wecomPeople = computed((): CrmContact[] => activePeople.value.filter((p: CrmContact): boolean => p.wecom))
 const phonePeople = computed((): CrmContact[] => activePeople.value.filter((p: CrmContact): boolean => p.hasPhone))
@@ -47,27 +61,15 @@ const filteredPeople = computed((): CrmContact[] => contactFilter.value == 'weco
 const tab = ref('contacts'); const loading = ref(false); const busy = ref(false); const error = ref(''); const amount = ref('—'); const unpaid = ref('—'); const orders = ref<WorkbenchRow[]>([]); const orderTotal = ref(0); const orderLoading = ref(false); const orderError = ref(''); const unpaidOnly = ref(false)
 const visitPhase = ref('')
 const resumeVisit = ref<CrmVisit | null>(null)
-const entryOrigin = ref<NearbyOrigin | null>(null)
 let visible = false; let entryGeneration = 0; let visitGeneration = 0; let entryTimer = 0
 const canRelease = computed((): boolean => hasPermission('crm:pool:release')); const workBlocked = computed((): boolean => detail.value?.businessStatus == 'TEMP_CLOSED' || detail.value?.businessStatus == 'CLOSED');
 const canOrders = computed((): boolean => hasPermission('order:read')); const canManage = computed((): boolean => hasPermission('crm:store:manage')); const canStatus = computed((): boolean => hasPermission('crm:store:status-write')); const canVisit = computed((): boolean => hasPermission('crm:store:visit-write')); const canProducts = computed((): boolean => hasPermission('erp:product:read') && hasPermission('crm:customer:read')); const canClaim = computed((): boolean => hasPermission('crm:pool:claim'))
 const relationLabel = computed((): string => own.value ? '我的私海' : publicStore.value ? '公海' : relation.value == 'TRANSFERRED' ? '已转交 · 历史合作' : '历史合作')
-function entryDistance(): number | null {
-  const store = detail.value; const origin = entryOrigin.value
-  if (store == null || origin == null || store.longitude == null || store.latitude == null || !['GCJ02', 'WGS84'].includes(store.coordinateSystem)) return null
-  return nearbyDistance(store.coordinateSystem == 'WGS84' ? origin.gpsLongitude : origin.gcjLongitude, store.coordinateSystem == 'WGS84' ? origin.gpsLatitude : origin.gcjLatitude, store.longitude!, store.latitude!)
-}
-async function getEntryPolicy(): Promise<VisitEntryPolicy> {
+async function getEntryPolicy(force: boolean = false): Promise<VisitEntryPolicy> {
   const version = entryGeneration; const account = crmOwner()
-  const result = await currentVisitEntryPolicy()
+  const result = await currentVisitEntryPolicy(force)
   if (version != entryGeneration || account != crmOwner()) throw new Error('作业已取消')
   return result
-}
-async function updateEntryLocation(force: boolean = false): Promise<void> {
-  const version = entryGeneration; const account = crmOwner()
-  const point = await customerNearbyLocation('MINE', force)
-  if (version != entryGeneration || !visible || account != crmOwner()) return
-  entryOrigin.value = point
 }
 function prepareEntry(): void {
   if (!own.value || !canVisit.value || !visible || activeVisit.value) return
@@ -75,10 +77,7 @@ function prepareEntry(): void {
   getEntryPolicy().catch((_) => {})
   const account = crmOwner(); const version = entryGeneration
   refreshAttendance().then((day) => { if (visible && account == crmOwner() && version == entryGeneration) needsAttendance.value = day == null || day.status != 'ACTIVE' }).catch((_) => {})
-  // Opening a customer record must never trigger a location permission prompt.
-  // #ifdef APP
-  if (uni.getAppAuthorizeSetting().locationAuthorized == 'authorized') updateEntryLocation().catch((_) => {})
-  // #endif
+
 }
 type StoreProgressRow = { code: string, name: string, progress: string, cooperated: boolean }
 const businessTypeLabel = ref(''); const businessProgress = ref<StoreProgressRow[]>([])
@@ -101,30 +100,57 @@ async function loadOrders(append: boolean): Promise<void> {
   try { const response = crmObject(await crmCall('/orders/customers/' + id.value + '?unpaid=' + (unpaidOnly.value ? 'true' : 'false') + '&begin=' + (append ? orders.value.length.toString() : '0'))); if (request != orderGeneration) return; const rows = (response['items'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]; const parsed = rows.map((r: UTSJSONObject): WorkbenchRow => parseWorkbenchRow(r)); orders.value = append ? orders.value.concat(parsed) : parsed; orderTotal.value = response.getNumber('total') ?? 0; if (!unpaidOnly.value) { amount.value = '¥' + workbenchMoney(response.getNumber('amount')); unpaid.value = '¥' + workbenchMoney(response.getNumber('unpaid')) } }
   catch (e) { if (request == orderGeneration) orderError.value = crmMessage(e) } finally { if (request == orderGeneration) orderLoading.value = false }
 }
+function loadContactInfo(request: number): void {
+  crmContacts(id.value).then((contacts) => {
+    if (request != generation) return
+    people.value = contacts; contactsLoaded.value = true
+  }).catch((e) => { if (request == generation) contactsError.value = e instanceof Error ? e.message : '联系人加载失败，请重试' })
+  wecomStoreCount(id.value).then((count) => {
+    if (request == generation) wecomCount.value = count
+  }).catch((e) => { if (request == generation) wecomError.value = e instanceof Error ? e.message : '企微计数加载失败，请重试' })
+}
 async function reload(): Promise<void> {
+  contactsLoaded.value = false; contactsError.value = ''; wecomError.value = ''
   const request = ++generation; loading.value = true; wecomCount.value = '—'; error.value = ''; detail.value = null; own.value = false; publicStore.value = false; phase.value = ''; deadline.value = ''; blocked.value = ''; people.value = []; visits.value = []; activeVisit.value = false; resumeVisit.value = null; businessTypeLabel.value = ''; businessProgress.value = []
+  orderGeneration++; orderLoading.value = false; orderError.value = ''; orders.value = []; orderTotal.value = 0; amount.value = '—'; unpaid.value = '—'
   try {
-    let employee = ''
-    if (hasPermission('crm:pool:private-read')) { const context = crmObject(await crmCall('/crm/stores/context?view=MINE')); if (request != generation) return; employee = context.getString('employeeId') ?? '' }
     if (source.value == 'HISTORY') {
       await customerOrders(id.value); if (request != generation) return
       // Refresh current ownership from the server; a historical row never unlocks private contacts.
-      try { const store = await crmDetail(id.value, 'MINE'); if (request != generation) return; detail.value = store; own.value = employee.length > 0 && store.pool == 'PRIVATE' && store.ownerEmployeeId == employee }
+      try { const store = await crmDetail(id.value, 'MINE'); if (request != generation) return; detail.value = store }
       catch (e) { if (request != generation) return; if (relation.value == 'PUBLIC' && hasPermission('crm:pool:public-read')) { try { const publicDetail = await crmDetail(id.value, 'PUBLIC'); if (request != generation) return; detail.value = publicDetail; publicStore.value = publicDetail.pool == 'PUBLIC' } catch (publicError) { if (request != generation) return } } }
     } else {
       let store: CrmStore
       try { store = await crmDetail(id.value, source.value) }
-      catch (readError) { if (source.value != 'MINE' || !hasPermission('crm:pool:public-read')) throw readError; store = await crmDetail(id.value, 'PUBLIC') }
+      catch (readError) {
+        if (request != generation) return
+        if (crmMessage(readError) != apiErrorMessage('FORBIDDEN', 403)) throw readError
+        invalidateCustomerCache()
+        const mine = source.value == 'MINE'
+        if (!hasPermission(mine ? 'crm:pool:public-read' : 'crm:pool:private-read')) throw readError
+        store = await crmDetail(id.value, mine ? 'PUBLIC' : 'MINE')
+      }
       if (request != generation) return
-      detail.value = store; own.value = employee.length > 0 && store.pool == 'PRIVATE' && store.ownerEmployeeId == employee; publicStore.value = store.pool == 'PUBLIC'
+      detail.value = store
     }
     const store = detail.value
+    let employee = ''
+    if (store != null && store.pool == 'PRIVATE' && hasPermission('crm:pool:private-read')) {
+      const context = crmObject(await crmCall('/crm/stores/context?view=MINE')); if (request != generation) return
+      employee = context.getString('employeeId') ?? ''
+      own.value = employee.length > 0 && store.ownerEmployeeId == employee
+    }
+    publicStore.value = store?.pool == 'PUBLIC'
+    if (source.value == 'MINE' && publicStore.value) {
+      invalidateCustomerCache(); source.value = 'PUBLIC'; admissionNotice.value = '该门店已回到公海，已从我的客户移除。'
+    } else if (source.value == 'PUBLIC' && own.value) {
+      invalidateCustomerCache(); source.value = 'MINE'; admissionNotice.value = '该门店已在我的客户中。'; tab.value = 'contacts'
+    }
     if (store != null) { name.value = store.name; address.value = store.displayAddress; phase.value = crmStorePhase(store); deadline.value = own.value ? store.holdReason.length > 0 ? '保护保留' : '保护至' + crmTime(store.deadline) : ''; blocked.value = store.claimBlocked }
     prepareEntry()
     if (own.value) {
       loadFieldworkProfile(request)
-      const contacts = await crmContacts(id.value); if (request != generation) return; people.value = contacts
-      const count = await wecomStoreCount(id.value); if (request != generation) return; wecomCount.value = count
+      loadContactInfo(request)
       const records = await crmVisitRecords(id.value); if (request != generation) return
       const active = records.find((r: CrmVisitRecord): boolean => r.status == 'IN_PROGRESS' && r.ownershipId == store?.ownershipId && r.salespersonId == employee)
       let captureStatus = ''
@@ -134,7 +160,11 @@ async function reload(): Promise<void> {
         if (request != generation || !visible) return
         captureStatus = capture.getString('status') ?? ''
       }
-      visits.value = records.filter((r: CrmVisitRecord): boolean => r.salespersonId == employee).map((r: CrmVisitRecord): DetailVisit => ({ id: r.id, capture: r.captureId, label: r.id == active?.id && ['CANCELLED', 'CHECKED_OUT'].includes(captureStatus) ? (captureStatus == 'CANCELLED' ? '已取消' : '已结束') : crmVisitStatus(r.status), time: crmTime(r.visitedAt), reason: crmVisitReason(r.reviewReason) } as DetailVisit))
+      visits.value = records.filter((r: CrmVisitRecord): boolean => r.salespersonId == employee).map((r: CrmVisitRecord): DetailVisit => {
+        const state = r.id == active?.id && ['CANCELLED', 'CHECKED_OUT'].includes(captureStatus) ? captureStatus : r.status
+        const label = state == 'EFFECTIVE' ? '有效' : crmVisitStatus(state)
+        return { id: r.id, capture: r.captureId, state: state, label: label, time: crmTime(r.visitedAt), reason: crmVisitReason(r.reviewReason) } as DetailVisit
+      })
       activeVisit.value = captureStatus == 'CHECKED_IN'
       if (activeVisit.value && active != null) resumeVisit.value = { visitId: active.id, captureId: active.captureId, storeId: id.value, ownershipId: active.ownershipId } as CrmVisit
     }
@@ -158,7 +188,6 @@ function navigate(): void { const store = detail.value; if (store == null || sto
 function openVisit(record: DetailVisit): void { if (record.capture.length > 0 && hasPermission('sales:visit:own:read')) uni.navigateTo({ url: '/pages/crm-visit/crm-visit?store=' + id.value + '&visit=' + record.id + '&capture=' + record.capture }) }
 async function visit(): Promise<void> {
   if (busy.value || loading.value || !own.value || !canVisit.value || (workBlocked.value && !activeVisit.value)) return
-  if (needsAttendance.value && !activeVisit.value) { goToAttendance(); return }
   busy.value = true; visitPhase.value = '准备拜访…'
   const version = ++visitGeneration; const account = crmOwner()
   const current = (): boolean => visible && version == visitGeneration && account == crmOwner()
@@ -166,8 +195,18 @@ async function visit(): Promise<void> {
   try {
     while (current()) {
       const attemptStartedAt = Date.now(); let located = false
+      const action = activeVisit.value ? 'VISIT_CONTINUE' : refreshLocation ? 'VISIT_ARRIVED' : 'VISIT_START'
+      const entry = { storeId: id.value, visitId: resumeVisit.value?.captureId, requestedAt: attemptStartedAt } as UTSJSONObject
+      recordWorkDiagnostic(action, 'STARTED', entry)
       try {
-        visitPhase.value = refreshLocation ? '更新位置…' : '准备拜访…'
+        visitPhase.value = '核对门店归属…'
+        const latest = await crmDetail(id.value, 'MINE')
+        if (!current()) return
+        if (latest.pool != 'PRIVATE' || latest.ownershipId != detail.value?.ownershipId || latest.ownerEmployeeId != detail.value?.ownerEmployeeId || (['TEMP_CLOSED', 'CLOSED'].includes(latest.businessStatus) && !activeVisit.value)) {
+          await reload()
+          return
+        }
+        if (needsAttendance.value && !activeVisit.value) { goToAttendance(); return }
         let prepared: CrmVisitLocation | null = null
         let maximumAccuracy: number | null = null
         let workDayId = ''
@@ -176,35 +215,41 @@ async function visit(): Promise<void> {
           const day = await refreshAttendance(true); if (!current()) return
           if (day == null || day.status != 'ACTIVE') { needsAttendance.value = true; goToAttendance(); return }
           workDayId = day.id
-          const policy = await getEntryPolicy(); if (!current()) return
+          entry['workDayId'] = day.id
+          const policy = await getEntryPolicy(true); if (!current()) return
           const rules = policy.captureRules; maximumAccuracy = rules.maximumLocationAccuracyMeters
-          prepared = customerNearbyVisitLocation()
-          // #ifdef APP
-          if (uni.getAppAuthorizeSetting().locationAuthorized != 'authorized') prepared = null
-          // #endif
-          if (refreshLocation || prepared == null) { located = true; visitPhase.value = refreshLocation ? '更新位置…' : '获取位置…'; await updateEntryLocation(true); if (!current()) return; prepared = customerNearbyVisitLocation() }
-          if (prepared == null) throw new Error('暂时无法获取位置，请稍后重试')
+          located = true; visitPhase.value = refreshLocation ? '更新位置…' : '获取位置…'
+          prepared = await crmLocationEvidence(maximumAccuracy, 12000, workFixTimeoutReporter(action, entry)); if (!current()) return
           validateLocationAccuracy(prepared.location.getNumber('accuracyMeters'), rules.maximumLocationAccuracyMeters)
-          entryOrigin.value = customerNearbyOriginSnapshot()
-          const distance = entryDistance()
-          if (distance == null) throw new Error('门店定位待核实，请先补全门店定位')
-          // Leave a conservative margin at the boundary; the server remains authoritative.
-          if (distance! > policy.radiusMeters + 1) throw new Error(apiErrorMessage('CRM_STORE_VISIT_OUTSIDE_RADIUS', 409))
+          // Only the server compares against the current store coordinates and visit radius.
           visitPhase.value = '检查麦克风权限…'
+          await requireWorkBackgroundLocation(); if (!current()) return
           await requestVisitMicrophone(); if (!current()) return
         }
-        const result = activeVisit.value && resumeVisit.value != null ? resumeVisit.value! : await crmStartVisit(id.value, maximumAccuracy, prepared, (stage: string) => { if (current()) visitPhase.value = stage }, current, workDayId, visitPlanId.value)
+        const result = activeVisit.value && resumeVisit.value != null ? resumeVisit.value! : await crmStartVisit(id.value, maximumAccuracy, prepared, (stage: string) => { if (current()) visitPhase.value = stage }, current, workDayId, visitPlanId.value, action)
         if (!current()) return
         visitPhase.value = '正在进入…'
         if (appEnvironment.environment == 'development') console.log('[DEV VISIT ENTRY] navigationReadyMs=' + (Date.now() - attemptStartedAt).toString() + ' resume=' + (activeVisit.value && resumeVisit.value != null).toString())
         await new Promise<void>((resolve, reject) => { uni.navigateTo({ url: '/pages/crm-visit/crm-visit?store=' + result.storeId + '&visit=' + result.visitId + '&capture=' + result.captureId, success: (_) => resolve(), fail: (_) => reject(new Error('页面打开失败，请点击继续拜访重试')) }) })
+        if (account == crmOwner()) {
+          entry['visitId'] = result.captureId
+          entry['durationMs'] = Date.now() - attemptStartedAt
+          recordWorkDiagnostic(action, 'SUCCEEDED', entry)
+        }
         return
       } catch (e) {
         if (!current()) return
         const message = crmMessage(e); visitPhase.value = ''
+        entry['durationMs'] = Date.now() - attemptStartedAt
+        entry['reason'] = workDiagnosticReason(message)
+        recordWorkDiagnostic(action, 'FAILED', entry)
+        if (message == apiErrorMessage('CRM_STORE_OWNERSHIP_CHANGED', 409) || message == apiErrorMessage('FORBIDDEN', 403)) {
+          await reload()
+          if (!current() || publicStore.value) return
+        }
         if (message == apiErrorMessage('SALES_VOICE_PROFILE_REQUIRED', 409)) {
           const enroll = await new Promise<boolean>((resolve) => { uni.showModal({ title: '本次拜访需要声音登记', content: '登记用于在拜访录音中识别本人。登记后可返回本店继续；无法录入请联系管理员人工核验。', confirmText: '去登记', cancelText: '稍后', success: (r) => resolve(r.confirm), fail: (_) => resolve(false) }) })
-          if (enroll && current()) uni.navigateTo({ url: '/pages/voice-profile/voice-profile?from=visit' })
+          if (enroll && current()) openWorkVoiceEnrollment('visit:' + id.value)
           return
         }
         const outside = message == apiErrorMessage('CRM_STORE_VISIT_OUTSIDE_RADIUS', 409)
@@ -218,19 +263,38 @@ async function visit(): Promise<void> {
 }
 
 async function claim(): Promise<void> {
-  const store = detail.value; if (store == null || busy.value || loading.value || store.claimBlocked.length > 0 || !canClaim.value) return
-  busy.value = true; error.value = ''; const account = crmOwner()
-  try { await crmMutation('/crm/stores/' + id.value + '/claim', 'POST', { revision: store.revision } as UTSJSONObject); if (account != crmOwner()) return; source.value = 'MINE'; tab.value = 'contacts'; admissionNotice.value = '已认领到我的客户'; await reload() }
-  catch (e) { if (account == crmOwner()) error.value = crmMessage(e) } finally { if (account == crmOwner()) busy.value = false }
+  const store = detail.value
+  if (store == null || !publicStore.value || !visible || busy.value || loading.value || store.claimBlocked.length > 0 || !canClaim.value) return
+  const version = entryGeneration; const account = crmOwner()
+  const current = (): boolean => visible && version == entryGeneration && account == crmOwner()
+  busy.value = true
+  try {
+    await crmClaimStore(id.value, store.revision, current)
+    if (!current()) return
+    source.value = 'MINE'; tab.value = 'contacts'; admissionNotice.value = '已认领到我的客户'
+    await reload()
+  } catch (e) {
+    if (!current()) return
+    const message = crmMessage(e)
+    await reload()
+    if (current() && !own.value && blocked.value.length == 0) uni.showModal({ title: '认领提示', content: message, showCancel: false })
+  } finally { if (current()) busy.value = false }
 }
 function startOrder(): void { uni.navigateTo({ url: '/pages/ordering-customers/ordering-customers?store=' + id.value + '&name=' + encodeURIComponent(name.value) }) }
+function refreshEntry(): void {
+  if (!visible || busy.value || loading.value) return
+  const store = detail.value
+  const due = store == null ? 0 : crmPoolReviewAt(store)
+  if (due > 0 && due <= Date.now()) reload()
+  else prepareEntry()
+}
 function stopEntry(): void { visible = false; entryGeneration++; visitGeneration++; clearInterval(entryTimer); busy.value = false; visitPhase.value = '' }
 onLoad((options) => { admissionNotice.value = options['admitted'] == 'true' ? '门店已加入公海，认领后开始开发' : '';  visitPlanId.value = options['plan'] ?? ''; id.value = options['id'] ?? ''; source.value = options['source'] ?? 'MINE'; relation.value = options['relation'] ?? ''; name.value = options['name'] ?? ''; address.value = options['address'] ?? '' })
-onShow(() => { visible = true; owner = crmOwner(); entryOrigin.value = customerNearbyOriginSnapshot(); if (owner.length > 0) reload(); clearInterval(entryTimer); entryTimer = setInterval(() => { if (visible && !busy.value) prepareEntry() }, 10000) })
+onShow(() => { visible = true; owner = crmOwner(); if (owner.length > 0) reload().then(() => { if (visible && takeEnrolledAction('visit:' + id.value)) visit() }); clearInterval(entryTimer); entryTimer = setInterval(refreshEntry, 10000) })
 
-onHide(() => { stopEntry() })
+onHide(() => { stopEntry(); generation++; orderGeneration++ })
 onUnload(() => { stopEntry(); generation++; orderGeneration++ })
-watch((): string => crmOwner(), (_value: string) => { stopEntry(); entryOrigin.value = null; resumeVisit.value = null; generation++; orderGeneration++; admissionNotice.value = ''; needsAttendance.value = false; detail.value = null; people.value = []; visits.value = []; orders.value = []; own.value = false; publicStore.value = false; name.value = ''; address.value = ''; amount.value = '—'; unpaid.value = '—'; error.value = '账号已变更，请重新进入' })
+watch((): string => crmOwner(), (_value: string) => { stopEntry(); resumeVisit.value = null; generation++; orderGeneration++; admissionNotice.value = ''; needsAttendance.value = false; detail.value = null; people.value = []; visits.value = []; orders.value = []; own.value = false; publicStore.value = false; name.value = ''; address.value = ''; amount.value = '—'; unpaid.value = '—'; error.value = '账号已变更，请重新进入' })
 </script>
 <style>
 @import '../../styles/customers.css';
@@ -244,6 +308,7 @@ watch((): string => crmOwner(), (_value: string) => { stopEntry(); entryOrigin.v
 .c-bottom-button { width: 100%; padding-left: 28px; }
 .c-bottom-secondary { margin-left: 0; }
 .c-bottom-claim { padding-left: 0; }
+.c-cooldown-until { text-align: center; font-size: 13px; }
 .c-claim-button-disabled { background-color: #e4e7e9; color: #626970; }
 .c-claim-refresh { margin: 8px 0 0; min-height: 48px; line-height: 48px; font-size: 14px; color: #c64c1c; background-color: #ffffff; border-width: 0; border-radius: 6px; }
 .c-money-right { padding-left: 14px; border-left-width: 1px; border-left-style: solid; border-left-color: #e4e7e9; }

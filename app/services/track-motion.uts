@@ -2,6 +2,15 @@ export const motionUnknown = -1
 export const motionStill = 0
 export const motionMoving = 1
 
+export function motionForSpeed(speed: number, error: number, device: number = motionUnknown): number {
+  if (!Number.isFinite(speed) || !Number.isFinite(error) || speed < 0 || error < 0 || error > 0.8) return device
+  if (speed + error <= 0.55) return motionStill
+  if (speed - error >= 3) return motionMoving
+  if (device == motionStill && speed - error >= 0.55) return motionUnknown
+  if (speed - error >= 0.55) return motionMoving
+  return device
+}
+
 export type RouteFix = {
   id: string, latitude: number, longitude: number, accuracy: number, time: number, source: string, motion: number
 }
@@ -23,7 +32,7 @@ function separation(a: RouteFix, b: RouteFix): number {
 }
 
 export function isRouteVertexSource(source: string): boolean {
-  return source == 'APP_GPS' || source == 'APP_IOS_LOCATION' || source == 'APP_HARMONY_LOCATION'
+  return source == 'APP_GPS' || source == 'APP_ANDROID_FUSED' || source == 'APP_IOS_LOCATION' || source == 'APP_HARMONY_LOCATION'
 }
 
 export class TrackMotion {
@@ -44,6 +53,8 @@ export class TrackMotion {
 
   push(fix: RouteFix, intervalSeconds: number, maximumAccuracy: number = 25): string[] {
     const gap = routeGapMillis(intervalSeconds)
+    // The next precise fix checks continuity against the previous precise fix.
+    if (fix.source == 'APP_NETWORK') return [] as string[]
     if (!isRouteVertexSource(fix.source) && fix.source != 'APP_GPS_STILL') {
       this.reset()
       return [] as string[]
@@ -91,8 +102,11 @@ export class TrackMotion {
       const following = separation(middle, fix)
       const speed = step / (middle.time - from.time)
       const nextSpeed = following / (fix.time - middle.time)
+      // A change of speed alone cannot invalidate two precise advances in the same direction.
+      const clearAdvance = step > from.accuracy + middle.accuracy && following > middle.accuracy + fix.accuracy
+        && step + following - displacement <= localError
       if (displacement < localError || step + following > displacement * 1.7
-          || Math.max(speed, nextSpeed) > Math.min(speed, nextSpeed) * 2.3) return [] as string[]
+          || (!clearAdvance && Math.max(speed, nextSpeed) > Math.min(speed, nextSpeed) * 2.3)) return [] as string[]
     }
     this.vertex = middle
     return [from.id, middle.id]

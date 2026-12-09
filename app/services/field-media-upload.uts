@@ -1,0 +1,43 @@
+import { ensureAccessToken } from './auth.uts'
+import { appEnvironment, workbenchPlatform } from './config.uts'
+import { parseApiJson } from './json.uts'
+import { workPermissionIssue } from './location.uts'
+import { apiResponseErrorMessage } from './api.uts'
+import { crmOwner } from './crm.uts'
+import { reportWorkRequest } from './work-request-diagnostics.uts'
+
+export function uploadFieldFile(path: string, file: string, form: UTSJSONObject, punch: boolean = false, retry: boolean = false, onServerError: ((status: number, code: string) => void) | null = null, punchRequestId: string = ''): Promise<UTSJSONObject> {
+  return new Promise<UTSJSONObject>((resolve, reject) => {
+    const revision = crmOwner()
+    ensureAccessToken(retry, (token) => {
+      if (revision != crmOwner()) { reject(new Error('账号已变更')); return }
+      const headers = { 'Authorization': 'Bearer ' + token } as UTSJSONObject
+      if (punch) {
+        const issue = workPermissionIssue()
+        if (issue.length > 0) { reject(new Error(issue)); return }
+        headers['X-Workbench-Platform'] = workbenchPlatform()
+        headers['X-Workbench-Build'] = uni.getAppBaseInfo().appVersionCode ?? ''
+      }
+      const startedAt = Date.now()
+      const reference = form['clientClipId'] ?? form['clientEvidenceId'] ?? form['requestId']
+      const operationId = punchRequestId.length > 0 ? punchRequestId : typeof reference == 'string' ? reference as string : ''
+      uni.uploadFile({ url: appEnvironment.gatewayOrigin + '/api/v1' + path, filePath: file, name: 'file', header: headers, formData: form, timeout: 120000,
+        success: (result) => {
+          if (revision != crmOwner()) { reject(new Error('账号已变更')); return }
+          if (result.statusCode == 401 && !retry) { uploadFieldFile(path, file, form, punch, true, onServerError, punchRequestId).then((receipt: UTSJSONObject) => resolve(receipt)).catch((e) => reject(e)); return }
+          const body = parseApiJson(result.data)
+          reportWorkRequest(path, 'POST', startedAt, result.statusCode, body,
+            result.statusCode >= 200 && result.statusCode < 300 && body?.getString('code') == 'OK', '', operationId)
+          if (result.statusCode >= 200 && result.statusCode < 300 && body?.getString('code') == 'OK') { resolve(body?.getJSON('data') ?? {} as UTSJSONObject); return }
+          const code = body?.getString('code') ?? ''
+          const message = punch && code == 'SALES_VOICE_PROFILE_REQUIRED' ? apiResponseErrorMessage(code, result.statusCode, body) : body?.getString('message') ?? '材料上传失败，已保留本机文件，可重试'
+          if (onServerError != null) onServerError!(result.statusCode, code)
+          reject(new Error(message))
+        }, fail: (error) => {
+          if (revision == crmOwner()) reportWorkRequest(path, 'POST', startedAt, 0, null, false,
+            (error.errMsg ?? '').toLowerCase().includes('timeout') ? 'TIMEOUT' : 'NETWORK', operationId)
+          reject(new Error('材料上传中断，本机文件已保留，请重试'))
+        } })
+    }, (message) => reject(new Error(message)))
+  })
+}

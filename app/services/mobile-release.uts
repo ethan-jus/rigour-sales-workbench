@@ -1,45 +1,134 @@
-import { crmCall, crmObject, crmMessage, crmOwner } from './crm.uts'
-import { workbenchPlatform } from './config.uts'
+import { reactive } from 'vue'
+import { crmCall, crmObject, crmOwner } from './crm.uts'
+import { session } from './session.uts'
+import { appEnvironment, workbenchPlatform } from './config.uts'
+import { parseApiJson, rawJsonDataType } from './json.uts'
 // #ifdef APP
 import { openSchema } from '../uni_modules/uts-openSchema'
 // #endif
 
-let checking = false
+const updatePage = 'pages/mobile-update/mobile-update'
+type ReleaseGate = { required: boolean, url: string, notes: string }
+export const releaseGate = reactive({ required: false, url: '', notes: '' } as ReleaseGate)
+let policy: UTSJSONObject | null = null
+let checking: Promise<void> | null = null
 let checkedAt = 0
-let checkedOwner = ''
+let restored = false
+let navigating = false
 let prompted = ''
+
+function storageKey(): string { return 'sales.release.' + appEnvironment.gatewayOrigin + '.' + workbenchPlatform() }
+function installedBuild(): number { return parseInt(uni.getAppBaseInfo().appVersionCode ?? '', 10) }
+function currentPage(): string {
+  const pages = getCurrentPages()
+  return pages.length > 0 ? pages[pages.length - 1].route : ''
+}
+function openUpdatePage(required: boolean): void {
+  const pages = getCurrentPages()
+  if (navigating || pages.length == 0) return
+  if (currentPage() == updatePage && (!required || pages.length == 1)) return
+  navigating = true
+  if (required) uni.reLaunch({ url: '/' + updatePage, complete: (_) => { navigating = false } })
+  else uni.navigateTo({ url: '/' + updatePage, complete: (_) => { navigating = false } })
+}
+function leaveUpdatePage(): void {
+  if (navigating || currentPage() != updatePage) return
+  navigating = true
+  if (getCurrentPages().length > 1) uni.navigateBack({ complete: (_) => { navigating = false } })
+  else uni.reLaunch({ url: '/pages/login/login', complete: (_) => { navigating = false } })
+}
+function offerKey(): string {
+  return installedBuild().toString() + ':' + (policy?.getNumber('latestBuild') ?? 0).toString()
+}
+export function showRequiredUpdate(): void {
+  if (releaseGate.required) openUpdatePage(true)
+}
+export function cancelOptionalUpdate(): void {
+  if (releaseGate.required || currentPage() != updatePage) return
+  prompted = offerKey()
+  try { uni.setStorageSync(storageKey() + '.dismissed', prompted) } catch (_) {}
+  leaveUpdatePage()
+}
+export function installUpdate(): void {
+  const url = releaseGate.url
+  if (!url.startsWith('https://')) return
+  if (!releaseGate.required) { prompted = offerKey(); leaveUpdatePage() }
+  // #ifdef APP
+  openSchema(url)
+  // #endif
+}
+function validRelease(row: UTSJSONObject): boolean {
+  const latest = row.getNumber('latestBuild')
+  const minimum = row.getNumber('minimumBuild')
+  return latest != null && minimum != null && Number.isInteger(latest!) && Number.isInteger(minimum!)
+    && latest! >= minimum! && minimum! >= 0 && (latest! == 0 || (row.getString('installUrl') ?? '').startsWith('https://'))
+}
+function applyRelease(row: UTSJSONObject): void {
+  policy = row
+  releaseGate.required = installedBuild() < row.getNumber('minimumBuild')!
+  releaseGate.url = row.getString('installUrl') ?? ''
+  releaseGate.notes = row.getString('notes') ?? ''
+}
+function present(manual: boolean): void {
+  if (releaseGate.required) { showRequiredUpdate(); return }
+  if (navigating) return
+  const page = currentPage()
+  const row = policy
+  if (row == null || page.length == 0 || (page == 'pages/login/login' && (session.authenticated || session.restoring))) return
+  const hasUpdate = row.getNumber('latestBuild')! > installedBuild()
+  const key = offerKey()
+  let dismissed = false
+  try { dismissed = uni.getStorageSync(storageKey() + '.dismissed') == key } catch (_) {}
+  const silent = row.getString('optionalUpdateMode') == 'SILENT'
+  if (!hasUpdate || (!manual && (silent || dismissed))) {
+    if (page == updatePage) leaveUpdatePage()
+    else if (manual && !hasUpdate) uni.showToast({ title: '已是当前版本', icon: 'none' })
+    return
+  }
+  if (page == updatePage) { prompted = key; return }
+  if (!manual && key == prompted) return
+  openUpdatePage(false)
+}
+function fetchRelease(platform: string): Promise<UTSJSONObject> {
+  return new Promise<UTSJSONObject>((resolve, reject) => {
+    uni.request<string>({ url: appEnvironment.gatewayOrigin + '/api/v1/sales/mobile-release/' + platform,
+      method: 'GET', dataType: rawJsonDataType(), timeout: 4000, success: (res) => {
+        const body = parseApiJson(res.data ?? '')
+        const data = body?.getJSON('data') ?? null
+        if (res.statusCode == 200 && body?.getString('code') == 'OK' && data != null) { resolve(data!); return }
+        // An existing sales service can still provide the policy during a rolling upgrade.
+        if ((res.statusCode == 401 || res.statusCode == 403 || res.statusCode == 404) && crmOwner().length > 0) {
+          crmCall('/sales/me/mobile-release/' + platform).then((value) => resolve(crmObject(value))).catch((e) => reject(e))
+        } else reject(new Error('暂时无法检查更新'))
+      }, fail: (_) => reject(new Error('暂时无法检查更新')) })
+  })
+}
 export async function checkMobileRelease(manual: boolean = false): Promise<void> {
-  const owner = crmOwner()
   const platform = workbenchPlatform()
-  if (owner.length == 0 || platform.length == 0 || checking) return
-  if (!manual && checkedOwner == owner && Date.now() - checkedAt < 60000) return
-  checking = true
-  try {
-    const release = crmObject(await crmCall('/sales/me/mobile-release/' + platform))
-    if (owner != crmOwner()) return
-    const installed = parseInt(uni.getAppBaseInfo().appVersionCode ?? '', 10)
-    const latest = release.getNumber('latestBuild')
-    const minimum = release.getNumber('minimumBuild')
-    if (installed < 1 || !Number.isFinite(installed) || latest == null || minimum == null) throw new Error('暂时无法核对安装版本')
-    checkedOwner = owner; checkedAt = Date.now()
-    if (installed >= latest!) {
-      if (manual) uni.showToast({ title: '当前版本可继续使用', icon: 'none' })
-      return
-    }
-    const required = installed < minimum!
-    const url = release.getString('installUrl') ?? ''
-    if (!url.startsWith('https://')) throw new Error('更新入口暂不可用')
-    const key = owner + ':' + latest!.toString() + ':' + minimum!.toString()
-    if (!manual && prompted == key) return
-    prompted = key
-    const notes = release.getString('notes') ?? ''
-    const description = required ? '新签到和新拜访需要更新，已有拜访可继续完成。' : '有新版本可用，建议更新。'
-    uni.showModal({ title: required ? '需要更新销售工作台' : '更新销售工作台', content: description + (notes.length > 0 ? '\n' + notes : ''), confirmText: '去更新', cancelText: required ? '继续收尾' : '稍后', success: (answer) => {
-      // #ifdef APP
-      if (answer.confirm && owner == crmOwner()) openSchema(url)
-      // #endif
-    } })
-  } catch (e) {
-    if (manual && owner == crmOwner()) uni.showToast({ title: crmMessage(e), icon: 'none' })
-  } finally { checking = false }
+  if (platform.length == 0 || !(installedBuild() > 0)) return
+  if (!restored) {
+    restored = true
+    try {
+      const value = uni.getStorageSync(storageKey())
+      if (typeof value == 'string' && value.length > 0) {
+        const row = parseApiJson(value)
+        if (row != null && validRelease(row!)) applyRelease(row!)
+      }
+    } catch (_) {}
+  }
+  if (checking == null && (manual || releaseGate.required || checkedAt == 0 || Date.now() - checkedAt >= 60000)) {
+    checking = fetchRelease(platform).then((row: UTSJSONObject) => {
+      if (!validRelease(row)) throw new Error('版本信息不可用')
+      applyRelease(row)
+      checkedAt = Date.now()
+      try { uni.setStorageSync(storageKey(), JSON.stringify(row)) } catch (_) {}
+    }).finally(() => { checking = null })
+  }
+  try { if (checking != null) await checking! }
+  catch (_) {
+    if (releaseGate.required) showRequiredUpdate()
+    else if (manual) uni.showToast({ title: '暂时无法检查更新', icon: 'none' })
+    return
+  }
+  present(manual)
 }

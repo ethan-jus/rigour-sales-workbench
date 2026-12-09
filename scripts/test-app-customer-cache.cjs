@@ -80,3 +80,19 @@ test('a response from a former login is rejected even when the same user signs i
   response.resolve({ total: 99 }); await assert.rejects(pending, /已变化/)
   assert.equal(f.readCustomerSnapshot('/mine'), null)
 })
+
+
+test('forced action requests do not join earlier display requests or let late responses overwrite newer evidence', async () => {
+ const f=fixture(),old=deferred(),fresh=deferred()
+ const a=f.refreshCustomerSnapshot('/origin',()=>old.promise)
+ const b=f.refreshCustomerSnapshot('/origin',()=>fresh.promise,'',true)
+ assert.notEqual(a,b);fresh.resolve({longitude:120.1});await b
+ old.resolve({longitude:119});await a
+ assert.equal(f.readCustomerSnapshot('/origin').longitude,120.1)
+})
+test('an earlier failed location cannot clear a newer successful action fix',async()=>{
+ const f=fixture(),old=deferred()
+ const a=f.refreshCustomerSnapshot('/origin',()=>old.promise);const failed=assert.rejects(a,/old/)
+ await f.refreshCustomerSnapshot('/origin',async()=>({longitude:120.1}),'',true)
+ old.reject(Error('old'));await failed;assert.equal(f.readCustomerSnapshot('/origin').longitude,120.1)
+})

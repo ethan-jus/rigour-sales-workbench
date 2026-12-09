@@ -1,12 +1,12 @@
 <template>
   <list-view class="page" direction="vertical">
     <list-item :type="1"><view class="content list-header">
-    <view class="heading-row"><text class="heading">订单</text><text class="new-order" @click="newOrder">＋ 建草稿</text></view>
+    <view class="heading-row"><text class="heading">订单</text><text v-if="canBuildDraft" class="new-order" @click="newOrder">＋ 建草稿</text></view>
     <text class="intro">订单进度与金额以供应链平台为准。</text>
     <view v-if="!session.authenticated" class="empty"><text class="empty-icon">▤</text><text class="empty-title">登录后查看订单</text><text class="empty-copy">同一个平台账号，同步你的业务权限。</text><button class="primary" @click="login">使用平台账号登录</button></view>
     <view v-else>
       <view class="search"><input class="search-input" v-model="query" placeholder="搜索客户名称" confirm-type="search" @confirm="search"/><button class="search-button" @click="search">搜索</button></view>
-      <scroll-view class="filters" direction="horizontal"><view class="filter-options"><view v-for="item in filters" :key="item.code" :class="selectedStatus == item.code ? 'filter-chip active-chip' : 'filter-chip'" @click="changeStatus(item.code)"><text :class="selectedStatus == item.code ? 'filter-text active-text' : 'filter-text'">{{ item.label }}</text></view></view></scroll-view><view class="filter-row"><text class="filter-label">订单记录</text><text class="filter-caption">{{ commerce.ordersTotal }} 笔 · 权限范围内</text></view>
+      <scroll-view class="filters" direction="horizontal"><view class="filter-options"><view v-for="item in filters" :key="item.code" :class="selectedStatus == item.code ? 'filter-chip active-chip' : 'filter-chip'" @click="changeStatus(item.code)"><text :class="selectedStatus == item.code ? 'filter-text active-text' : 'filter-text'">{{ item.label }}</text></view></view></scroll-view><view class="filter-row"><text class="filter-label">订单记录</text><text class="filter-caption">{{ orderCount }} 笔 · 权限范围内</text></view>
       <view v-if="commerce.ordersError.length > 0" class="notice"><text class="notice-title">订单加载失败</text><text class="notice-copy">{{ commerce.ordersError }}</text><button class="secondary" @click="search">重新加载</button></view>
       <view v-if="commerce.ordersLoading && commerce.orders.length == 0" class="empty"><text class="empty-copy">正在加载订单…</text></view>
       </view>
@@ -25,20 +25,22 @@
   </list-view>
 </template>
 <script setup lang="uts">
-import { session, requireSession } from '../../services/session.uts'
-import { commerce, loadOrders, loadDrafts, formatMoney, orderStatusLabel } from '../../services/commerce.uts'
+import { session, requireSession, hasPermission } from '../../services/session.uts'
+import { commerce, commerceOwnerCurrent, canCreateCommerceDraft, orderTotalLabel, loadOrders, loadDrafts, formatMoney, orderStatusLabel } from '../../services/commerce.uts'
 import type { SalesOrder } from '../../services/commerce.uts'
 type OrderFilter = { code: string, label: string }
 const filters = [{ code: '', label: '全部' }, { code: 'DRAFT', label: '草稿' }, { code: 'SUBMITTED', label: '已提交' }, { code: 'COMPLETED', label: '已完成' }, { code: 'CANCELLED', label: '已取消' }] as OrderFilter[]
 const selectedStatus = ref('')
 const query = ref('')
-const visibleOrders = computed((): SalesOrder[] => session.authenticated ? commerce.orders : [] as SalesOrder[])
+const canBuildDraft = computed((): boolean => canCreateCommerceDraft())
+const orderCount = computed((): string => orderTotalLabel())
+const visibleOrders = computed((): SalesOrder[] => commerceOwnerCurrent() && hasPermission('order:read') ? commerce.orders : [] as SalesOrder[])
 onShow(() => { loadDrafts(); if (session.authenticated) { query.value = commerce.orderQuery; selectedStatus.value = commerce.orderStatusQuery; loadOrders(query.value, selectedStatus.value, false, false) } })
 function login(): void { requireSession() }
 function search(): void { loadOrders(query.value.trim(), selectedStatus.value) }
 function loadMore(): void { loadOrders(query.value.trim(), selectedStatus.value, true) }
 function changeStatus(status: string): void { selectedStatus.value = status; search() }
-function newOrder(): void { if (!requireSession()) return; uni.switchTab({ url: '/pages/customers/customers' }) }
+function newOrder(): void { if (requireSession() && canCreateCommerceDraft()) uni.navigateTo({ url: '/pages/ordering-customers/ordering-customers' }) }
 function openOrder(order: SalesOrder): void { commerce.selectedOrderId = order.id; uni.navigateTo({ url: '/pages/commerce/commerce?view=order-detail&id=' + encodeURIComponent(order.id) }) }
 function money(value: number | null): string { return formatMoney(value) }
 function orderStatus(value: string): string { return orderStatusLabel(value) }

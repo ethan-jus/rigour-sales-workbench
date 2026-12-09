@@ -6,33 +6,97 @@ import LocationListener from 'android.location.LocationListener'
 import Location from 'android.location.Location'
 import Bundle from 'android.os.Bundle'
 import Looper from 'android.os.Looper'
+import Handler from 'android.os.Handler'
+import Runnable from 'java.lang.Runnable'
 import SystemClock from 'android.os.SystemClock'
 import Build from 'android.os.Build'
-import { motionUnknown, motionStill, motionMoving } from './track-motion.uts'
+import { motionUnknown, motionForSpeed } from './track-motion.uts'
 
-type NativeFixCallback = (longitude: number, latitude: number, accuracy: number, observedAt: number, gps: boolean, motion: number) => void
+type NativeFixCallback = (longitude: number, latitude: number, accuracy: number, observedAt: number, gps: boolean, motion: number, fused: boolean) => void
 
 function observedMotion(location: Location, age: number): number {
   const device = age <= 2500 ? readFieldMotion() : motionUnknown
   if (Build.VERSION.SDK_INT < 26 || !location.hasSpeed() || !location.hasSpeedAccuracy()) return device
   const speed = location.getSpeed().toDouble()
   const error = location.getSpeedAccuracyMetersPerSecond().toDouble()
-  if (!Number.isFinite(speed) || !Number.isFinite(error) || speed < 0 || error < 0 || error > 0.8) return device
-  if (speed + error <= 0.55) return motionStill
-  if (speed - error >= 3) return motionMoving
-  if (device == motionStill && speed - error >= 0.55) return motionUnknown
-  if (speed - error >= 0.55) return motionMoving
-  return device
+  return motionForSpeed(speed, error, device)
 }
 
-// Handle both Android single and batch callbacks. Never retimestamp a cached fix.
-class NativeLocationListener extends LocationListener {
+const silenceMs = 60000
+const maximumRetryMs = 300000
+
+// Keep one Android listener, sampling boundary and health timer for the entire subscription.
+class NativeLocationListener implements LocationListener, Runnable {
+  manager: LocationManager
   callback: NativeFixCallback
   enabled: boolean = true
-  subscribedAt = SystemClock.elapsedRealtimeNanos().toDouble()
-  lastGpsFix: number = 0
-  lastNetworkFix: number = 0
-  constructor(callback: NativeFixCallback) { super(); this.callback = callback }
+  private handler = new Handler(Looper.getMainLooper())
+  private subscribedAt = SystemClock.elapsedRealtimeNanos().toDouble()
+  private gpsFix = 0
+  private fusedFix = 0
+  private networkFix = 0
+  private gpsDelivery = SystemClock.elapsedRealtime().toDouble()
+  private networkDelivery = this.gpsDelivery
+  private fusedDelivery = this.gpsDelivery
+  private retryMs = silenceMs
+  private waitingFor = ''
+  private gpsInterval: Long = 1000
+
+  constructor(manager: LocationManager, callback: NativeFixCallback) {
+    this.manager = manager
+    this.callback = callback
+  }
+  private schedule(delay: number): void {
+    this.handler.removeCallbacks(this)
+    if (this.enabled) this.handler.postDelayed(this, delay.toLong())
+  }
+  private request(provider: string, interval: Long): boolean {
+    if (!this.manager.getAllProviders().contains(provider)) return false
+    try {
+      this.manager.requestLocationUpdates(provider, interval, 0.0.toFloat(), this, Looper.getMainLooper())
+      return true
+    } catch (_) { return false }
+  }
+  start(): void {
+    const gps = this.request(LocationManager.GPS_PROVIDER, this.gpsInterval)
+    const network = this.request(LocationManager.NETWORK_PROVIDER, 10000)
+    const fused = Build.VERSION.SDK_INT >= 31 && this.request(LocationManager.FUSED_PROVIDER, this.gpsInterval)
+    if (!gps && !network && !fused) throw new Error('系统未接受定位请求，请检查定位权限和系统开关')
+    this.schedule(silenceMs)
+  }
+  stop(): void {
+    this.enabled = false
+    this.handler.removeCallbacks(this)
+    this.manager.removeUpdates(this)
+  }
+  setCadence(interval: Long): void {
+    if (this.gpsInterval == interval) return
+    const gps = this.request(LocationManager.GPS_PROVIDER, interval)
+    const fused = Build.VERSION.SDK_INT >= 31 && this.request(LocationManager.FUSED_PROVIDER, interval)
+    if (gps || fused) this.gpsInterval = interval
+  }
+  override run(): void {
+    if (!this.enabled) return
+    let delay = silenceMs
+    try {
+      const gps = this.manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+      const network = this.manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+      const fused = Build.VERSION.SDK_INT >= 31 && this.manager.getAllProviders().contains(LocationManager.FUSED_PROVIDER) && this.manager.isProviderEnabled(LocationManager.FUSED_PROVIDER)
+      const now = SystemClock.elapsedRealtime().toDouble()
+      const quiet = now - (gps ? this.gpsDelivery : fused ? this.fusedDelivery : this.networkDelivery)
+      if (quiet < silenceMs) {
+        delay = silenceMs - quiet
+      } else if (gps || fused || network) {
+        this.waitingFor = gps ? LocationManager.GPS_PROVIDER : fused ? LocationManager.FUSED_PROVIDER : LocationManager.NETWORK_PROVIDER
+        if (gps) this.request(LocationManager.GPS_PROVIDER, this.gpsInterval)
+        if (fused && now - this.fusedDelivery >= silenceMs) this.request(LocationManager.FUSED_PROVIDER, this.gpsInterval)
+        if (network && now - this.networkDelivery >= silenceMs) this.request(LocationManager.NETWORK_PROVIDER, 10000)
+        this.retryMs = Math.min(maximumRetryMs, this.retryMs * 2)
+        delay = this.retryMs
+      }
+    } catch (_) { /* Permission or system availability can change between checks. */ }
+    this.schedule(delay)
+  }
   override onLocationChanged(locations: List<Location>): void {
     locations.forEach((location: Location) => { this.onLocationChanged(location) })
   }
@@ -40,62 +104,77 @@ class NativeLocationListener extends LocationListener {
   override onLocationChanged(location: Location): void {
     const fix = location.getElapsedRealtimeNanos().toDouble()
     const age = (SystemClock.elapsedRealtimeNanos().toDouble() - fix) / 1000000
-    const gps = location.getProvider() == LocationManager.GPS_PROVIDER
-    const lastFix = gps ? this.lastGpsFix : this.lastNetworkFix
-    if (!this.enabled || fix < this.subscribedAt || fix <= lastFix || age < 0 || (!gps && age > 60000) || !location.hasAccuracy() || location.isFromMockProvider()) return
+    const provider = location.getProvider()
+    const gps = provider == LocationManager.GPS_PROVIDER
+    const fused = Build.VERSION.SDK_INT >= 31 && provider == LocationManager.FUSED_PROVIDER
+    const lastFix = gps ? this.gpsFix : fused ? this.fusedFix : this.networkFix
+    if (!this.enabled || fix < this.subscribedAt || fix <= lastFix || age < 0 || (!gps && !fused && age > 60000) || !location.hasAccuracy() || location.isFromMockProvider()) return
     const accuracy = location.getAccuracy().toDouble()
-    if (!Number.isFinite(accuracy) || accuracy <= 0) return
-    if (gps) this.lastGpsFix = fix
-    else this.lastNetworkFix = fix
-    this.callback(location.getLongitude(), location.getLatitude(), accuracy, location.getTime().toDouble(), gps, gps ? observedMotion(location, age) : motionUnknown)
+    const lat = location.getLatitude()
+    const lon = location.getLongitude()
+    // GNSS UTC and the user-adjustable wall clock can disagree. Age is in the boot clock domain.
+    const sampled = Date.now() - Math.ceil(age)
+    if (!Number.isFinite(accuracy) || accuracy <= 0 || !Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180) return
+    const delivered = SystemClock.elapsedRealtime().toDouble()
+    if (gps) { this.gpsFix = fix; this.gpsDelivery = delivered }
+    else if (fused) { this.fusedFix = fix; this.fusedDelivery = delivered }
+    else { this.networkFix = fix; this.networkDelivery = delivered }
+    if (this.waitingFor == provider) {
+      this.waitingFor = ''
+      this.retryMs = silenceMs
+      this.schedule(silenceMs)
+    }
+    this.callback(lon, lat, accuracy, sampled, gps, gps || fused ? observedMotion(location, age) : motionUnknown, fused)
   }
   override onStatusChanged(_provider: string, _status: Int, _extras: Bundle): void {}
-  override onProviderEnabled(_provider: string): void {}
+  override onProviderEnabled(_provider: string): void {
+    this.retryMs = silenceMs
+    this.schedule(silenceMs)
+  }
   override onProviderDisabled(_provider: string): void {}
 }
-let manager: LocationManager | null = null
+
 let listener: NativeLocationListener | null = null
-let gpsIdle = false
-
 export function setNativeFieldMotion(enabled: boolean): void { enableFieldMotion(enabled) }
-
-function requestGpsUpdates(interval: Long): void {
-  const currentManager = manager
-  const currentListener = listener
-  if (currentManager == null || currentListener == null || !currentManager.getAllProviders().contains(LocationManager.GPS_PROVIDER)) return
-  currentManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, interval, 0.0.toFloat(), currentListener, Looper.getMainLooper())
-}
-
 export function setNativeLocationIdle(idle: boolean, quickWake: boolean = false): void {
-  if (gpsIdle == idle || listener == null) return
-  try {
-    const interval: Long = idle ? (quickWake ? 5000 : 15000) : 1000
-    requestGpsUpdates(interval)
-    gpsIdle = idle
-  } catch (_) {
-    // Leave the current subscription in place if Android refuses to change its cadence.
-  }
+  const interval: Long = idle ? (quickWake ? 5000 : 15000) : 1000
+  listener?.setCadence(interval)
 }
+let visitCallback: NativeFixCallback | null = null
+let workCallback: NativeFixCallback | null = null
 
-export function stopNativeLocation(): void {
-  if (listener != null) {
-    listener!.enabled = false
-    manager?.removeUpdates(listener!)
+function reconcileListener(): void {
+  if (visitCallback == null && workCallback == null) {
+    const old = listener
+    listener = null
+    old?.stop()
+    return
   }
-  listener = null; manager = null; gpsIdle = false
-  stopFieldLocationService()
-}
-export function startNativeLocation(callback: NativeFixCallback): void {
-  stopNativeLocation()
+  if (listener != null) return
   const context = UTSAndroid.getAppContext()
   if (context == null) throw new Error('无法获取系统定位服务')
-  manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-  listener = new NativeLocationListener(callback)
-  try {
-    startFieldLocationService()
-    requestGpsUpdates(1000)
-    if (manager!.getAllProviders().contains(LocationManager.NETWORK_PROVIDER))
-      manager!.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 10000, 0.0.toFloat(), listener!, Looper.getMainLooper())
-  } catch (failure) { stopNativeLocation(); throw failure }
+  const manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+  const current = new NativeLocationListener(manager, (lon, lat, accuracy, time, gps, motion, fused) => {
+    const work = workCallback
+    const visit = visitCallback
+    if (work != null) work!(lon, lat, accuracy, time, gps, motion, fused)
+    if (visit != null) visit!(lon, lat, accuracy, time, gps, motion, fused)
+  })
+  listener = current
+  try { current.start() } catch (failure) { listener = null; current.stop(); throw failure }
+}
+export function setServiceLocation(callback: NativeFixCallback | null): void {
+  workCallback = callback
+  reconcileListener()
+}
+export function stopNativeLocation(): void {
+  visitCallback = null
+  try { reconcileListener() } finally { stopFieldLocationService() }
+}
+export function startNativeLocation(callback: NativeFixCallback): void {
+  if (visitCallback != null) throw new Error('外勤定位订阅已经启动')
+  visitCallback = callback
+  try { startFieldLocationService(); reconcileListener() }
+  catch (failure) { stopNativeLocation(); throw failure }
 }
 // #endif

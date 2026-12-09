@@ -66,7 +66,8 @@ function pageFixture(t, readCases = async () => [], platform = 'android') {
   class ClockDate extends Date { static now() { return clock } }
   const trackResult = { points: [], events: [], distance: '1.3', lines: [], markers: [], segments: [], pointCount: 0, lastPointAt: 0, rejected: 0, dwellMinutes: 0, dwellIncomplete: false, gaps: 0, available: true }
   const cached = { businessDate:'2026-11-13', sampleIntervalSeconds:5, maximumAccuracyMeters:50 }
-  const local = reactive({ uploadRevision:0, uploadedDayId:'', points:[] })
+  const local = reactive({ uploadRevision:0, uploadedDayId:'', pendingPoints:0, message:'', points:[] })
+  const capture = reactive({waitingForFix:false,message:''})
   t.after(() => { hooks.unload?.(); scope.stop() })
   const owner = () => session.authenticated ? session.userId + ':' + session.permissions.join(',') : ''
   const modules = {
@@ -76,7 +77,8 @@ function pageFixture(t, readCases = async () => [], platform = 'android') {
     '../../services/attendance.uts': { attendance:cached,refreshAttendance:async()=>{},readWorkDay: date => new Promise((resolve, reject) => calls.push({ date, resolve, reject })), attendanceClock: value => value, workDurationLabel: () => Math.floor(clock/60000).toString() },
     '../../services/fieldwork-review.uts': { readOwnFieldCases: readCases, fieldCaseStatus: value => value },
     '../../services/fieldwork.uts': { fieldTrackPreview:fieldworkService().fieldTrackPreview, readFieldTrack: async () => ({...trackResult,events:trackResult.events.map(e=>({...e}))}), readPunchAddresses: () => new Promise(resolve => addressCalls.push(resolve)) },
-    '../../services/field-tracking.uts': { fieldTracking:local, localTrackPoints:id=>local.points.filter(p=>p.day===id) },
+    '../../services/field-tracking.uts': { fieldTracking:capture },
+    '../../services/field-track-queue.uts': { trackSync:local, localTrackPoints:id=>local.points.filter(p=>p.day===id) },
     '../../services/visit-workbench.uts': {},
   }
   const context = {
@@ -87,10 +89,10 @@ function pageFixture(t, readCases = async () => [], platform = 'android') {
   }
   const source = fs.readFileSync('app/pages/fieldwork/fieldwork.uvue', 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
     .replace(/\/\/ #(ifdef|ifndef) APP-IOS\n([\s\S]*?)\/\/ #endif/g, (_, guard, body) => ((guard === 'ifdef') === (platform === 'ios')) ? body : '')
-  scope.run(() => vm.runInNewContext(ts.transpileModule(source + '\nexports.view = { loading, day, track, cases, error, mapAvailable, mapFullscreen, workDuration, selected, preview }; exports.live = refreshLive; exports.toggle = toggleMapFullscreen;', {
+  scope.run(() => vm.runInNewContext(ts.transpileModule(source + '\nexports.view = { loading, day, track, cases, error, mapAvailable, mapFullscreen, workDuration, selected, preview, routeNotice }; exports.live = refreshLive; exports.toggle = toggleMapFullscreen;', {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, context))
-  return { ...context.exports, hooks, calls, addressCalls, trackResult, session, navigations, timers, cached, local, advance:ms=>clock+=ms }
+  return { ...context.exports, hooks, calls, addressCalls, trackResult, session, navigations, timers, cached, local, capture, advance:ms=>clock+=ms }
 }
 const settle = () => new Promise(setImmediate)
 
@@ -305,7 +307,7 @@ test('unknown position retains its ordinal without inventing a route', () => {
   assert.equal(result.events[0].dwell, '停留不足1分钟')
   assert.equal(result.events[1].dwell, '停留待确认')
   assert.equal(result.events[2].dwell, '停留 1小时30分钟')
-  assert.match(result.events[2].timeRange, /进行中$/)
+  assert.match(result.events[2].timeRange, /未记录$/)
 })
 
 test('colocated visits keep every ordinal while punches stay separately identifiable', () => {
@@ -407,4 +409,62 @@ test('repeated forward and reverse edges render once without joining separate le
   const drawn = parse(routes, true)
   assert.equal(drawn.length, 2); assert.deepEqual(Array.from(drawn[0].points), [a,b]); assert.deepEqual(Array.from(drawn[1].points), [c,d])
   assert.equal(routes[0].points.length, 4)
+})
+
+test('server reference geometry stays dashed on all platforms and never enters measured mileage or travel segments', () => {
+ const a={longitude:116,latitude:40,clientOccurredAt:'2026-12-02T01:00:00Z'}
+ const b={longitude:116.01,latitude:40,clientOccurredAt:'2026-12-02T01:05:00Z'}
+ const result=parse({ references:[{points:[a,b]}], totalDistanceMeters:123, distanceAvailable:true })
+ assert.equal(result.distanceMeters,123); assert.equal(result.referenceCount,1)
+ assert.equal(result.lines[0].dotted,true); assert.equal(result.lines[0].arrow,false)
+ assert.equal(result.points.length,2); assert.equal(result.segments.length,0)
+ const rendered=parse(result.lines,true)
+ assert.equal(rendered[0].dotted,true)
+})
+test('store-to-store straight mileage is displayed even when no GPS route or previous checkout exists', () => {
+ const visits=[{visitId:'a',storeName:'第一家',status:'CHECKED_IN',checkedInAt:'2026-12-02T01:00:00Z'},
+ {visitId:'b',storeName:'第二家',status:'CHECKED_IN',checkedInAt:'2026-12-02T02:00:00Z'}]
+ const result=parse({visits, segments:[{fromSequence:1,toSequence:2,toVisitId:'b',straightDistanceMeters:111}]})
+ assert.equal(result.storeDistance,'111 m'); assert.equal(result.available,false)
+ assert.equal(result.events[1].storeLeg,'距第1家 · 直线 111 m')
+ assert.equal(parse({visits,segments:[]}).storeDistance,'坐标不足')
+ assert.equal(parse({visits:[visits[0]]}).storeDistance,'0 m')
+})
+
+test('ended or cutoff visits without a checkout time are never displayed as ongoing', () => {
+ const result=parse({visits:[{visitId:'cutoff',checkedInAt:'2026-12-02T01:00:00Z',checkedOutAt:null,reviewStatus:'PENDING_REVIEW'},{visitId:'active',checkedInAt:'2026-12-03T01:00:00Z',checkedOutAt:null,reviewStatus:'IN_PROGRESS'}]})
+ assert.match(result.events[0].timeRange,/未记录$/);assert.match(result.events[1].timeRange,/进行中$/)
+})
+
+test('day overview keeps the first sign-in and final sign-out; grouped visits retain both actual action positions', () => {
+  const time = i => new Date(Date.UTC(2026,11,2,1,i)).toISOString()
+  const punch = (eventType,i) => ({eventType,clientOccurredAt:time(i),longitude:116,latitude:40})
+  const visit = (id,i) => ({visitId:id,storeName:'测试店',checkedInAt:time(i),longitude:116.001,latitude:40,
+    actions:[{type:'CHECK_IN',occurredAt:time(i),longitude:116.002,latitude:40,distanceMeters:85},
+            {type:'CHECK_OUT',occurredAt:time(i+1),longitude:116.003,latitude:40,distanceMeters:171},
+            {type:'CHECK_OUT',occurredAt:time(i+1),longitude:null,latitude:null}]})
+  const data={punches:[punch('CHECK_IN',0),punch('CHECK_OUT',2),punch('CHECK_IN',3),punch('CHECK_OUT',9)],
+    visits:[visit('first',4),visit('second',6)]}
+  const track=parse(data)
+  assert.deepEqual(Array.from(track.markers,m=>m.kind),['start','visit','end'])
+  assert.deepEqual(Array.from(track.markers[1].sequences),[1,2])
+  const event=track.events.find(e=>e.key==='first')
+  assert.deepEqual(Array.from(event.actions,a=>[a.kind,a.point.longitude,a.detail]),
+    [['arrival',116.002,'01:04 · 距店 85 米'],['departure',116.003,'01:05 · 距店 171 米']])
+  assert.equal(track.events.filter(e=>e.kind!=='visit').length,4)
+  const path=[{latitude:40,longitude:116},{latitude:40,longitude:116.01},{latitude:40,longitude:116.01},{latitude:40,longitude:116.02}]
+  assert.equal(parse([{color:'#d32638',width:8,arrow:true,points:path}],true).length,1)
+})
+
+test('fieldwork distinguishes weak location from pending uploads and keeps live status off past days', async t => {
+  const f=pageFixture(t)
+  f.session.permissions.push('sales:track:own:read');await nextTick()
+  f.cached.day={id:'today',date:'2026-11-13',status:'ACTIVE'}
+  f.view.day.value=f.cached.day
+  f.capture.waitingForFix=true;f.local.pendingPoints=3;f.local.message='轨迹待同步'
+  assert.match(f.view.routeNotice.value,/等待精确定位.*3 个点，待同步/)
+  f.capture.waitingForFix=false
+  assert.equal(f.view.routeNotice.value,'已保存 3 个点，待同步')
+  f.view.day.value={id:'previous',date:'2026-11-12',status:'FINISHED'}
+  assert.doesNotMatch(f.view.routeNotice.value,/待同步|等待精确定位/)
 })

@@ -3,26 +3,21 @@ package uts.sdk.modules.uniMapAmap.polyline
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.graphics.Point
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import com.amap.api.maps.AMap
 import com.amap.api.maps.model.BitmapDescriptor
 import com.amap.api.maps.model.BitmapDescriptorFactory
 import com.amap.api.maps.model.LatLng
-import com.amap.api.maps.model.Marker
-import com.amap.api.maps.model.MarkerOptions
-import com.amap.api.maps.model.NavigateArrow
-import com.amap.api.maps.model.NavigateArrowOptions
 import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import uts.sdk.modules.uniMapAmap.FrescoImageLoader
 import java.io.File
-import kotlin.math.max
 
 class PolylineManager(private val aMap: AMap, private val context: Context) {
     private class PolylineOverlay(val content: Polyline, val border: Polyline?) {
-        var arrow: NavigateArrow? = null
-        val arrowMarkers = mutableListOf<Marker>()
+        var arrows: Polyline? = null
         var arrowDescriptor: BitmapDescriptor? = null
         var arrowBitmap: Bitmap? = null
         var arrowHandle: FrescoImageLoader.LoadHandle? = null
@@ -53,7 +48,7 @@ class PolylineManager(private val aMap: AMap, private val context: Context) {
                     .addAll(points)
                     .color(model.borderColor!!)
                     .width(contentWidth + 2f * borderWidth)
-                    .zIndex(0f)
+                    .zIndex(-3f)
                     .setDottedLine(false)
             )
         } else {
@@ -63,7 +58,7 @@ class PolylineManager(private val aMap: AMap, private val context: Context) {
         val contentOptions = PolylineOptions()
             .addAll(points)
             .width(contentWidth)
-            .zIndex(1f)
+            .zIndex(-2f)
             .setDottedLine(dotted)
         if (colorValues != null) {
             contentOptions.colorValues(colorValues).useGradient(true)
@@ -83,32 +78,17 @@ class PolylineManager(private val aMap: AMap, private val context: Context) {
             return
         }
 
-        // 自定义箭头（本地/网络均可）；加载失败回退 NavigateArrow
-        overlay.arrowHandle = loadArrowBitmap(iconPath, contentWidth) { bitmap ->
+        overlay.arrowHandle = loadArrowBitmap(iconPath) { bitmap ->
             if (!overlays.contains(overlay)) {
                 bitmap?.recycle()
                 return@loadArrowBitmap
             }
-            if (bitmap == null) {
-                if (overlay.arrow == null) {
-                    overlay.arrow = aMap.addNavigateArrow(
-                        NavigateArrowOptions()
-                            .addAll(points)
-                            .width(contentWidth)
-                            .topColor(contentColor)
-                            .sideColor(contentColor)
-                            .zIndex(2f)
-                            .visible(true)
-                    )
-                }
-                return@loadArrowBitmap
-            }
+            if (bitmap == null) return@loadArrowBitmap
             val descriptor = BitmapDescriptorFactory.fromBitmap(bitmap)
             overlay.arrowBitmap = bitmap
             overlay.arrowDescriptor = descriptor
-            // 箭头间距取图标高度与线宽较大者，避免密集重叠
-            val spacing = max(bitmap.height.toFloat(), contentWidth)
-            overlay.arrowMarkers.addAll(createArrowMarkers(points, descriptor, spacing))
+            overlay.arrows = aMap.addPolyline(PolylineOptions().addAll(points)
+                .width(contentWidth).setCustomTexture(descriptor).setUseTexture(true).zIndex(-1f))
         }
     }
 
@@ -120,9 +100,7 @@ class PolylineManager(private val aMap: AMap, private val context: Context) {
         overlays.forEach { overlay ->
             overlay.content.remove()
             overlay.border?.remove()
-            overlay.arrow?.remove()
-            overlay.arrowMarkers.forEach { marker -> marker.remove() }
-            overlay.arrowMarkers.clear()
+            overlay.arrows?.remove()
             // 描述符/位图可能仍被地图引用，等所有叠加物移除后再释放
             overlay.arrowDescriptor?.recycle()
             overlay.arrowDescriptor = null
@@ -137,137 +115,35 @@ class PolylineManager(private val aMap: AMap, private val context: Context) {
         overlays.clear()
     }
 
-    /**
-     * 加载箭头图标（本地文件同步解码，网络地址经 Fresco 异步加载），
-     * 统一按高度缩放并保持宽高比，再顺时针旋转 -90°（图标默认朝上转成沿路径方向）
-     */
-    private fun loadArrowBitmap(iconPath: String, contentWidth: Float, onReady: (Bitmap?) -> Unit): FrescoImageLoader.LoadHandle? {
-        val targetHeight = max(contentWidth.toInt(), 8)
-        val file = File(iconPath)
-        if (file.isFile) {
-            var bitmap: Bitmap? = null
-            try {
-                bitmap = BitmapFactory.decodeFile(iconPath)
-            } catch (error: Throwable) {
-                bitmap = null
-            }
-            onReady(scaleAndRotate(bitmap, targetHeight, true))
+    private fun loadArrowBitmap(iconPath: String, onReady: (Bitmap?) -> Unit): FrescoImageLoader.LoadHandle? {
+        val assetPrefix = "file:///android_asset/"
+        if (iconPath.startsWith(assetPrefix) || File(iconPath).isFile) {
+            val source = try {
+                if (iconPath.startsWith(assetPrefix)) {
+                    context.assets.open(iconPath.removePrefix(assetPrefix)).use { BitmapFactory.decodeStream(it) }
+                } else BitmapFactory.decodeFile(iconPath)
+            } catch (_: java.io.IOException) { null }
+            onReady(arrowTexture(source))
             return null
         }
-        return FrescoImageLoader.loadBitmap(context, iconPath, null, null, { resource ->
-            // Fresco 回传的是位图副本，可回收
-            onReady(scaleAndRotate(resource, targetHeight, true))
-        }, {
-            onReady(null)
-        })
+        return FrescoImageLoader.loadBitmap(context, iconPath, null, null,
+            { source -> onReady(arrowTexture(source)) }, { onReady(null) })
     }
 
-    private fun scaleAndRotate(source: Bitmap?, targetHeight: Int, recycleSrc: Boolean): Bitmap? {
-        if (source == null || source.isRecycled || source.height <= 0) {
-            return null
-        }
-        val targetWidth = max(1, (source.width.toFloat() / source.height.toFloat() * targetHeight).toInt())
-        val scaled = Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
-        if (recycleSrc && scaled !== source) {
-            source.recycle()
-        }
-        val matrix = Matrix()
-        matrix.postRotate(-90f)
-        val rotated = Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, matrix, true)
-        if (rotated !== scaled) {
-            scaled.recycle()
-        }
-        return rotated
-    }
-
-    private fun createArrowMarkers(
-        points: List<LatLng>,
-        descriptor: BitmapDescriptor,
-        spacing: Float
-    ): List<Marker> {
-        val markers = mutableListOf<Marker>()
-        val safeSpacing = if (spacing > 0f) spacing else 1f
-        val projection = aMap.projection
-        val screenPoints = points.map { point -> projection.toScreenLocation(point) }
-        var remaining = safeSpacing
-        for (index in 0 until points.size - 1) {
-            if (markers.size >= MAX_ARROW_MARKERS) {
-                return markers
-            }
-            val start = points[index]
-            val end = points[index + 1]
-            val screenStart = screenPoints[index]
-            val screenEnd = screenPoints[index + 1]
-            val segmentLength = Math.hypot(
-                (screenEnd.x - screenStart.x).toDouble(),
-                (screenEnd.y - screenStart.y).toDouble()
-            ).toFloat()
-            val bearing = calculateBearing(start, end)
-            if (segmentLength < safeSpacing / 2f) {
-                markers.add(
-                    addArrowMarker(descriptor, interpolateLatLng(start, end, 0.5f), bearing)
-                )
-            } else {
-                var traveled = 0f
-                while (segmentLength - traveled >= remaining) {
-                    traveled += remaining
-                    val ratio = traveled / segmentLength
-                    markers.add(
-                        addArrowMarker(descriptor, interpolateLatLng(start, end, ratio), bearing)
-                    )
-                    remaining = safeSpacing
-                    if (markers.size >= MAX_ARROW_MARKERS) {
-                        return markers
-                    }
-                }
-                remaining -= segmentLength - traveled
-            }
-        }
-        return markers
-    }
-
-    private fun addArrowMarker(
-        descriptor: BitmapDescriptor,
-        position: LatLng,
-        bearing: Double
-    ): Marker {
-        val clockwiseAngle = (bearing % 360.0).toFloat()
-        val counterClockwiseAngle = (360f - clockwiseAngle) % 360f
-        val marker = aMap.addMarker(
-            MarkerOptions()
-                .position(position)
-                .icon(descriptor)
-                .anchor(0.5f, 0.5f)
-                .rotateAngle(counterClockwiseAngle)
-                .draggable(false)
-                .zIndex(2f)
-        )
-        marker.setClickable(false)
-        return marker
-    }
-
-    private fun calculateBearing(start: LatLng, end: LatLng): Double {
-        val deltaLatitude = end.latitude - start.latitude
-        val deltaLongitude = end.longitude - start.longitude
-        val middleLatitudeRadians = Math.toRadians((start.latitude + end.latitude) / 2.0)
-        var bearing = Math.toDegrees(
-            Math.atan2(deltaLongitude * Math.cos(middleLatitudeRadians), deltaLatitude)
-        )
-        if (bearing < 0) {
-            bearing += 360.0
-        }
-        return bearing
-    }
-
-    private fun interpolateLatLng(start: LatLng, end: LatLng, ratio: Float): LatLng {
-        return LatLng(
-            start.latitude + (end.latitude - start.latitude) * ratio,
-            start.longitude + (end.longitude - start.longitude) * ratio
-        )
+    // The SDK repeats a power-of-two texture along the line at every zoom level.
+    private fun arrowTexture(source: Bitmap?): Bitmap? {
+        if (source == null) return null
+        val tile = Bitmap.createBitmap(16, 128, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(tile)
+        canvas.translate(8f, 64f)
+        canvas.rotate(-90f)
+        val halfWidth = 8f * source.width / source.height
+        canvas.drawBitmap(source, null, RectF(-halfWidth, -8f, halfWidth, 8f), Paint(Paint.FILTER_BITMAP_FLAG))
+        source.recycle()
+        return tile
     }
 
     private companion object {
         const val DEFAULT_COLOR: Int = 0xFF2DD7FF.toInt()
-        const val MAX_ARROW_MARKERS: Int = 256
     }
 }
