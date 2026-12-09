@@ -7,12 +7,20 @@ export async function readVisitRecordingCheck(capture: string): Promise<VisitRec
   const verified = data.getNumber('verifiedTotalDurationMs')
   const minimum = data.getNumber('minimumRecordingSeconds')
   if (verified == null || minimum == null) throw new Error('暂时无法读取录音核验时长')
-  const signal = data.getJSON('silence')
-  const silentMs = signal?.getNumber('durationMs') ?? 0
+  const activity = data.getJSON('voiceActivity')
   const reasons = [] as string[]
-  if (silentMs > 0) {
-    const duration = silentMs < 1000 ? '不足 1 秒' : recordingClock(silentMs)
-    reasons.push('检测到静音 ' + duration + '，已计入实录时长。如对核验结果有异议，可发起申诉。')
+  if (activity != null) {
+    const ms = activity.getNumber('noSpeechMs')
+    const percent = activity.getNumber('noSpeechPercent')
+    const limit = activity.getNumber('maximumNoSpeechPercent')
+    const review = activity.getString('reviewReason')
+    if (ms != null && percent != null) {
+      const prefix = review != null && limit != null && percent == limit ? '>' : ''
+      reasons.push('无人声 ' + recordingClock(ms) + '（' + prefix + percent.toString() + '%）。')
+    }
+    if (review != null && limit != null) reasons.push('超过本次规则上限 ' + limit.toString() + '%，可申请试听复核。')
+  } else if ((data.getNumber('clipCount') ?? 0) > 0) {
+    reasons.push('暂无完整人声分析结果。')
   }
   if (data.getBoolean('duplicateAudioDetected') == true) reasons.push('检测到内容相同的录音，重复时长只计一次。')
   if (data.getString('evidenceStatus') == 'PENDING') reasons.push('录音仍在等待上传或核验，可稍后刷新。')

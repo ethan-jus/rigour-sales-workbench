@@ -45,7 +45,8 @@
             <input v-model="phone" class="lead-input" :disabled="busy" :maxlength="50" aria-label="公开电话" placeholder="门店联系电话" />
           </view>
           <view class="lead-photos">
-            <text class="lead-label">门头照片</text>
+            <text class="lead-label">门头照片 <text class="lead-required">*</text></text>
+            <text class="i-caption">请拍清完整招牌，店名可附分店名称。</text>
             <view v-if="hasPhoto" class="lead-photo">
               <image v-if="previewPath.length > 0" class="lead-thumbnail" :src="previewPath" mode="aspectFill" />
               <text v-else class="lead-photo-caption">{{ photoLoadFailed ? '重新加载' : '加载中…' }}</text>
@@ -170,15 +171,23 @@ function openLocation(): void { if (busy.value) return; if (area.value.length ==
 async function edit(): Promise<void> { const row = lead.value; if (row == null || row.status != 'REJECTED' || busy.value) return; busy.value = true; error.value = ''; const request = generation; try { const p = row.coordinateSystem == 'GCJ02' ? { longitude: row.longitude, latitude: row.latitude, area: row.area, address: row.address } as IntakePoint : await intakeResolve(row.longitude, row.latitude, row.coordinateSystem); if (!current(request)) return; point.value = p; editing.value = true; uni.setNavigationBarTitle({ title: '修改门店提报' }); loadSavedPhoto() } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) busy.value = false } }
 async function submit(): Promise<void> {
   if (busy.value || choosingPhoto.value || !ready.value || !canCreate.value || account != crmOwner()) return
-  error.value = ''
+  error.value = ''; photoError.value = ''
   if (name.value.trim().length == 0 || address.value.trim().length == 0 || area.value.length == 0 || type.value.length == 0) { error.value = '请填写门店名称、地区、详细地址和分类'; return }
   const p = point.value; if (p == null || p.area != area.value) { error.value = '请在地图上确认当前地区的门店位置'; return }
+  if (!hasPhoto.value) { photoError.value = '请上传能看清完整店名的门头照片'; error.value = photoError.value; return }
   busy.value = true; const request = generation
   try { const draft = { name: name.value.trim(), address: address.value.trim(), areaCode: area.value, longitude: p!.longitude, latitude: p!.latitude, coordinateSystem: 'GCJ02', publicPhone: phone.value.trim().length == 0 ? null : phone.value.trim(), storeTypeCode: type.value } as LeadDraft
     const result = await intakeSubmit(draft, id.value, lead.value?.revision ?? 0, photoPath.value, removedSavedPhoto.value); if (!current(request)) return; photoPath.value = ''; clearSavedPreview(); removedSavedPhoto.value = false; lead.value = result; id.value = result.id; editing.value = false; uni.setNavigationBarTitle({ title: '提报详情' })
-  } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) busy.value = false }
+   } catch (e) {
+    if (current(request)) {
+      const message = crmMessage(e)
+      error.value = message
+      if (message.includes('门头') || message.includes('照片') || message.includes('店名')) photoError.value = message
+      uni.showToast({ title: '提交未完成，请查看提示', icon: 'none' })
+    }
+  } finally { if (current(request)) busy.value = false }
 }
-function openStore(): void { if (lead.value != null) openIntakeStore(lead.value!.storeId, 'MINE', false) }
+function openStore(): void { if (lead.value != null) openIntakeStore(lead.value!.storeId, 'PUBLIC', true) }
 function back(): void { uni.redirectTo({ url: '/pages/store-leads/store-leads' }) }
 onLoad((params) => { account = crmOwner(); id.value = params['id'] ?? ''; if (id.value.length == 0) { const seed = takeIntakeSeed(); if (seed != null) { name.value = seed.name; address.value = seed.address; area.value = seed.area; phone.value = seed.phone; type.value = 'POI_' + seed.type.split(';')[0]; point.value = { longitude: seed.longitude, latitude: seed.latitude, area: seed.area, address: seed.address } as IntakePoint } }; load() })
 onBackPress((): boolean => { if (picking.value) { picking.value = false; return true }; if (choice.value.length > 0) { choice.value = ''; return true }; return busy.value })
