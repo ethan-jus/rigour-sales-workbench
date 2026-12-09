@@ -141,6 +141,8 @@ export function crmVisitStatus(value: string): string {
 }
 export function crmVisitReason(value: string): string {
   return value.split(',').map((code: string): string => {
+    if (code == 'NO_SPEECH_LIMIT_EXCEEDED') return '无人声占比超过拜访规则上限'
+    if (code == 'VOICE_ANALYSIS_PENDING') return '等待完整人声分析'
     if (code == 'RECORDING_TOO_SHORT') return '录音时长不足'
     if (code == 'AUTO_EVIDENCE_COMPLETE') return '客观条件已满足'
     if (code == 'RECORDING_PENDING') return '录音上传核验中'
