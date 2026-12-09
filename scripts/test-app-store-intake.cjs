@@ -44,6 +44,17 @@ test('Amap admission posts only the POI identity to the existing backend intake 
  assert.deepEqual(JSON.parse(JSON.stringify(f.calls[0])),['/crm/stores/intake/amap','POST',{poiId:'B001'}])
  f.api.openIntakeStore('123','MINE',false);assert.equal(f.navigation[0].url,'/pages/customer-detail/customer-detail?id=123&source=MINE')
 })
+test('a server-confirmed sign failure can request review of the existing photo and proposal', async () => {
+ const f=fixture()
+ const rejected=f.api.parseStoreLead(object({...lead,id:'22',status:'REJECTED',storefrontReviewAvailable:true,hasStorefrontPhoto:true}))
+ assert.equal(rejected.statusLabel,'门头未核验通过')
+ assert.equal(f.api.parseStoreLead(object({...lead,status:'REJECTED'})).storefrontReviewAvailable,false)
+ f.respond(()=>({data:{...lead,id:'22',hasStorefrontPhoto:true}}))
+ const result=await f.api.requestStorefrontReview(rejected.id,rejected.revision)
+ assert.deepEqual(JSON.parse(JSON.stringify(f.calls)),[['/crm/stores/leads/22/storefront-review','POST',{revision:1}]])
+ assert.equal(result.statusLabel,'待审核')
+ assert.equal(result.storefrontReviewAvailable,false)
+})
 test('manual retry reuses request identity, resubmission preserves revision and a new account gets a new identity',async()=>{
  const f=fixture(),draft={name:'门店',address:'地址',areaCode:'330105',longitude:120.1,latitude:30.2,coordinateSystem:'GCJ02',publicPhone:null,storeTypeCode:'POI_080113'}
  f.respond(()=>{throw new Error('网络中断')});await assert.rejects(()=>f.api.intakeSubmit(draft,'22',3))
