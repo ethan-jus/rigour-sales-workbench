@@ -243,7 +243,7 @@ function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
     '../../services/visit-return.uts': { signInForStore: (...args) => returns.push(args) },
     '../../services/attendance.uts': { attendance: {day:null}, refreshAttendance: async () => { checks.push('attendance'); return day }, checkInAttendance: async () => checks.push('checkin') },
     '../../services/crm.uts': { crmOwner: owner, crmMessage: e => e.message, crmStartVisit: (...args) => { starts.push(args); return start(...args) },
-      workFixTimeoutReporter:()=>()=>{}, crmLocationEvidence: async (...args) => { locationCalls.push(args); await locate(); return prepared }, crmObject: x=>x, crmCall: async path=>{if(path.startsWith('/sales/me/visits/')) {captureReads.push(path);return captureRead()};return {getString: k=>k==='employeeId'?'employee':'',getNumber:()=>0,getArray:()=>[],getJSON:()=>null}},
+      workFixTimeoutReporter:()=>()=>{}, crmLocationEvidence: async (...args) => { locationCalls.push(args); await locate(...args); return prepared }, crmObject: x=>x, crmCall: async path=>{if(path.startsWith('/sales/me/visits/')) {captureReads.push(path);return captureRead()};return {getString: k=>k==='employeeId'?'employee':'',getNumber:()=>0,getArray:()=>[],getJSON:()=>null}},
       crmDetail: async(_id, view)=>{if ((view==='MINE' && store.pool==='PUBLIC') || (view==='PUBLIC' && store.pool==='PRIVATE')) throw Error('暂无此功能或数据的权限，请联系管理员。');return store},
       crmClaimAvailableAt:cooldown=>cooldown, crmClaimMessage:(reason,cooldown)=>reason.length > 0 ? reason+'|'+cooldown : '', crmPoolReviewAt:()=>0, crmMutation:async(...args)=>claims.push(args), crmClaimStore:async(...args)=>claims.push(args),
       crmContacts: contactReads.people ?? (async()=>[]),crmVisitRecords:async()=>records,crmTime:x=>x,crmStorePhase:()=>'',crmVisitStatus:x=>x,crmVisitReason:x=>x },
@@ -293,6 +293,16 @@ test('only a server outside-radius response shows the arrival retry prompt',asyn
  assert.equal(f.locationCalls.length,1);assert.equal(f.starts.length,1);assert.equal(f.modals[0].content,'请到店后再开始拜访')
  assert.equal(f.modals[0].cancelText,'已到店');assert.equal(f.view.busy.value,true)
  await f.visit();assert.equal(f.starts.length,1);f.modals[0].success({confirm:true});await pending
+})
+test('地下门店精度不足后可以现场重试，第二次取得新坐标才发起拜访',async()=>{
+ const f=visitEntryFixture()
+ f.setLocate(async (_accuracy,_timeout,onTimeout)=>{onTimeout({reason:'ACCURACY'});throw Error('本次定位最佳精度约 125 米，要求 50 米以内。')})
+ const pending=f.visit();await flush()
+ assert.equal(f.starts.length,0);assert.equal(f.modals[0].confirmText,'重新定位')
+ assert.equal(f.modals[0].showCancel,true)
+ f.setLocate(async()=>{});f.modals[0].success({confirm:true,cancel:false});await flush()
+ assert.equal(f.locationCalls.length,2);assert.equal(f.locationCalls[1][1],30000);assert.equal(f.starts.length,1)
+ f.navigations[0].success({});await pending
 })
 test('each arrival tap takes another fresh fix before submitting another server decision request',async()=>{
  const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})

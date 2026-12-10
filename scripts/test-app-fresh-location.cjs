@@ -54,7 +54,7 @@ test('a timed-out work fix reports one safe reason and candidate count without r
     assert.deepEqual(Object.keys(report).sort(),['accuracyMeters','count','durationMs','reason','requestedAt','sampledAt'])
     assert.equal(report.count,({TIMEOUT:0,STALE_FIX:2,ACCURACY:3,LOCATION_UNAVAILABLE:1})[reason])
     if(reason==='STALE_FIX') assert.equal(report.sampledAt,99000)
-    if(reason==='ACCURACY') {assert.equal(report.accuracyMeters,70);assert.equal(report.sampledAt,100050)}
+    if(reason==='ACCURACY') {assert.match(f.failures[0],/精度约 70 米，要求 50 米以内/);assert.equal(report.accuracyMeters,70);assert.equal(report.sampledAt,100050)}
     f.sample(0);assert.equal(f.summaries.length,1)
   }
   const good=fixture();good.request(50);good.sample(0,1000);good.sample(0);context.mock.timers.tick(15000)

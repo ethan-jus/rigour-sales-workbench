@@ -144,7 +144,11 @@ export function requestDeviceLocation(success: (location: DeviceLocation) => voi
     timeout = setTimeout(() => {
       if (settled) return
       if (onTimeout != null) onTimeout!({ reason: rejected, count: candidates, requestedAt, sampledAt: latestTime, accuracyMeters: bestAccuracy, durationMs: Date.now() - requestedAt } as UTSJSONObject)
-      finishError('定位超时，未取得新的准确位置，请到门口或开阔处重试。')
+      if (rejected == 'ACCURACY' && bestAccuracy != null && maximumAccuracy != null) {
+        finishError('本次定位最佳精度约 ' + Math.ceil(bestAccuracy!).toString() + ' 米，要求 ' + maximumAccuracy!.toString() + ' 米以内。请打开 Wi-Fi 或移至商场通道后重试。')
+      } else {
+        finishError('定位超时，未取得可用的新位置。请打开 Wi-Fi 或移至商场通道后重试。')
+      }
     }, Math.max(15000, accuracyTimeoutMs))
     try {
       startFreshLocation(key, (longitude: number, latitude: number, accuracy: number, observedAt: number) => {

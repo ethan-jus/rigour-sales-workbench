@@ -194,7 +194,7 @@ async function visit(): Promise<void> {
   let refreshLocation = false
   try {
     while (current()) {
-      const attemptStartedAt = Date.now(); let located = false
+      const attemptStartedAt = Date.now(); let located = false; let fixTimedOut = false
       const action = activeVisit.value ? 'VISIT_CONTINUE' : refreshLocation ? 'VISIT_ARRIVED' : 'VISIT_START'
       const entry = { storeId: id.value, visitId: resumeVisit.value?.captureId, requestedAt: attemptStartedAt } as UTSJSONObject
       recordWorkDiagnostic(action, 'STARTED', entry)
@@ -219,7 +219,11 @@ async function visit(): Promise<void> {
           const policy = await getEntryPolicy(true); if (!current()) return
           const rules = policy.captureRules; maximumAccuracy = rules.maximumLocationAccuracyMeters
           located = true; visitPhase.value = refreshLocation ? '更新位置…' : '获取位置…'
-          prepared = await crmLocationEvidence(maximumAccuracy, 12000, workFixTimeoutReporter(action, entry)); if (!current()) return
+          const reportTimeout = workFixTimeoutReporter(action, entry)
+          prepared = await crmLocationEvidence(maximumAccuracy, refreshLocation ? 30000 : 12000, (summary: UTSJSONObject) => {
+            fixTimedOut = true
+            reportTimeout(summary)
+          }); if (!current()) return
           validateLocationAccuracy(prepared.location.getNumber('accuracyMeters'), rules.maximumLocationAccuracyMeters)
           // Only the server compares against the current store coordinates and visit radius.
           visitPhase.value = '检查麦克风权限…'
@@ -254,7 +258,7 @@ async function visit(): Promise<void> {
         }
         const outside = message == apiErrorMessage('CRM_STORE_VISIT_OUTSIDE_RADIUS', 409)
         if (outside && appEnvironment.environment == 'development') console.log('[DEV VISIT ENTRY] outsidePromptMs=' + (Date.now() - attemptStartedAt).toString() + ' located=' + located.toString())
-        const retry = await new Promise<boolean>((resolve) => { uni.showModal({ title: '拜访提示', content: message, cancelText: '已到店', confirmText: '知道了', showCancel: outside, success: (r) => resolve(outside && r.cancel), fail: (_) => resolve(false) }) })
+        const retry = await new Promise<boolean>((resolve) => { uni.showModal({ title: '拜访提示', content: message, cancelText: fixTimedOut ? '稍后' : '已到店', confirmText: fixTimedOut ? '重新定位' : '知道了', showCancel: outside || fixTimedOut, success: (r) => resolve(fixTimedOut ? r.confirm : outside && r.cancel), fail: (_) => resolve(false) }) })
         if (!retry || !current()) return
         refreshLocation = true
       }
