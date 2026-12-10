@@ -137,7 +137,10 @@
         </template>
         <template v-else-if="sheet == 'contact'">
           <text class="cv-label">姓名或称呼 <text class="cv-required">*</text></text><input class="cv-input" id="contactName" @input="editContactName" @blur="blurContactName" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="100" placeholder="如张店长、前台小李" :disabled="contactBusy" />
-          <picker :range="roleNames" @change="chooseRole" :disabled="contactBusy"><view class="cv-field"><text class="cv-label">门店角色 <text class="cv-required">*</text></text><text class="cv-field-value">{{ roleLabel }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view></picker>
+          <text class="cv-label cv-input-label">门店角色 <text class="cv-required">*</text></text>
+          <view class="cv-role-options">
+            <button v-for="role in contactRoles" :key="role.code" :class="contactRole == role.code ? 'cv-role-button cv-chip-selected' : 'cv-role-button'" hover-class="sw-pressed" :disabled="contactBusy" @click="chooseRole(role.code)">{{ contactRole == role.code ? '✓ ' : '' }}{{ role.name }}</button>
+          </view>
           <text class="cv-label cv-input-label">电话 <text class="cv-small">选填</text></text><input class="cv-input" id="contactPhone" @input="editContactPhone" @blur="blurContactPhone" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" type="tel" maxlength="32" placeholder="填写电话号码" :disabled="contactBusy" />
           <text class="cv-label cv-input-label">微信线索 <text class="cv-small">选填</text></text><input class="cv-input" id="contactWechat" @input="editContactWechat" @blur="blurContactWechat" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="200" placeholder="微信号或其他线索" :disabled="contactBusy" />
           <text v-if="contactError.length > 0" class="cv-field-error">{{ contactError }}</text><button class="cv-complete cv-contact-save" :loading="contactBusy" :disabled="contactBusy" @click="addContact">保存并选中</button>
@@ -228,8 +231,7 @@ const selectedOptionCode = computed((): string => {
 function fieldError(key: string): string { return fieldErrors.value.find((e: VisitFieldError): boolean => e.field == key)?.message ?? '' }
 function optionName(dictionary: string, code: string): string { return (submitted.value ? historicalLabels.value.getString(dictionary + ':' + code) : null) ?? visitOptionName(dictionaries.value, dictionary, code) }
 function options(dictionary: string): VisitOption[] { return visitOptions(dictionaries.value, dictionary) }
-const roleNames = computed((): string[] => options('STORE_CONTACT_ROLE').map((o: VisitOption): string => o.name))
-const roleLabel = computed((): string => optionName('STORE_CONTACT_ROLE', contactRole.value))
+const contactRoles = computed((): VisitOption[] => options('STORE_CONTACT_ROLE'))
 type BusinessRow = { code: string, name: string, progress: string, cooperated: boolean }
 const businessRows = computed((): BusinessRow[] => fieldwork.value.businesses.map((b: VisitBusinessProgress): BusinessRow => ({ code: b.businessLineCode, cooperated: b.cooperationStatus.length > 0, name: optionName('BUSINESS_LINE', b.businessLineCode), progress: b.cooperationStatus.length > 0 ? optionName('CUSTOMER_COOP_STATUS', b.cooperationStatus) : b.intentionLevel.length > 0 ? optionName('CUSTOMER_INTENTION_LEVEL', b.intentionLevel) : '选择进展' } as BusinessRow)))
 const recordingHere = computed((): boolean => crmRecorder.captureId == captureId.value && crmRecorder.owner == crmMediaOwner())
@@ -320,14 +322,19 @@ function manageContacts(): void {
     if (contactWechat.value.length > 0) uni.getElementById('contactWechat')?.setAttribute('value', contactWechat.value)
   })
 }
-function chooseRole(event: UniPickerChangeEvent): void { const index = event.detail.value as number; contactRole.value = options('STORE_CONTACT_ROLE')[index].code }
+function chooseRole(code: string): void {
+  if (contactBusy.value) return
+  contactRole.value = code
+  contactError.value = ''
+}
 async function addContact(): Promise<void> {
   if (contactBusy.value) return
   if (contactName.value.trim().length == 0) { contactError.value = '请填写姓名或称呼'; return }
-  if (contactRole.value.length == 0) { contactError.value = '请选择门店角色'; return }
+  const role = contactRoles.value.find((item: VisitOption): boolean => item.code == contactRole.value)
+  if (role == null) { contactError.value = '请选择门店角色'; return }
   contactBusy.value = true; contactError.value = ''; const account = crmOwner()
   try {
-    const result = await crmMutation('/crm/stores/' + storeId.value + '/contacts', 'POST', { name: contactName.value.trim(), role: roleLabel.value, primary: false, phone: contactPhone.value.trim().length > 0 ? contactPhone.value.trim() : null, wechatHint: contactWechat.value.trim().length > 0 ? contactWechat.value.trim() : null } as UTSJSONObject)
+    const result = await crmMutation('/crm/stores/' + storeId.value + '/contacts', 'POST', { name: contactName.value.trim(), role: role.name, primary: false, phone: contactPhone.value.trim().length > 0 ? contactPhone.value.trim() : null, wechatHint: contactWechat.value.trim().length > 0 ? contactWechat.value.trim() : null } as UTSJSONObject)
     if (account != crmOwner()) return
     const person = crmContact(crmObject(result)); contacts.value = contacts.value.filter((c: CrmContact): boolean => c.id != person.id).concat([person]); selected.value = selected.value.filter((id: string): boolean => id != person.id).concat([person.id]);
     sheet.value = ''; contactName.value = ''; contactPhone.value = ''; contactWechat.value = ''; contactRole.value = ''; saveDraft()
@@ -763,6 +770,8 @@ watch((): boolean => session.authenticated, (_authenticated: boolean) => { if (p
 .cv-progress-cooperated { background-color: var(--cv-positive-soft); color: var(--cv-positive); }
 .cv-remove { width: 48px; height: 48px; line-height: 48px; margin: 0; padding: 0; border-width: 0; background-color: transparent; color: var(--sw-muted); font-size: 24px; }
 .cv-no-intention { align-self: flex-start; min-height: 48px; line-height: 24px; margin: 8px 0 0; padding: 12px; border-width: 1px; border-color: var(--sw-border); border-radius: 8px; background-color: var(--sw-surface); color: var(--sw-muted); font-size: 14px; }
+.cv-role-options { flex-direction: row; flex-wrap: wrap; }
+.cv-role-button { min-height: 44px; margin: 8px 8px 0 0; padding: 10px 12px; line-height: 22px; border-width: 1px; border-color: var(--sw-border); border-radius: 8px; background-color: var(--sw-canvas); color: var(--sw-muted); font-size: 15px; }
 .cv-chip-selected { background-color: var(--sw-accent-soft); color: var(--sw-accent); border-color: var(--sw-accent); }
 .cv-detail-row { flex-direction: row; align-items: flex-start; padding: 8px 0; }
 .cv-detail-label { width: 88px; padding-right: 12px; color: var(--sw-muted); font-size: 14px; line-height: 24px; }
