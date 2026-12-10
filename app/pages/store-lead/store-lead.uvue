@@ -74,6 +74,7 @@
   </view>
 </template>
 <script setup lang="uts">
+import { prepareWorkPhoto } from '../../services/work-photo.uts'
 import { hasPermission } from '../../services/session.uts'
 import { crmOwner, crmMessage, crmTime, CrmArea } from '../../services/crm.uts'
 import { IntakePoint, IntakeType, StoreLead, LeadDraft, intakeContext, intakeTypes, intakeLead, intakeSubmit, requestStorefrontReview, intakeResolve, takeIntakeSeed, openIntakeStore } from '../../services/store-intake.uts'
@@ -115,6 +116,13 @@ async function loadSavedPhoto(): Promise<void> {
     savedPhotoPath.value = file
   } catch (_) { if (current(request) && !removedSavedPhoto.value) photoLoadFailed.value = true }
 }
+async function acceptPhoto(path: string, request: number): Promise<void> {
+  try {
+    const photo = await prepareWorkPhoto(path)
+    if (current(request)) photoPath.value = photo.path
+  } catch (e) { if (current(request)) photoError.value = crmMessage(e) }
+  finally { if (current(request)) choosingPhoto.value = false }
+}
 function choosePhoto(source: string): void {
   if (busy.value || choosingPhoto.value) return
   const request = generation
@@ -123,14 +131,16 @@ function choosePhoto(source: string): void {
   uni.chooseImage({
     count: 1, sourceType: [source], sizeType: ['compressed'], albumMode: 'system',
     success: (result) => {
-      if (current(request) && result.tempFilePaths.length > 0) photoPath.value = result.tempFilePaths[0]
+      if (!current(request)) return
+      if (result.tempFilePaths.length == 0) { choosingPhoto.value = false; return }
+      acceptPhoto(result.tempFilePaths[0], request)
     },
     fail: (e) => {
+      if (current(request)) choosingPhoto.value = false
       if (current(request) && e.errCode != 1101001 && !e.errMsg.toLowerCase().includes('cancel')) {
         photoError.value = source == 'camera' ? '无法拍照，请检查相机权限后重试' : '无法读取照片，请重新选择'
       }
-    },
-    complete: () => { if (current(request)) choosingPhoto.value = false }
+    }
   })
 }
 function openPhotoMenu(): void {

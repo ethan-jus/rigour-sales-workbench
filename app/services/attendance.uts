@@ -1,6 +1,6 @@
 import { installInstanceId } from './workbench-installation.uts'
 import { reactive } from 'vue'
-import { capturePunchPhoto, punchPhotoPath, discardPunchPhoto } from './attendance-photo.uts'
+import { capturePunchPhoto, repairPunchPhoto, punchPhotoPath, discardPunchPhoto } from './attendance-photo.uts'
 import { uploadFieldFile } from './field-media-upload.uts'
 import { crmCall, crmObject, crmOwner, crmToday, crmId, crmLocationEvidence, workFixTimeoutReporter, normalizeFieldFix, crmSalesReady, crmMessage } from './crm.uts'
 import { requireWorkBackgroundLocation } from './location.uts'
@@ -165,7 +165,7 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null,
         measurement['sampledAt'] = capture.sampledAt
         measurement['accuracyMeters'] = capture.rawFix.getNumber('accuracyMeters')
         file = capture.fileName
-        saved!['photoFile'] = file; saved!['rawFix'] = capture.rawFix
+        saved!['photoFile'] = file; saved!['photoPrepared'] = true; saved!['rawFix'] = capture.rawFix
         draftCommand['clientOccurredAt'] = capture.capturedAt
       } else {
         attendance.phase = '定位中…'
@@ -207,12 +207,30 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null,
     let data: UTSJSONObject
     if (file.length > 0) {
       let rejectionCode = ''
+      const sendPhoto = (): Promise<UTSJSONObject> => uploadFieldFile(path, punchPhotoPath(file), { command: JSON.stringify(command) } as UTSJSONObject, true, false, (status: number, code: string) => {
+        if (status == 409 && (code == 'LOCATION_ACCURACY_INSUFFICIENT' || code == 'SALES_VOICE_PROFILE_REQUIRED')) rejectionCode = code
+        if (status == 413) rejectionCode = '413'
+        else if (code == 'SALES_EVIDENCE_INVALID') rejectionCode = code
+      }, operationId)
       try {
-        data = await uploadFieldFile(path, punchPhotoPath(file), { command: JSON.stringify(command) } as UTSJSONObject, true, false, (status: number, code: string) => {
-          if (status == 409 && (code == 'LOCATION_ACCURACY_INSUFFICIENT' || code == 'SALES_VOICE_PROFILE_REQUIRED')) rejectionCode = code
-        }, operationId)
+        try { data = await sendPhoto() }
+        catch (e) {
+          const message = e instanceof Error ? e.message : ''
+          if (saved!.getBoolean('photoPrepared') == true ||
+              !(rejectionCode == '413' || (rejectionCode == 'SALES_EVIDENCE_INVALID' && (message.includes('像素过大') || message.includes('超过大小限制'))))) throw e
+          assertOwner(owner)
+          const original = file
+          file = await repairPunchPhoto(original)
+          assertOwner(owner)
+          saved!['photoFile'] = file; saved!['photoPrepared'] = true
+          await writeFieldValue(scope, key, saved!)
+          await discardPunchPhoto(original)
+          assertOwner(owner)
+          rejectionCode = ''
+          data = await sendPhoto()
+        }
       } catch (e) {
-        if (rejectionCode.length == 0) throw e
+        if (rejectionCode != 'LOCATION_ACCURACY_INSUFFICIENT' && rejectionCode != 'SALES_VOICE_PROFILE_REQUIRED') throw e
         assertOwner(owner)
         saved!['requiresRetake'] = true
         await writeFieldValue(scope, key, saved!)

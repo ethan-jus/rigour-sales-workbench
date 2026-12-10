@@ -1,3 +1,4 @@
+import { prepareWorkPhoto } from './work-photo.uts'
 import { DeviceLocation, requestDeviceLocation, openWorkPermissionSettings } from './location.uts'
 import { crmOwner } from './crm.uts'
 
@@ -46,29 +47,34 @@ export async function capturePunchPhoto(id: string, offset: number, maximumAccur
   if (owner != crmOwner()) throw new Error('账号已变更，请重新打卡')
   const point = await fix()
   if (owner != crmOwner()) throw new Error('账号已变更，请重新打卡')
-  const width = await new Promise<number>((resolve, reject) => {
-    uni.getImageInfo({ src: source, success: (info) => resolve(Math.min(info.width, 1920)),
-      fail: (_) => reject(new Error('读取现场照片失败，请重拍')) })
-  })
-  const compressed = await new Promise<string>((resolve, reject) => {
-    uni.compressImage({ src: source, quality: 82, compressedWidth: width,
-      success: (result) => resolve(result.tempFilePath), fail: (_) => reject(new Error('保存打卡照片失败，请重拍')) })
-  })
-  const format = await new Promise<string>((resolve, reject) => {
-    uni.getImageInfo({ src: compressed, success: (info) => resolve((info.type ?? '').toLowerCase()), fail: (_) => reject(new Error('读取现场照片失败，请重拍')) })
-  })
-  if (format != 'png' && format != 'jpeg' && format != 'jpg') throw new Error('请拍摄 JPEG 或 PNG 照片')
-  const fileName = id + (format == 'png' ? '.png' : '.jpg')
+  const photo = await prepareWorkPhoto(source)
+  const fileName = id + (photo.format == 'png' ? '.png' : '.jpg')
   const fs = uni.getFileSystemManager()
   const directory = uni.env.USER_DATA_PATH + '/rigour-punch-photos'
   await new Promise<void>((resolve, reject) => fs.access({ path: directory, success: () => resolve(), fail: () =>
     fs.mkdir({ dirPath: directory, recursive: true, success: () => resolve(), fail: (_) => reject(new Error('无法保存打卡照片')) }) }))
-  await new Promise<void>((resolve, reject) => fs.copyFile({ srcPath: compressed, destPath: punchPhotoPath(fileName),
+  await new Promise<void>((resolve, reject) => fs.copyFile({ srcPath: photo.path, destPath: punchPhotoPath(fileName),
     success: () => resolve(), fail: (_) => reject(new Error('打卡照片保存失败，请重试')) }))
   return { fileName, capturedAt: new Date(at + offset).toISOString(), requestedAt: point.requestedAt, sampledAt: point.observedAt,
     rawFix: { longitude: point.longitude, latitude: point.latitude, accuracyMeters: point.accuracy, coordinateSystem: point.coordinateSystem } as UTSJSONObject } as PunchCapture
   // #endif
   // #ifndef APP
   throw new Error('请在销售工作台 App 中现场拍照')
+  // #endif
+}
+
+// Legacy punch receipts include the image hash, so repair only after an explicit size rejection.
+export async function repairPunchPhoto(fileName: string): Promise<string> {
+  // #ifdef APP
+  const original = punchPhotoPath(fileName)
+  const photo = await prepareWorkPhoto(original)
+  if (photo.path == original) throw new Error('打卡照片未能缩小，原件已保留')
+  const name = fileName + '-upload' + (photo.format == 'png' ? '.png' : '.jpg')
+  await new Promise<void>((resolve, reject) => uni.getFileSystemManager().copyFile({
+    srcPath: photo.path, destPath: punchPhotoPath(name), success: () => resolve(), fail: (_) => reject(new Error('打卡照片保存失败，原件已保留')) }))
+  return name
+  // #endif
+  // #ifndef APP
+  throw new Error('请在销售工作台 App 中处理打卡照片')
   // #endif
 }
