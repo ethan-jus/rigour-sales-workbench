@@ -1,19 +1,38 @@
 <template>
   <view class="sw-page">
-    <view class="c-content c-list-header"><view v-if="kind == 'PUBLIC' && canDevelop" class="sw-between"><text class="c-muted">公海门店</text><button class="c-search-button" @click="develop">＋ 新增门店</button></view>
+    <intake-location-picker v-if="picking" :initial="mapPoint" :area="searchArea" @selected="pickSearchPoint" @close="picking = false" />
+    <pool-poi-detail v-else-if="detailPoi != null" :item="detailPoi!" :areas="areas" @working="setDetailWorking" @close="detailPoi = null" />
+    <template v-else>
+    <view class="c-content c-list-header"><view v-if="kind == 'PUBLIC' && canDevelop" class="sw-between"><text class="c-muted">公海门店</text><button v-if="canReadLeads" class="c-search-button" @click="myLeads">我的提报</button></view>
       <view v-if="showCustomerTabs" class="c-tabs"><view v-if="canPrivate" class="c-tab" @click="switchView('MINE')"><text :class="kind == 'MINE' ? 'c-tab-text c-tab-active' : 'c-tab-text'">我的客户</text><view v-if="kind == 'MINE'" class="c-tab-line" /></view><view v-if="canPrivate && canOrders" class="c-tab" @click="switchView('COOPERATED')"><text :class="kind == 'COOPERATED' ? 'c-tab-text c-tab-active' : 'c-tab-text'">合作客户</text><view v-if="kind == 'COOPERATED'" class="c-tab-line" /></view><view v-if="canPublic" class="c-tab" @click="switchView('PUBLIC')"><text :class="kind == 'PUBLIC' ? 'c-tab-text c-tab-active' : 'c-tab-text'">公海</text><view v-if="kind == 'PUBLIC'" class="c-tab-line" /></view></view>
       <view v-else class="c-header"><text class="c-heading">{{ title }}</text><text class="c-muted">{{ periodLabel }}</text></view>
       <view class="sw-row"><view class="c-search sw-grow"><image class="c-icon" src="/static/customers/search.svg" /><input class="c-input" v-model="keyword" placeholder="搜索门店名称或地址" confirm-type="search" @confirm="search" /><button class="c-search-button" @click="search">搜索</button></view><view v-if="kind == 'PUBLIC'" class="c-filter-control" hover-class="c-pressed" @click="chooseBusiness"><image class="c-icon" :src="business.length > 0 ? '/static/customers/filter-active.svg' : '/static/customers/filter.svg'" /></view></view>
-      <view class="c-filters"><view class="sw-row sw-grow"><view v-if="kind == 'MINE'" class="c-filter" @click="choosePhase"><text class="c-muted">{{ phaseTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="kind == 'MINE'" class="c-filter" @click="chooseProtection"><text class="c-muted">{{ protectionTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="kind == 'PUBLIC'" class="c-region-bar"><view class="c-region-filter" @click="openArea(0)"><text class="c-region-label">{{ provinceTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view class="c-region-filter" @click="openArea(1)"><text class="c-region-label">{{ cityTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view class="c-region-filter" @click="openArea(2)"><text class="c-region-label">{{ countyTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view></view><view v-if="cohort" class="c-filter" @click="explain"><text v-if="kind == 'COOPERATED'" class="c-muted">{{ periodLabel }} · </text><text class="c-muted">统计口径 ⓘ</text></view></view><text class="c-muted">{{ countLabel }}</text></view>
-      <view v-if="!cohort" class="c-nearby-bar"><view class="sw-grow"><text class="c-nearby-title">{{ nearDisplayed ? '离我最近 · 直线距离' : '默认顺序 · 定位后按距离排序' }}</text><text class="c-nearby-hint">{{ locationError.length > 0 ? locationError : loading && nearAnchor != null ? '正在更新附近排序，保留当前列表' : nearChanged ? '位置已变化，刷新后重新排序' : locationTime.length > 0 ? '距离更新于 ' + locationTime : nearAnchor != null ? '按上次位置显示，后台更新中' : '正在后台获取位置，可先查看客户' }}</text></view><button class="c-nearby-refresh" :disabled="locationBusy || busy || loading" @click="refreshNearby">{{ locationBusy ? '更新距离…' : '刷新附近' }}</button></view>
-      
+      <view class="c-filters"><view class="sw-row sw-grow"><view v-if="kind == 'MINE'" class="c-filter" @click="choosePhase"><text class="c-muted">{{ phaseTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="kind == 'MINE'" class="c-filter" @click="chooseProtection"><text class="c-muted">{{ protectionTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="kind == 'PUBLIC'" class="c-region-bar"><view class="c-region-filter" @click="openArea(0)"><text class="c-region-label">{{ provinceTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view class="c-region-filter" @click="openArea(1)"><text class="c-region-label">{{ cityTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view class="c-region-filter" @click="openArea(2)"><text class="c-region-label">{{ countyTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view></view><view v-if="cohort" class="c-filter" @click="explain"><text v-if="kind == 'COOPERATED'" class="c-muted">{{ periodLabel }} · </text><text class="c-muted">统计口径 ⓘ</text></view></view><text v-if="kind != 'PUBLIC' || canPublic" class="c-muted">{{ kind == 'PUBLIC' && canDevelop ? '公海 ' + countLabel : countLabel }}</text></view>
+      <view v-if="kind == 'PUBLIC' && canDevelop" class="sw-between">
+        <button class="c-search-button" @click="picking = true">{{ mapPoint == null ? '调整高德搜索位置' : mapPoint!.address }}</button>
+        <button class="c-search-button" @click="radiusOpen = !radiusOpen">高德附近 {{ radiusLabel }}⌄</button>
+      </view>
+      <work-option-list v-if="kind == 'PUBLIC' && radiusOpen" :options="radii" :visible-rows="6" :selected="radiusIndex" @pick="changeRadius" />
+      <view v-if="!cohort && (kind != 'PUBLIC' || canPublic)" class="c-nearby-bar"><view class="sw-grow"><text class="c-nearby-title">{{ nearDisplayed ? '离我最近 · 直线距离' : '默认顺序 · 定位后按距离排序' }}</text><text class="c-nearby-hint">{{ locationError.length > 0 ? locationError : loading && nearAnchor != null ? '正在更新附近排序，保留当前列表' : nearChanged ? '位置已变化，刷新后重新排序' : locationTime.length > 0 ? '距离更新于 ' + locationTime : nearAnchor != null ? '按上次位置显示，后台更新中' : '正在后台获取位置，可先查看客户' }}</text></view><button class="c-nearby-refresh" :disabled="locationBusy || busy || loading" @click="refreshNearby">{{ locationBusy ? '更新距离…' : '刷新附近' }}</button></view>
     </view>
     <list-view :key="listRevision" class="c-native-list" direction="vertical" @scrolltolower="more">
       <list-item v-for="row in rows" :key="row.id" type="customer"><view class="c-list-row c-list-content"><view class="sw-row"><view class="sw-grow" @click="open(row)"><view class="sw-row"><text class="c-name c-list-name">{{ row.name }}</text><text v-if="row.tag.length > 0" class="c-tag">{{ row.tag }}</text><image v-if="kind != 'PUBLIC'" class="c-arrow" src="/static/home/chevron-right.svg" /></view><text v-if="row.address.length > 0" class="c-address">{{ row.address }}</text><text v-if="!cohort" class="c-nearby-distance">{{ row.distanceText }}</text><view class="c-metadata"><text class="c-muted">{{ row.meta }}</text><text class="c-muted">{{ row.deadline }}</text></view></view><view v-if="kind == 'PUBLIC' && canClaim" class="c-claim-hit" hover-class="c-pressed" @click="claim(row)"><view :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim c-claim-disabled' : 'c-claim'"><text :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim-text c-claim-text-disabled' : 'c-claim-text'">{{ row.blocked.length == 0 && (loading || error.length > 0) ? '待核实' : row.claimLabel }}</text></view></view></view><view v-if="row.blocked.length > 0" class="c-claim-notice" @click="open(row)"><text class="c-claim-message">{{ row.blocked }}</text></view></view></list-item>
       <list-item type="status"><view class="c-list-content">
       <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button class="sw-text-button" :disabled="loading" @click="search">重试</button></view>
-      <view v-if="(!loading || total != null) && error.length == 0 && rows.length == 0" class="c-empty"><text class="c-muted">暂无符合条件的客户</text><button v-if="kind == 'PUBLIC' && canDevelop" class="sw-text-button" @click="develop">去开发门店</button><button v-if="keyword.length > 0" class="sw-text-button" @click="clearSearch">清空搜索</button></view>
+      <view v-if="(!loading || total != null) && error.length == 0 && rows.length == 0 && (kind != 'PUBLIC' || canPublic)" class="c-empty"><text class="c-muted">暂无符合条件的客户</text><button v-if="keyword.length > 0" class="sw-text-button" @click="clearSearch">清空搜索</button></view>
       <button v-if="cursor.length > 0" class="sw-text-button" :disabled="loading" @click="more">{{ loading ? '加载中…' : '加载更多' }}</button><text v-else-if="loading && total == null && rows.length == 0" class="c-muted c-section">正在加载客户…</text>
+      </view></list-item>
+      <list-item v-if="showMapResults" type="map-heading"><view class="c-list-content"><text class="c-heading">高德门店</text>
+        <text v-if="mapBusy" class="c-muted">正在查找…</text>
+        <view v-if="mapError.length > 0" class="c-error"><text class="c-error-text">{{ mapError }}</text><button class="sw-text-button" @click="search">重试搜索</button></view>
+      </view></list-item>
+      <list-item v-for="candidate in visibleMapRows" :key="candidate.poi.id" type="map-poi"><view class="c-list-row c-list-content">
+        <text class="c-name">{{ candidate.poi.name }}</text><text class="c-address">{{ candidate.poi.address }}</text>
+        <view class="sw-between"><text class="c-muted">{{ candidate.label }} · {{ candidate.distance }}</text><button class="c-search-button" :disabled="candidate.state == 'UNAVAILABLE'" @click="selectPoi(candidate)">{{ candidate.action }}</button></view>
+      </view></list-item>
+      <list-item v-if="showMapResults && mapDone && !mapBusy && mapError.length == 0" type="manual"><view class="c-list-content">
+        <text class="c-muted">{{ visibleMapRows.length == 0 ? '高德没有其他匹配门店' : '以上都不是要找的门店？' }}</text>
+        <button v-if="!loading && error.length == 0" class="sw-text-button" @click="manual">未找到，手动新增门店</button>
       </view></list-item>
     </list-view>
   <view v-if="areaOpen" class="c-area-overlay">
@@ -26,6 +45,7 @@
       <scroll-view v-else class="sw-grow" direction="vertical"><view class="c-area-option" hover-class="c-pressed" @click="selectAllArea"><text class="c-text c-orange">{{ allAreaTitle }}</text></view><view v-for="area in areaOptions" :key="area.code" class="c-area-option" hover-class="c-pressed" @click="selectArea(area)"><text class="c-text sw-grow">{{ area.name }}</text><image v-if="areaStep < 2" class="c-arrow" src="/static/home/chevron-right.svg" /></view></scroll-view>
     </view>
   </view>
+    </template>
 </view>
 </template>
 <script setup lang="uts">
@@ -35,8 +55,10 @@ import { session, hasPermission } from '../../services/session.uts'
 import { crmList, crmListSnapshot, crmMessage, crmClaimStore, crmOwner, crmToday, crmPublicAreas, crmAreaChildren, CrmArea, CrmStore } from '../../services/crm.uts'
 import { customerList, customerListSnapshot, customerStoreRow, customerOpen, CustomerRow } from '../../services/customer-workbench.uts'
 import { NearbyOrigin, customerNearbyLocation, customerNearbyList, customerNearbySnapshot, customerNearbyOriginSnapshot, nearbyDistance, nearbyUpdateDistances } from '../../services/customer-nearby.uts'
+import { IntakePoint, IntakeCandidate, intakeDiscover, intakeDevicePoint, intakeContext, intakeManual, openIntakeStore } from '../../services/store-intake.uts'
+const canReadLeads = computed((): boolean => hasPermission('crm:lead:read'))
 const canDevelop = computed((): boolean => hasPermission('crm:lead:create'))
-function develop(): void { uni.navigateTo({ url: '/pages/store-development/store-development' }) }
+
 const kind = ref('MINE'); const from = ref(crmToday()); const to = ref(crmToday()); const denominator = ref('')
 const showCustomerTabs = computed((): boolean => ['MINE', 'COOPERATED', 'PUBLIC'].includes(kind.value))
 const cohort = computed((): boolean => kind.value != 'MINE' && kind.value != 'PUBLIC')
@@ -59,10 +81,56 @@ let generation = 0; let owner = ''; const listRevision = ref(0); let areaGenerat
 const nearDisplayed = ref(false); const nearAnchor = ref<NearbyOrigin | null>(null); const nearCurrent = ref<NearbyOrigin | null>(null)
 const locationBusy = ref(false); const locationError = ref(''); const nearChanged = ref(false); const locationTime = ref('')
 let visible = false; let locationGeneration = 0; let locationTimer = 0
+const detailWorking = ref(false)
+const mapRows = ref<IntakeCandidate[]>([]); const detailPoi = ref<IntakeCandidate | null>(null)
+const mapPoint = ref<IntakePoint | null>(null); const picking = ref(false); const radiusOpen = ref(false)
+const distances = [1, 3, 5, 10, 15, 20]
+const radii = distances.map((km: number): string => km.toString() + '公里'); const radiusIndex = ref(1)
+const radiusLabel = computed((): string => radii[radiusIndex.value])
+const mapBusy = ref(false); const mapDone = ref(false); const mapError = ref(''); const mapTerm = ref('')
+let useRadius = false; let discoveryEntry = false; let mapGeneration = 0
+const showMapResults = computed((): boolean => kind.value == 'PUBLIC' && canDevelop.value && (mapDone.value || mapBusy.value || mapError.value.length > 0))
+const searchArea = computed((): string => county.value || city.value || province.value)
+const visibleMapRows = computed((): IntakeCandidate[] => {
+  if (!showMapResults.value) return [] as IntakeCandidate[]
+  return mapRows.value.filter((poi: IntakeCandidate): boolean => poi.state != 'PUBLIC' || !rows.value.some((row: CustomerRow): boolean => row.id == poi.storeId))
+})
+function clearMap(): void {
+  mapGeneration++; mapRows.value = []; mapBusy.value = false; mapDone.value = false; mapError.value = ''
+}
+async function searchMap(): Promise<void> {
+  clearMap()
+  if (!visible || kind.value != 'PUBLIC' || !canDevelop.value) return
+  const request = mapGeneration; const account = crmOwner(); const term = keyword.value.trim()
+  mapBusy.value = true; mapTerm.value = term
+  try {
+    const area = searchArea.value
+    let origin = mapPoint.value
+    // Explicit area and a typed name use area search even when GPS is in another city.
+    if (area.length > 0 && term.length > 0 && !useRadius) origin = null
+    else if (origin == null) {
+      const nearby = nearCurrent.value
+      if (nearby != null) origin = { longitude: nearby!.gcjLongitude, latitude: nearby!.gcjLatitude, area: '', address: '' } as IntakePoint
+      else origin = await intakeDevicePoint()
+    }
+    if (request != mapGeneration || account != crmOwner()) return
+    const result = await intakeDiscover(term, area, origin, distances[radiusIndex.value] * 1000)
+    if (request != mapGeneration || account != crmOwner()) return
+    mapRows.value = result.filter((c: IntakeCandidate): boolean => area.length == 0 || origin == null || c.poi.area == area || (area.endsWith('0000') && c.poi.area.startsWith(area.substring(0,2))) || (area.endsWith('00') && c.poi.area.startsWith(area.substring(0,4))))
+    mapDone.value = true
+  } catch (e) { if (request == mapGeneration && account == crmOwner()) mapError.value = crmMessage(e) }
+  finally { if (request == mapGeneration) mapBusy.value = false }
+}
+function setDetailWorking(value: boolean): void { detailWorking.value = value }
+function myLeads(): void { uni.navigateTo({ url: '/pages/store-leads/store-leads' }) }
+function selectPoi(row: IntakeCandidate): void {
+  if (row.state == 'PUBLIC' || row.state == 'MINE') openIntakeStore(row.storeId, row.state, false)
+  else if (row.state != 'UNAVAILABLE') { detailWorking.value = false; detailPoi.value = row }
+}
 async function loadAreas(): Promise<void> {
   const request = ++areaGeneration; areaLoading.value = true; areaError.value = ''
   try {
-    const result = await crmPublicAreas(); if (request != areaGeneration) return
+    const result = !canPublic.value && canDevelop.value ? (await intakeContext()).areas : await crmPublicAreas(); if (request != areaGeneration) return
     areas.value = result
     // Authorized defaults are labels only; late area metadata must not change an active query/cursor.
   }
@@ -71,6 +139,7 @@ async function loadAreas(): Promise<void> {
 }
 function filters(): string { return '&phase=' + phase.value + '&protection=' + (kind.value == 'DUE_SOON' ? 'DUE_SOON' : protection.value) + '&activity=' + (kind.value == 'DORMANT' ? 'DORMANT' : '') + '&businessStatus=' + business.value + (kind.value == 'PUBLIC' ? '&province=' + province.value + '&city=' + city.value + '&county=' + county.value : '') }
 async function load(append: boolean, preserveRows: boolean = false): Promise<void> {
+  if (kind.value == 'PUBLIC' && !canPublic.value) { rows.value = []; total.value = 0; loading.value = false; return }
   const startedAt = Date.now(); const request = ++generation; loading.value = true; error.value = ''
   const pool = ['MINE', 'PUBLIC', 'DUE_SOON', 'DORMANT'].includes(kind.value)
   const scope = kind.value == 'PUBLIC' ? 'PUBLIC' : 'MINE'
@@ -119,9 +188,12 @@ async function load(append: boolean, preserveRows: boolean = false): Promise<voi
     }
   } finally { if (request == generation) loading.value = false }
 }
-function search(): void { if (!cohort.value && nearCurrent.value != null) { nearAnchor.value = nearCurrent.value; nearChanged.value = false }; listRevision.value++; load(false) }
+function search(): void { searchMap(); if (!cohort.value && nearCurrent.value != null) { nearAnchor.value = nearCurrent.value; nearChanged.value = false }; listRevision.value++; load(false) }
+function manual(): void { if (keyword.value.trim() != mapTerm.value) { search(); return }; intakeManual(null, mapTerm.value) }
+function changeRadius(index: number): void { radiusOpen.value = false; radiusIndex.value = index; useRadius = true; search() }
+function pickSearchPoint(p: IntakePoint): void { mapPoint.value = p; picking.value = false; county.value = ''; city.value = ''; province.value = ''; search() }
 async function refreshLocation(reorder: boolean): Promise<void> {
-  if (!visible || cohort.value || locationBusy.value || busy.value) return
+  if (!visible || cohort.value || (kind.value == 'PUBLIC' && !canPublic.value) || locationBusy.value || busy.value) return
   const version = ++locationGeneration; const account = crmOwner(); locationBusy.value = true
   try {
     const point = await customerNearbyLocation(kind.value, reorder)
@@ -148,13 +220,13 @@ function resetNearby(): void { stopNearby(); nearDisplayed.value = false; nearAn
 
 function more(): void { if (!loading.value && cursor.value.length > 0) load(true) }
 function clearSearch(): void { keyword.value = ''; search() }
-async function switchView(value: string): Promise<void> { if (busy.value || value == kind.value) return; generation++; loading.value = false; rows.value = []; total.value = null; cursor.value = ''; error.value = ''; locationGeneration++; locationBusy.value = false; kind.value = value; keyword.value = ''; phase.value = ''; protection.value = ''; relation.value = ''; business.value = ''; phaseTitle.value = '全部阶段'; protectionTitle.value = '保护状态'; if (value == 'PUBLIC') loadAreas(); if (!visible || kind.value != value) return; if (nearCurrent.value == null) nearCurrent.value = customerNearbyOriginSnapshot(); search(); refreshLocation(false) }
+async function switchView(value: string): Promise<void> { if (busy.value || value == kind.value) return; clearMap(); radiusOpen.value = false; generation++; loading.value = false; rows.value = []; total.value = null; cursor.value = ''; error.value = ''; locationGeneration++; locationBusy.value = false; kind.value = value; keyword.value = ''; phase.value = ''; protection.value = ''; relation.value = ''; business.value = ''; phaseTitle.value = '全部阶段'; protectionTitle.value = '保护状态'; if (value == 'PUBLIC') loadAreas(); if (!visible || kind.value != value) return; if (nearCurrent.value == null) nearCurrent.value = customerNearbyOriginSnapshot(); search(); refreshLocation(false) }
 function openArea(step: number): void {
   draftProvince.value = province.value; draftCity.value = city.value; draftCounty.value = county.value
   areaStep.value = step > 0 && draftProvince.value.length == 0 ? 0 : step > 1 && draftCity.value.length == 0 ? 1 : step
   areaOpen.value = true; if (areas.value.length == 0) loadAreas()
 }
-function applyArea(): void { province.value = draftProvince.value; city.value = draftCity.value; county.value = draftCounty.value; areaOpen.value = false; search() }
+function applyArea(): void { useRadius = false; mapPoint.value = null; province.value = draftProvince.value; city.value = draftCity.value; county.value = draftCounty.value; areaOpen.value = false; search() }
 function selectAllArea(): void {
   if (areaStep.value == 0) { draftProvince.value = ''; draftCity.value = '' }
   if (areaStep.value == 1) draftCity.value = ''
@@ -199,17 +271,20 @@ async function claim(row: CustomerRow): Promise<void> {
     uni.showModal({ title: '认领提示', content: message, showCancel: false })
   } finally { if (version == claimGeneration) busy.value = false }
 }
-onLoad((options) => { kind.value = options['kind'] ?? 'MINE'; keyword.value = options['keyword'] ?? ''; from.value = options['from'] ?? crmToday(); to.value = options['to'] ?? crmToday(); denominator.value = options['denominator'] ?? '' })
+onLoad((options) => { kind.value = options['kind'] ?? 'MINE'; discoveryEntry = options['discover'] == '1'; keyword.value = options['keyword'] ?? ''; from.value = options['from'] ?? crmToday(); to.value = options['to'] ?? crmToday(); denominator.value = options['denominator'] ?? '' })
 onShow(() => {
   visible = true
   const next = crmOwner()
   if (owner != next) {
-    resetNearby(); owner = next; generation++; areaGeneration++; areas.value = []
+    resetNearby(); clearMap(); mapPoint.value = null; detailPoi.value = null; owner = next; generation++; areaGeneration++; areas.value = []
     province.value = ''; city.value = ''; county.value = ''; areaOpen.value = false
     rows.value = []; total.value = null; cursor.value = ''
   }
   if (!session.authenticated) return
-  if (kind.value == 'PUBLIC') loadAreas()
+  if (kind.value == 'PUBLIC') {
+    loadAreas()
+    if (discoveryEntry || keyword.value.trim().length > 0 || mapDone.value || !canPublic.value) searchMap()
+  }
   if (!cohort.value) {
     if (nearCurrent.value == null) nearCurrent.value = customerNearbyOriginSnapshot()
     if (nearAnchor.value == null) nearAnchor.value = nearCurrent.value
@@ -218,9 +293,10 @@ onShow(() => {
   if (!cohort.value) refreshLocation(false)
   clearInterval(locationTimer); locationTimer = setInterval(refreshVisibleList, 30000)
 })
-onHide(() => { visible = false; claimGeneration++; busy.value = false; stopNearby(); generation++; loading.value = false; areaGeneration++; areaLoading.value = false })
-onUnload(() => { visible = false; claimGeneration++; busy.value = false; stopNearby(); generation++; areaGeneration++ })
-watch((): string => crmOwner(), (_value: string) => { claimGeneration++; busy.value = false; resetNearby(); generation++; areaGeneration++; areas.value = []; province.value = ''; city.value = ''; county.value = ''; areaOpen.value = false; rows.value = []; total.value = null; cursor.value = '' })
+onHide(() => { if (mapBusy.value) { clearMap(); mapDone.value = true }; visible = false; claimGeneration++; busy.value = false; stopNearby(); generation++; loading.value = false; areaGeneration++; areaLoading.value = false })
+onBackPress((): boolean => { if (picking.value) { picking.value = false; return true }; if (detailPoi.value != null) { if (!detailWorking.value) detailPoi.value = null; return true }; if (areaOpen.value) { areaOpen.value = false; return true }; if (radiusOpen.value) { radiusOpen.value = false; return true }; return false })
+onUnload(() => { clearMap(); visible = false; claimGeneration++; busy.value = false; stopNearby(); generation++; areaGeneration++ })
+watch((): string => crmOwner(), (_value: string) => { clearMap(); detailPoi.value = null; mapPoint.value = null; picking.value = false; claimGeneration++; busy.value = false; resetNearby(); generation++; areaGeneration++; areas.value = []; province.value = ''; city.value = ''; county.value = ''; areaOpen.value = false; rows.value = []; total.value = null; cursor.value = '' })
 </script>
 <style>
 @import '../../styles/customers.css';

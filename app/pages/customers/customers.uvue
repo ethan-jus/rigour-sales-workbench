@@ -1,7 +1,7 @@
 <template>
   <scroll-view class="sw-page c-overview" direction="vertical">
     <view class="c-content">
-      <view class="c-header"><text class="c-title sw-grow">客户</text><view v-if="canDevelop" class="c-control" style="margin-right: 12px" @click="develop"><text class="c-text c-orange">开发门店</text></view><view class="c-control" @click="more"><text class="c-more">···</text></view></view>
+      <view class="c-header"><text class="c-title sw-grow">客户</text><view v-if="canDevelop" class="c-control" style="margin-right: 12px" @click="develop"><text class="c-text c-orange">公海找店</text></view><view class="c-control" @click="more"><text class="c-more">···</text></view></view>
       <template v-if="session.authenticated">
         <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button class="sw-text-button" :disabled="loading" @click="reload">重试</button></view>
         <template v-if="canPrivate">
@@ -26,7 +26,7 @@ import { crmOwner, crmToday, crmMessage } from '../../services/crm.uts'
 import { customerSummary, customerSummarySnapshot, customerTradeSummary, customerPublicCount, customerPublicCountSnapshot, customerCount, customerRatio, customerPeriodQuery, CustomerMetric } from '../../services/customer-workbench.uts'
 import { workbenchPeriod } from '../../services/workbench.uts'
 const canDevelop = computed((): boolean => hasPermission('crm:lead:create'))
-function develop(): void { uni.navigateTo({ url: '/pages/store-development/store-development' }) }
+function develop(): void { uni.navigateTo({ url: '/pages/customer-list/customer-list?kind=PUBLIC&discover=1' }) }
 const wecomCount = ref('—')
 const period = ref('today'); const month = ref(''); const today = ref(crmToday()); const dateMenu = ref(false)
 const trades = ref<UTSJSONObject | null>(null)

@@ -39,26 +39,45 @@ test('discovery sends GCJ02 coordinates and the selected radius without changing
  assert.match(f.calls[0][0],/longitude=120.1&latitude=30.2&coordinateSystem=GCJ02&radiusMeters=1000/)
  f.respond(()=>({data:{items:[],coordinateSystem:'WGS84'}}));await assert.rejects(()=>f.api.intakeDiscover('店','330105',null,1000))
 })
-test('tapping a nearby option searches with its displayed distance and keeps the selected index', async () => {
- const source = fs.readFileSync(path.join(__dirname, '../app/pages/store-development/store-development.uvue'), 'utf8')
+test('public search forwards each radius and hides POIs already shown in the public pool', async () => {
+ const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
  const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
  const calls = []
- const ctx = {
-   ref: value => ({value}), computed: get => ({get value(){return get()}}),
-   crmOwner: () => 'owner', intakeDiscover: async (...args) => {calls.push(args);return []},
-   onLoad(){}, onShow(){}, onBackPress(){}, onUnload(){}, watch(){},
+ const ctx = { ref: value => ({value}), computed: get => ({get value(){return get()}}),
+   crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
+   intakeDiscover: async (...args) => { calls.push(args); return [{state:'PUBLIC',storeId:'123',poi:{id:'A'}},{state:'NEW',storeId:'',poi:{id:'B'}}] },
+   onLoad(){}, onShow(){}, onHide(){}, onBackPress(){}, onUnload(){}, watch(){},
  }
  vm.createContext(ctx)
  vm.runInContext(ts.transpile(script, {target:ts.ScriptTarget.ES2022}),ctx)
- vm.runInContext("account = 'owner'; point.value = { longitude: 120, latitude: 30 }",ctx)
- assert.match(source, /:options="radii"[^>]*@pick="changeRadius"/)
+ vm.runInContext("visible = true; kind.value = 'PUBLIC'; keyword.value = '球馆'; nearCurrent.value = { gcjLongitude: 120, gcjLatitude: 30 }; rows.value = [{id:'123'}]; load = async () => {}",ctx)
  for (const [index, km] of [1,3,5,10,15,20].entries()) {
-   vm.runInContext('radiusOpen.value = true; changeRadius('+index+')',ctx)
+   vm.runInContext('changeRadius('+index+')',ctx)
    await new Promise(resolve=>setImmediate(resolve))
-   assert.equal(calls.at(-1)[3], km*1000)
-   assert.equal(vm.runInContext('radiusLabel.value',ctx), km+'公里')
-   assert.equal(vm.runInContext('radiusOpen.value',ctx), false)
+   assert.equal(calls.at(-1)[3],km*1000)
+   assert.equal(vm.runInContext('radiusLabel.value',ctx),km+'公里')
+   assert.equal(vm.runInContext('visibleMapRows.value.map(row=>row.poi.id).join()',ctx),'B')
  }
+ vm.runInContext("kind.value='MINE'; search()",ctx)
+ assert.equal(calls.length,6)
+
+ const pending = []
+ ctx.crmMessage = error => error.message
+ ctx.intakeDiscover = () => new Promise((resolve,reject) => pending.push({resolve,reject}))
+ vm.runInContext("kind.value='PUBLIC'; keyword.value='旧词'; search(); keyword.value='新词'; search()",ctx)
+ pending[1].resolve([{state:'NEW',poi:{id:'new'}}])
+ pending[0].resolve([{state:'NEW',poi:{id:'old'}}])
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(vm.runInContext('visibleMapRows.value[0].poi.id',ctx),'new')
+ vm.runInContext('search()',ctx)
+ pending[2].reject(new Error('地图暂不可用'))
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(vm.runInContext('mapError.value',ctx),'地图暂不可用')
+ assert.equal(vm.runInContext('rows.value[0].id',ctx),'123')
+ assert.equal(vm.runInContext('mapDone.value',ctx),false)
+ ctx.hasPermission = () => false
+ vm.runInContext('search()',ctx)
+ assert.equal(pending.length,3)
 })
 test('Amap admission posts only the POI identity to the existing backend intake rule',async()=>{
  const f=fixture();f.respond(()=>({data:{storeId:'123'}}));assert.equal(await f.api.intakeAdmit('B001'),'123')

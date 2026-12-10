@@ -33,7 +33,7 @@ function fixture(page, nearby = false, deferAreas = false) {
   const actions = page == 'customers' ? 'reload, selectPeriod' : 'load, switchView, more, claim, refreshLocation'
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/' + page + '/' + page + '.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
   const context = { exports: {}, require: name => modules[name], ref, computed, watch, setInterval: callback => {timers.push(callback);return timers.length}, clearInterval: () => {},
-    onLoad: callback => hooks.load = callback, onShow: callback => hooks.show = callback, onHide: callback => hooks.hide = callback, onUnload: callback => hooks.unload = callback,
+    onBackPress(){}, onLoad: callback => hooks.load = callback, onShow: callback => hooks.show = callback, onHide: callback => hooks.hide = callback, onUnload: callback => hooks.unload = callback,
     uni: { showModal: value => modals.push(value), navigateTo: () => {}, showToast: () => {} } }
   vm.runInNewContext(ts.transpileModule(source + '\nexports.view = {' + state + '}; exports.actions = {' + actions + '};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
   return { ...context.exports, session, requests, hooks, snapshots, modals, locations, nearbyRequests, timers, areaRequests, nearbySnapshots }

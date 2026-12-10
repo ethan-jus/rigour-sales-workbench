@@ -102,5 +102,5 @@ export async function intakeSubmit(draft: LeadDraft, id: string, revision: numbe
 }
 // A short-lived navigation payload; no customer details persist across an account switch.
 let seedOwner = ''; let seed: IntakePoi | null = null
-export function intakeManual(poi: IntakePoi | null): void { seedOwner = crmOwner(); seed = poi; uni.navigateTo({ url: '/pages/store-lead/store-lead' }) }
+export function intakeManual(poi: IntakePoi | null, name: string = ''): void { seedOwner = crmOwner(); seed = poi; const query = poi == null && name.length > 0 ? '?name=' + encodeURIComponent(name) : ''; uni.navigateTo({ url: '/pages/store-lead/store-lead' + query }) }
 export function takeIntakeSeed(): IntakePoi | null { const result = seedOwner == crmOwner() ? seed : null; seed = null; seedOwner = ''; return result }
