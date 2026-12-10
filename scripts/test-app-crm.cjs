@@ -10,6 +10,7 @@ function object(value) {
   if (!value || typeof value !== 'object') return value
   const result = Object.fromEntries(Object.entries(value).map(([key, val]) => [key, object(val)]))
   for (const [name, type] of [['getString', 'string'], ['getNumber', 'number'], ['getBoolean', 'boolean'], ['getJSON', 'object']]) Object.defineProperty(result, name, { value: key => typeof result[key] === type ? result[key] : null })
+  Object.defineProperty(result,'getArray',{value:k=>Array.isArray(result[k])?result[k]:null})
   return result
 }
 const plain = value => JSON.parse(JSON.stringify(value))
@@ -185,6 +186,7 @@ test('lost ownership or denied history never creates a new capture', async () =>
 
 
 function mediaFixture(storage = new Map(), visit = {}) {
+  const images = new Map(), compressions = []
   const diagnostics = []
   const uploads = [], commands = [], copies = [], session = { authenticated: true, tenantId: 'tenant', userId: 'one', revision: 1, permissions: [] }
   let onChange, loadClips, uploadFails = false, locationFails = false, cameras = 0, cameraRequest = null, ruleCalls = 0, locationCalls = 0
@@ -234,16 +236,25 @@ function mediaFixture(storage = new Map(), visit = {}) {
   const ctx = { exports: {}, require: name => modules[name], Error, setInterval: (fn, delay) => { const id = ++nextTimer; intervals.set(id, { fn, delay }); return id }, clearInterval: id => intervals.delete(id), setTimeout: fn => delayed.push(fn), uni: {
     env: { USER_DATA_PATH: '/files' }, getStorageSync: key => storage.get(key) ?? '', getStorageInfoSync: () => ({ keys: [...storage.keys()] }), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key),
     chooseImage: request => { cameras++; cameraRequest = request; assert.deepEqual(plain(request.sourceType), ['camera']) },
-    getImageInfo: request => request.success({ type: 'jpeg' }),
-    getFileSystemManager: () => ({ access: request => request.success(), copyFile: request => { copies.push(request); request.success() } }),
+    getImageInfo: request => request.success(images.get(request.src) ?? {type:'jpeg',width:1024,height:768}),
+    compressImage: request => {
+      compressions.push(request)
+      const path = 'prepared-' + compressions.length + '.jpg'
+      images.set(path,{type:'jpeg',width:request.compressedWidth,height:request.compressedHeight,size:750000})
+      request.success({tempFilePath:path})
+    },
+    getFileSystemManager: () => ({ statSync:path=>[{stats:{size:images.get(path)?.size??120000}}], unlink:()=>{}, access: request => request.success(), copyFile: request => { copies.push(request); request.success() } }),
     uploadFile: request => { uploads.push(request); const response = responses.get(path.basename(request.filePath)); if(typeof response==='function') response(request); else if(response) request.success(response); else if (uploadFails || failingUploadFiles.has(path.basename(request.filePath))) request.fail({}); else request.success({ statusCode: 200, data: JSON.stringify({code:'OK',data:{durationMs:59800,durationEstimated:false,uploadStatus:'STORED'}}) }) },
   } }
   const uploader = { ...ctx, exports: {} }
   const uploadSource = fs.readFileSync(path.join(__dirname, '../app/services/field-media-upload.uts'), 'utf8')
   vm.runInNewContext(ts.transpileModule(uploadSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, uploader)
+  const photoModule = { ...ctx, exports: {} }
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../app/services/work-photo.uts'),'utf8'), {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText, photoModule)
+  modules['./work-photo.uts'] = photoModule.exports
   modules['./field-media-upload.uts'] = uploader.exports
   vm.runInNewContext(compiled, ctx)
-  return { diagnostics, media: ctx.exports, storage, uploads, commands, copies, session, clip, starts, startErrors, delayed, protection, failingUploadFiles, responses, tick: () => { for (const { fn, delay } of [...intervals.values()]) if (delay === 100) fn() },
+  return { images, compressions, diagnostics, media: ctx.exports, storage, uploads, commands, copies, session, clip, starts, startErrors, delayed, protection, failingUploadFiles, responses, tick: () => { for (const { fn, delay } of [...intervals.values()]) if (delay === 100) fn() },
     recentLocation: value => { recentPoint = value == null ? null : object(value) },
     failedUpload: value => { uploadFails = value }, failedLocation: () => { locationFails = true }, cameras: () => cameras, ruleCalls: () => ruleCalls, locationCalls: () => locationCalls, camera: () => cameraRequest,
     saveRecording: (clipToSave = clip) => { state = { ...state, phase: 'saved', savedPath: '/files/' + clipToSave.fileName }; onChange(state) },
@@ -601,6 +612,7 @@ test('joining photo upload includes a new photo saved while the previous batch w
  const uploading=f.media.crmUploadPhotos('capture')
  f.storage.set(key,JSON.stringify({photos:[first,second],recordings:[]}))
  const joined=f.media.crmUploadPhotos('capture')
+ await new Promise(setImmediate)
  release();await Promise.all([uploading,joined])
  assert.deepEqual(f.uploads.map(u=>u.formData.clientEvidenceId),['one','two'])
  assert.ok(JSON.parse(f.storage.get(key)).photos.every(p=>p.uploaded))
@@ -713,5 +725,33 @@ test('duplicate acknowledgements from current and older servers keep the local o
     f.media.crmStartRecording('capture'); f.saveRecording(); f.finishIndex([f.clip]); await f.media.crmUpload('capture')
     const saved=f.media.crmMedia('capture').recordings[0]
     assert.equal(saved.verifiedDurationMs,0); assert.equal(saved.recordingDurationMs,0); assert.equal(saved.recordingIssue,'DUPLICATE'); assert.equal(saved.uploaded,true); assert.equal(saved.clip.id,f.clip.id)
+  }
+})
+
+test('a 50 MP portrait is resized proportionally before being saved, and withdrawal waits for an in-flight upload', async () => {
+  const f = mediaFixture()
+  f.images.set('portrait.jpg', {type:'jpeg',width:6144,height:8192,size:3500000})
+  const capture = f.media.crmTakePhoto('capture')
+  f.camera().success({tempFilePaths:['portrait.jpg']}); await capture
+  assert.equal(f.compressions[0].compressedWidth,1440)
+  assert.equal(f.compressions[0].compressedHeight,1920)
+  assert.equal(f.copies[0].srcPath,'prepared-1.jpg')
+  await f.media.crmRemovePhoto('capture','photo-one')
+  assert.equal(f.media.crmMedia('capture').photos.length,0)
+  assert.equal(f.commands.at(-1).method,'DELETE')
+})
+test('oversize queued files reuse the old ID and never replace an already accepted server image', async () => {
+  for (const received of [false,true]) {
+    const f = mediaFixture(new Map(), {photos: received ? [{clientEvidenceId:'old'}] : []})
+    const key='rigour.crm.media.v1.tenant%3Aone.capture'
+    f.storage.set(key,JSON.stringify({photos:[{id:'old',fileName:'old.png',capturedAt:'2026-12-09T00:00:00Z',uploaded:false}],recordings:[]}))
+    f.images.set('/files/rigour-crm-evidence/old.png',{type:'png',width:1600,height:1600,size:5200000})
+    await f.media.crmUploadPhotos('capture')
+    assert.equal(f.media.crmMedia('capture').photos[0].uploaded,true)
+    assert.equal(f.uploads.length,received?0:1)
+    if (!received) assert.equal(f.uploads[0].formData.clientEvidenceId,'old')
+    await f.media.crmRemovePhoto('capture','old')
+    assert.equal(f.commands.at(-1).method,'DELETE')
+    assert.equal(f.media.crmMedia('capture').photos.length,0)
   }
 })

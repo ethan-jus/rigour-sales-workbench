@@ -253,7 +253,7 @@ test('attendance photo captures the new position after the camera returns even o
   const samples = []
   const source = fs.readFileSync(__dirname+'/../app/services/attendance-photo.uts','utf8')
   const code = ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
-  const ctx = { exports:{}, require:name => name === './crm.uts' ? {crmOwner:()=>'owner'} : {
+  const ctx = { exports:{}, require:name => name === './work-photo.uts' ? {prepareWorkPhoto:async path=>({path,format:'jpeg'})} : name === './crm.uts' ? {crmOwner:()=>'owner'} : {
     requestDeviceLocation:resolve=>{samples.push(longitude);resolve({longitude,latitude:30,accuracy:5,coordinateSystem:'WGS84',observedAt:Date.now()})}
   }, uni:{env:{USER_DATA_PATH:'/app'}, chooseImage:args=>{camera=args}, getImageInfo:args=>args.success({width:300,type:'jpeg'}),
     compressImage:args=>args.success({tempFilePath:'compressed.jpg'}),getFileSystemManager:()=>({access:args=>args.success(),copyFile:args=>args.success()})} }

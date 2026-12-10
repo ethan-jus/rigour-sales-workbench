@@ -1,3 +1,4 @@
+import { prepareWorkPhoto } from './work-photo.uts'
 import { recordWorkDiagnostic } from './work-diagnostics.uts'
 import { workDiagnosticReason } from './work-diagnostic-reason.uts'
 import { uploadFieldFile } from './field-media-upload.uts'
@@ -8,7 +9,7 @@ import { session } from './session.uts'
 import { crmOwner, crmId, crmCall, crmObject } from './crm.uts'
 import { createVisitCaptureSession, loadSavedClips, savedClipPath, CaptureSession, CaptureState, SavedClip, CaptureBinding } from './capture.uts'
 
-export type CrmPhoto = { id: string, fileName: string, capturedAt: string, longitude?: number, latitude?: number, accuracyMeters?: number, uploaded: boolean, captureSource?: string, rejection?: string | null }
+export type CrmPhoto = { id: string, fileName: string, capturedAt: string, prepared?: boolean, attempted?: boolean, withdrawPending?: boolean, longitude?: number, latitude?: number, accuracyMeters?: number, uploaded: boolean, captureSource?: string, rejection?: string | null }
 export type CrmAudio = { clip: SavedClip, uploaded: boolean, captureSource?: string, discarded?: boolean, verifiedDurationMs?: number, recordingDurationMs?: number, recordingIssue?: string }
 export type CrmMedia = { photos: CrmPhoto[], recordings: CrmAudio[] }
 type Recorder = { captureId: string, owner: string, phase: string, message: string, durationMs: number, unindexedDurationMs: number, mediaRevision: number }
@@ -42,7 +43,7 @@ function readMedia(owner: string, capture: string): CrmMedia {
 }
 function saveMedia(owner: string, capture: string, media: CrmMedia): void { uni.setStorageSync(key(owner, capture), JSON.stringify(media)) }
 export function crmRecording(): boolean { return ['starting', 'restarting', 'recording', 'paused', 'interrupted', 'stopping', 'saving', 'save-error'].includes(crmRecorder.phase) }
-export function crmPhotoPending(photo: CrmPhoto): boolean { return !photo.uploaded && photo.rejection == null && photo.captureSource != 'FILE_IMPORT' }
+export function crmPhotoPending(photo: CrmPhoto): boolean { return photo.withdrawPending != true && !photo.uploaded && photo.rejection == null && photo.captureSource != 'FILE_IMPORT' }
 // Old clients marked camera files rejected only for radius or accuracy. Retry them when their visit is reopened.
 export function crmRecoverVisitPhotos(capture: string): void {
   const owner = crmMediaOwner()
@@ -78,11 +79,31 @@ async function discardConfirmedShortFile(clip: SavedClip): Promise<void> {
   clip.fileName = ''
   // #endif
 }
+async function withdrawVisitPhoto(owner: string, capture: string, photo: CrmPhoto): Promise<void> {
+  const revision = crmOwner()
+  // A missing legacy receipt cannot prove that the server never received the photo.
+  if (photo.uploaded || photo.attempted != false) {
+    await crmCall('/sales/me/visits/' + capture + '/evidence/photos/' + encodeURIComponent(photo.id), 'DELETE')
+  }
+  if (revision != crmOwner()) throw new Error('账号已变更')
+  const current = readMedia(owner, capture)
+  current.photos = current.photos.filter((p: CrmPhoto): boolean => p.id != photo.id)
+  saveMedia(owner, capture, current); crmRecorder.mediaRevision++
+  // #ifdef APP
+  uni.getFileSystemManager().unlink({ filePath: crmPhotoPath(photo) })
+  // #endif
+}
 async function uploadPhotos(capture: string): Promise<void> {
   const owner = crmMediaOwner(); const revision = crmOwner(); const media = readMedia(owner, capture)
   for (let i = 0; i < media.photos.length; i++) {
+    if (revision != crmOwner()) throw new Error('账号已变更')
+    if (media.photos[i].withdrawPending == true) await withdrawVisitPhoto(owner, capture, media.photos[i])
+  }
+  for (let i = 0; i < media.photos.length; i++) {
     const photo = media.photos[i]
     if (!crmPhotoPending(photo)) continue
+    if (revision != crmOwner()) throw new Error('账号已变更')
+    const previousPath = crmPhotoPath(photo)
     const form = { clientEvidenceId: photo.id, captureSource: photo.captureSource ?? 'APP_CAMERA' } as UTSJSONObject
     if (photo.capturedAt.length > 0) form['capturedAt'] = photo.capturedAt
     // Earlier versions saved a fix with each photo. Keep it when retrying those files.
@@ -91,7 +112,41 @@ async function uploadPhotos(capture: string): Promise<void> {
       form['latitude'] = photo.latitude!.toString()
       form['accuracyMeters'] = photo.accuracyMeters!.toString()
     }
-    await uploadFieldFile('/sales/me/visits/' + capture + '/evidence/photos', crmPhotoPath(photo), form)
+    // Old queues may contain a full-sized image or a successful upload whose receipt was lost.
+    let received = false
+    if (photo.prepared != true) {
+      // #ifdef APP
+      const original = previousPath
+      const prepared = await prepareWorkPhoto(original)
+      if (revision != crmOwner()) throw new Error('账号已变更')
+      if (prepared.path != original) {
+        const summary = crmObject(await crmCall('/sales/me/visits/' + capture + '/evidence'))
+        const photos = summary.getArray<UTSJSONObject>('photos') ?? [] as UTSJSONObject[]
+        received = photos.some((row: UTSJSONObject): boolean => row.getString('clientEvidenceId') == photo.id)
+        if (!received) {
+          const name = photo.id + '-upload' + (prepared.format == 'png' ? '.png' : '.jpg')
+          const dest = uni.env.USER_DATA_PATH + '/rigour-crm-evidence/' + name
+          await new Promise<void>((resolve, reject) => uni.getFileSystemManager().copyFile({
+            srcPath: prepared.path, destPath: dest, success: () => resolve(), fail: (_) => reject(new Error('照片保存失败，原件已保留')) }))
+          photo.fileName = name
+        }
+      }
+      // #endif
+    }
+    if (revision != crmOwner()) throw new Error('账号已变更')
+    if (!received) {
+      if (photo.prepared != true || photo.attempted != true) {
+        const current = readMedia(owner, capture)
+        const entry = current.photos.find((p: CrmPhoto): boolean => p.id == photo.id)
+        if (entry == null) continue
+        entry.fileName = photo.fileName; entry.prepared = true; entry.attempted = true
+        saveMedia(owner, capture, current)
+        // #ifdef APP
+        if (previousPath != crmPhotoPath(photo)) uni.getFileSystemManager().unlink({ filePath: previousPath })
+        // #endif
+      }
+      await uploadFieldFile('/sales/me/visits/' + capture + '/evidence/photos', crmPhotoPath(photo), form)
+    }
     if (revision != crmOwner()) throw new Error('账号已变更')
     const latest = readMedia(owner, capture); const saved = latest.photos.find((p: CrmPhoto): boolean => p.id == photo.id)
     if (saved != null) {
@@ -103,14 +158,40 @@ async function uploadPhotos(capture: string): Promise<void> {
 
 }
 const photoUploads = new Map<string, Promise<void>>()
-export async function crmUploadPhotos(capture: string): Promise<void> {
+async function withPhotoLock(capture: string, task: () => Promise<void>): Promise<void> {
   const owner = crmMediaOwner(); if (owner.length == 0) throw new Error('请先登录')
   const id = owner + ':' + capture
   const revision = crmOwner()
-  while (photoUploads.has(id)) await photoUploads.get(id)!
+  while (photoUploads.has(id)) {
+    try { await photoUploads.get(id)! } catch (_) { /* Retry or remove a failed upload. */ }
+  }
   if (revision != crmOwner()) throw new Error('账号已变更')
-  const operation = uploadPhotos(capture); photoUploads.set(id, operation)
+  const operation = task(); photoUploads.set(id, operation)
   try { await operation } finally { photoUploads.delete(id) }
+}
+
+export async function crmUploadPhotos(capture: string): Promise<void> {
+  await withPhotoLock(capture, (): Promise<void> => uploadPhotos(capture))
+}
+
+export async function crmRemovePhoto(capture: string, photoId: string): Promise<void> {
+  const owner = crmMediaOwner(); const revision = crmOwner()
+  await withPhotoLock(capture, async (): Promise<void> => {
+    const photo = readMedia(owner, capture).photos.find((p: CrmPhoto): boolean => p.id == photoId)
+    if (photo == null) return
+    try { await withdrawVisitPhoto(owner, capture, photo) }
+    catch (e) {
+      const message = e instanceof Error ? e.message : ''
+      if (revision != crmOwner() || !(message.includes('网络连接失败') || message.includes('服务连接超时'))) throw e
+      const current = readMedia(owner, capture)
+      const pending = current.photos.find((p: CrmPhoto): boolean => p.id == photoId)
+      if (pending != null) {
+        pending.withdrawPending = true; saveMedia(owner, capture, current); crmRecorder.mediaRevision++
+        crmQueueUpload(capture, owner)
+      }
+      throw new Error('已记下移除操作，联网后会自动撤回照片')
+    }
+  })
 }
 async function uploadRecording(capture: string, audio: CrmAudio, owner: string, revision: string): Promise<void> {
   const clip = audio.clip
@@ -233,7 +314,7 @@ export async function crmRunUploadQueue(): Promise<void> {
         await crmUpload(capture)
         if (owner != crmMediaOwner()) return
         const media = readMedia(owner, capture)
-        if (!media.photos.some((photo: CrmPhoto): boolean => crmPhotoPending(photo)) && media.recordings.every((a: CrmAudio): boolean => a.uploaded || a.captureSource == 'FILE_IMPORT')) writeQueue(owner, readQueue(owner).filter((id: string): boolean => id != capture))
+        if (!media.photos.some((photo: CrmPhoto): boolean => photo.withdrawPending == true || crmPhotoPending(photo)) && media.recordings.every((a: CrmAudio): boolean => a.uploaded || a.captureSource == 'FILE_IMPORT')) writeQueue(owner, readQueue(owner).filter((id: string): boolean => id != capture))
         crmRecorder.mediaRevision++
       } catch (e) { if (owner == crmMediaOwner()) crmUploadState.message = e instanceof Error ? e.message : '上传未完成，本机材料已保留' }
     }
@@ -434,7 +515,7 @@ function recoverUploadQueue(): void {
     // Android storage enumeration also includes uni-storage's type metadata keys.
     uni.getStorageInfoSync().keys.filter((name: string): boolean => name.startsWith(prefix) && !name.endsWith('__TYPE')).forEach((name: string) => {
       const capture = name.substring(prefix.length); const media = readMedia(owner, capture)
-      if (media.photos.some((photo: CrmPhoto): boolean => crmPhotoPending(photo)) || media.recordings.some((a: CrmAudio): boolean => !a.uploaded && a.captureSource != 'FILE_IMPORT')) crmQueueUpload(capture, owner)
+      if (media.photos.some((photo: CrmPhoto): boolean => photo.withdrawPending == true || crmPhotoPending(photo)) || media.recordings.some((a: CrmAudio): boolean => !a.uploaded && a.captureSource != 'FILE_IMPORT')) crmQueueUpload(capture, owner)
     })
   } catch (e) { crmUploadState.message = '本机上传索引读取失败，请保留材料并重试' }
   loadSavedClips((clips) => {
@@ -474,14 +555,14 @@ export async function crmTakePhoto(capture: string): Promise<void> {
   const source = await new Promise<string>((resolve, reject) => { uni.chooseImage({ count: 1, sourceType: ['camera'], success: (result) => resolve(result.tempFilePaths[0]), fail: (_) => reject(new Error('拍照未完成')) }) })
   const capturedAt = new Date(Date.now() + attendance.serverOffset).toISOString()
   if (revision != crmOwner()) throw new Error('账号已变更，请返回原账号处理材料')
-  const imageType = await new Promise<string>((resolve, reject) => { uni.getImageInfo({ src: source, success: (info) => { const format = (info.type ?? '').toLowerCase(); if (format == 'png' || format == 'jpeg' || format == 'jpg') resolve(format); else reject(new Error('请选择 JPEG 或 PNG 照片')) }, fail: (_) => reject(new Error('无法读取照片格式，请重试')) }) })
-  const id = crmId(); const fileName = id + (imageType == 'png' ? '.png' : '.jpg'); const directory = uni.env.USER_DATA_PATH + '/rigour-crm-evidence'
+  const photo = await prepareWorkPhoto(source)
+  const id = crmId(); const fileName = id + (photo.format == 'png' ? '.png' : '.jpg'); const directory = uni.env.USER_DATA_PATH + '/rigour-crm-evidence'
   const fs = uni.getFileSystemManager()
   await new Promise<boolean>((resolve, reject) => { fs.access({ path: directory, success: () => resolve(true), fail: () => fs.mkdir({ dirPath: directory, recursive: true, success: () => resolve(true), fail: (_) => reject(new Error('无法保存现场照片，请保留原始材料')) }) }) })
-  await new Promise<boolean>((resolve, reject) => { fs.copyFile({ srcPath: source, destPath: directory + '/' + fileName, success: () => resolve(true), fail: (_) => reject(new Error('照片保存失败，请保留原始材料')) }) })
+  await new Promise<boolean>((resolve, reject) => { fs.copyFile({ srcPath: photo.path, destPath: directory + '/' + fileName, success: () => resolve(true), fail: (_) => reject(new Error('照片保存失败，请保留原始材料')) }) })
   if (revision != crmOwner()) throw new Error('账号已变更，请返回原账号处理材料')
   const media = readMedia(owner, capture)
-  media.photos.push({ id: id, fileName: fileName, capturedAt: capturedAt, uploaded: false, captureSource: 'APP_CAMERA' } as CrmPhoto)
+  media.photos.push({ id: id, fileName: fileName, capturedAt: capturedAt, prepared: true, attempted: false, uploaded: false, captureSource: 'APP_CAMERA' } as CrmPhoto)
   saveMedia(owner, capture, media); crmQueueUpload(capture, owner)
   // #endif
   // #ifndef APP

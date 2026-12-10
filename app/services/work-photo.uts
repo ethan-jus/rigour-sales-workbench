@@ -1,0 +1,34 @@
+export type WorkPhoto = { path: string, format: string, width: number, height: number }
+
+function inspectPhoto(path: string): Promise<WorkPhoto> {
+  return new Promise<WorkPhoto>((resolve, reject) => {
+    uni.getImageInfo({ src: path, success: (info) => resolve({
+      path, format: (info.type ?? '').toLowerCase(), width: info.width, height: info.height
+    } as WorkPhoto), fail: (_) => reject(new Error('照片读取失败，请重试')) })
+  })
+}
+
+export async function prepareWorkPhoto(source: string): Promise<WorkPhoto> {
+  let photo = await inspectPhoto(source)
+  // #ifdef APP
+  const fs = uni.getFileSystemManager()
+  let maxEdge = 1920
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const size = fs.statSync(photo.path, false)[0].stats.size
+    const edge = Math.max(photo.width, photo.height)
+    if (size > 0 && size <= 4 * 1024 * 1024 && edge <= 1920 &&
+        (photo.format == 'png' || photo.format == 'jpeg' || photo.format == 'jpg')) return photo
+    if (edge <= 0 || attempt == 3) throw new Error('照片处理失败，原照片已保留，请重试')
+    const scale = Math.min(1, maxEdge / edge)
+    const width = Math.max(1, Math.round(photo.width * scale))
+    const height = Math.max(1, Math.round(photo.height * scale))
+    const path = await new Promise<string>((resolve, reject) => {
+      uni.compressImage({ src: photo.path, quality: 82, compressedWidth: width, compressedHeight: height,
+        success: (result) => resolve(result.tempFilePath), fail: (_) => reject(new Error('照片压缩失败，请重试')) })
+    })
+    photo = await inspectPhoto(path)
+    maxEdge = Math.floor(Math.min(maxEdge, edge) * 0.75)
+  }
+  // #endif
+  return photo
+}
