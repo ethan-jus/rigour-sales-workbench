@@ -123,10 +123,10 @@
         </template>
       </view>
     </scroll-view>
-    <view v-if="sheet.length > 0" class="cv-sheet-mask" :style="{ bottom: sheetKeyboardHeight + 'px' }" @click="closeSheet"><view class="cv-sheet" @click.stop="">
+    <view v-if="sheet.length > 0 && sheet != 'contact'" class="cv-sheet-mask" @click="closeSheet"><view class="cv-sheet" @click.stop="">
       <view class="cv-sheet-handle" />
       <visit-followup-date-wheel v-if="sheet == 'followup-date'" :first-day="firstFollowupDay" :selected-day="followupPickerDay" @confirm="chooseNextDate" @cancel="closeSheet" />
-      <view v-if="sheet != 'followup-date'" class="cv-section-title"><text class="cv-heading">{{ sheet == 'contact' ? '新增接待人' : sheetTitle }}</text><button class="cv-remove" :disabled="contactBusy" aria-label="关闭" @click="closeSheet">×</button></view>
+      <view v-if="sheet != 'followup-date'" class="cv-section-title"><text class="cv-heading">{{ sheetTitle }}</text><button class="cv-remove" :disabled="contactBusy" aria-label="关闭" @click="closeSheet">×</button></view>
       <scroll-view v-if="sheet != 'followup-date'" class="cv-sheet-scroll" direction="vertical">
         <template v-if="sheet == 'people'">
           <text class="cv-muted">选择本次实际接待人员，可多选</text>
@@ -134,16 +134,6 @@
           <button v-for="person in contacts" :key="person.id" :class="selected.includes(person.id) ? 'cv-person cv-person-selected' : 'cv-person'" hover-class="sw-pressed" :disabled="busy || person.status != 'ACTIVE'" @click="toggle(person.id)">{{ selected.includes(person.id) ? '✓  ' : '' }}{{ person.name }} · {{ person.role }}</button>
           <button class="cv-text-action" :disabled="busy" @click="manageContacts">＋ 新增接待人</button>
           <button class="cv-complete cv-contact-save" :disabled="busy" @click="closeSheet">确定 · {{ selected.length }}人</button>
-        </template>
-        <template v-else-if="sheet == 'contact'">
-          <text class="cv-label">姓名或称呼 <text class="cv-required">*</text></text><input class="cv-input" id="contactName" @input="editContactName" @blur="blurContactName" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="100" placeholder="如张店长、前台小李" :disabled="contactBusy" />
-          <text class="cv-label cv-input-label">门店角色 <text class="cv-required">*</text></text>
-          <view class="cv-role-options">
-            <button v-for="role in contactRoles" :key="role.code" :class="contactRole == role.code ? 'cv-role-button cv-chip-selected' : 'cv-role-button'" hover-class="sw-pressed" :disabled="contactBusy" @click="chooseRole(role.code)">{{ contactRole == role.code ? '✓ ' : '' }}{{ role.name }}</button>
-          </view>
-          <text class="cv-label cv-input-label">电话 <text class="cv-small">选填</text></text><input class="cv-input" id="contactPhone" @input="editContactPhone" @blur="blurContactPhone" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" type="tel" maxlength="32" placeholder="填写电话号码" :disabled="contactBusy" />
-          <text class="cv-label cv-input-label">微信线索 <text class="cv-small">选填</text></text><input class="cv-input" id="contactWechat" @input="editContactWechat" @blur="blurContactWechat" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="200" placeholder="微信号或其他线索" :disabled="contactBusy" />
-          <text v-if="contactError.length > 0" class="cv-field-error">{{ contactError }}</text><button class="cv-complete cv-contact-save" :loading="contactBusy" :disabled="contactBusy" @click="addContact">保存并选中</button>
         </template>
         <template v-else-if="sheet == 'recording'">
           <text class="cv-label">{{ recordingStatus }}</text><text v-if="rules.automaticRecording && status == 'CHECKED_IN'" class="cv-muted cv-notice">本次拜访自动录音，完成或取消拜访后停止。</text>
@@ -170,6 +160,7 @@
       </view>
       <view class="cv-footer-inner"><button class="cv-cancel" :disabled="busy" @click="confirmCancellation">取消拜访</button><button class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy || !ready || (status == 'CHECKED_IN' && permissionMessage.length > 0)" :loading="busy" @click="completeVisit">{{ busy ? (completionStage.length > 0 ? completionStage : '处理中…') : status == 'CHECKED_IN' ? '完成拜访' : '提交结果' }}</button></view>
     </view>
+    <store-contact-sheet v-if="captureId.length > 0 && !submitted && !cancelled" :key="captureId" :open="ready && sheet == 'contact'" :store-id="storeId" :in-visit="true" :roles="contactRoles" @cancel="closeSheet" @saving="setContactSaving" @saved="contactSaved" />
   </view>
 </template>
 <script setup lang="uts">
@@ -183,7 +174,7 @@ import { appEnvironment } from '../../services/config.uts'
 import { session } from '../../services/session.uts'
 import { invalidateCustomerCache } from '../../services/customer-cache.uts'
 import { readVisitVerification, VisitVerification } from '../../services/visit-verification.uts'
-import { crmCall, crmObject, crmContacts, crmReception, crmMutation, crmContact, crmRecentVisitLocation, CrmVisitLocation, crmLocationEvidence, workFixTimeoutReporter, crmId, crmMessage, crmOwner, crmVisitRecords, crmVisitReason, CrmVisitRecord, CrmContact } from '../../services/crm.uts'
+import { crmCall, crmObject, crmContacts, crmReception, crmContact, crmRecentVisitLocation, CrmVisitLocation, crmLocationEvidence, workFixTimeoutReporter, crmId, crmMessage, crmOwner, crmVisitRecords, crmVisitReason, CrmVisitRecord, CrmContact } from '../../services/crm.uts'
 import { visitCaptureRules, emptyCaptureRules, CaptureRules } from '../../services/visit-policy.uts'
 import { crmEnsureAutomaticRecording, crmResumeAutomaticRecording, crmRefreshRecordingStatus, crmFinishRecording, crmCompleteRecording, crmEndingVisit, crmUploadState } from '../../services/crm-media.uts'
 import { attendance, attendanceClock } from '../../services/attendance.uts'
@@ -217,9 +208,8 @@ const followupDateLabel = computed((): string => hasValidFollowup.value ? fieldw
 const dictionaries = ref<VisitDictionary[]>([]); const fieldErrors = ref<VisitFieldError[]>([]); const validationAttempted = ref(false)
 const historicalLabels = ref<UTSJSONObject>({}); const completionStage = ref(''); const cancelled = computed((): boolean => status.value == 'CANCELLED')
 const requiredPhotos = ref(1); const syncStatus = ref('NONE'); const remoteRecordingTimes = ref<VisitRecordingTime[]>([])
-const sheetKeyboardHeight = ref(0)
 const sheet = ref(''); const sheetTitle = ref(''); const sheetOptions = ref<VisitOption[]>([]); const sheetField = ref(''); const businessIndex = ref(-1)
-const contactName = ref(''); const contactPhone = ref(''); const contactWechat = ref(''); const contactRole = ref(''); const contactError = ref(''); const contactBusy = ref(false)
+const contactBusy = ref(false)
 const selectedOptionCode = computed((): string => {
   if (sheetField.value == 'status') return fieldwork.value.businessStatus
   if (sheetField.value == 'type') return fieldwork.value.businessTypeCode
@@ -305,40 +295,15 @@ function editNote(value: string): void {
 function chooseOutcome(value: string): void { outcome.value = value; saveDraft() }
 function toggle(id: string): void { if (submitted.value || busy.value) return; selected.value = selected.value.includes(id) ? selected.value.filter((v: string): boolean => v != id) : selected.value.concat([id]); saveDraft() }
 function openPeople(): void { if (submitted.value || busy.value) return; sheetTitle.value = '选择接待人'; sheet.value = 'people' }
-function editContactName(event: UniInputEvent): void { contactName.value = event.detail.value }
-function blurContactName(event: UniInputBlurEvent): void { contactName.value = event.detail.value }
-function editContactPhone(event: UniInputEvent): void { contactPhone.value = event.detail.value }
-function blurContactPhone(event: UniInputBlurEvent): void { contactPhone.value = event.detail.value }
-function editContactWechat(event: UniInputEvent): void { contactWechat.value = event.detail.value }
-function blurContactWechat(event: UniInputBlurEvent): void { contactWechat.value = event.detail.value }
 function manageContacts(): void {
   if (submitted.value || busy.value) return
-  saveDraft(); contactError.value = ''; sheet.value = 'contact'
-  // Initialize only on opening. Rebinding value during recording timer updates interrupts an iOS IME.
-  nextTick(() => {
-    if (sheet.value != 'contact') return
-    if (contactName.value.length > 0) uni.getElementById('contactName')?.setAttribute('value', contactName.value)
-    if (contactPhone.value.length > 0) uni.getElementById('contactPhone')?.setAttribute('value', contactPhone.value)
-    if (contactWechat.value.length > 0) uni.getElementById('contactWechat')?.setAttribute('value', contactWechat.value)
-  })
+  saveDraft(); sheet.value = 'contact'
 }
-function chooseRole(code: string): void {
-  if (contactBusy.value) return
-  contactRole.value = code
-  contactError.value = ''
-}
-async function addContact(): Promise<void> {
-  if (contactBusy.value) return
-  if (contactName.value.trim().length == 0) { contactError.value = '请填写姓名或称呼'; return }
-  const role = contactRoles.value.find((item: VisitOption): boolean => item.code == contactRole.value)
-  if (role == null) { contactError.value = '请选择门店角色'; return }
-  contactBusy.value = true; contactError.value = ''; const account = crmOwner()
-  try {
-    const result = await crmMutation('/crm/stores/' + storeId.value + '/contacts', 'POST', { name: contactName.value.trim(), role: role.name, primary: false, phone: contactPhone.value.trim().length > 0 ? contactPhone.value.trim() : null, wechatHint: contactWechat.value.trim().length > 0 ? contactWechat.value.trim() : null } as UTSJSONObject)
-    if (account != crmOwner()) return
-    const person = crmContact(crmObject(result)); contacts.value = contacts.value.filter((c: CrmContact): boolean => c.id != person.id).concat([person]); selected.value = selected.value.filter((id: string): boolean => id != person.id).concat([person.id]);
-    sheet.value = ''; contactName.value = ''; contactPhone.value = ''; contactWechat.value = ''; contactRole.value = ''; saveDraft()
-  } catch (e) { if (account == crmOwner()) contactError.value = crmMessage(e) } finally { contactBusy.value = false }
+function setContactSaving(saving: boolean): void { contactBusy.value = saving }
+function contactSaved(person: CrmContact): void {
+  contacts.value = contacts.value.filter((c: CrmContact): boolean => c.id != person.id).concat([person])
+  selected.value = selected.value.filter((id: string): boolean => id != person.id).concat([person.id])
+  sheet.value = ''; saveDraft()
 }
 function openOptions(field: string, dictionary: string, title: string): void { if (submitted.value || busy.value) return; sheetField.value = field; sheetTitle.value = title; sheetOptions.value = options(dictionary); sheet.value = 'options' }
 function openBusiness(index: number): void { if (submitted.value || busy.value) return; businessIndex.value = index; sheetField.value = 'progress'; sheetTitle.value = '合作进展'; sheetOptions.value = options('CUSTOMER_INTENTION_LEVEL').concat(options('CUSTOMER_COOP_STATUS')); sheet.value = 'options' }
@@ -365,14 +330,10 @@ function chooseNextDate(day: string): void {
   fieldwork.value.nextContactDate = day; sheet.value = ''; saveDraft()
 }
 function clearFollowup(): void { fieldwork.value.nextAction = ''; fieldwork.value.nextContactDate = ''; saveDraft() }
-function onSheetKeyboard(event: UniInputKeyboardHeightChangeEvent): void { sheetKeyboardHeight.value = Math.max(0, event.detail.height) }
 function closeSheet(): void {
   if (contactBusy.value) return
-  if (sheet.value == 'contact') {
-    uni.getElementById('contactName')?.blur(); uni.getElementById('contactPhone')?.blur(); uni.getElementById('contactWechat')?.blur()
-    // Let the native input finish dismissing its keyboard before unmounting it.
-    setTimeout(() => { if (sheet.value == 'contact') { sheetKeyboardHeight.value = 0; sheetTitle.value = '选择接待人'; sheet.value = 'people' } }, 0)
-  } else { sheetKeyboardHeight.value = 0; sheet.value = '' }
+  if (sheet.value == 'contact') { sheetTitle.value = '选择接待人'; sheet.value = 'people' }
+  else sheet.value = ''
 }
 function refreshMedia(): void { try { media.value = crmMedia(captureId.value) } catch (e) { error.value = crmMessage(e) } }
 function focusPhotos(): void { scrollTarget.value = ''; nextTick(() => { scrollTarget.value = 'visit-photos' }) }
@@ -770,8 +731,6 @@ watch((): boolean => session.authenticated, (_authenticated: boolean) => { if (p
 .cv-progress-cooperated { background-color: var(--cv-positive-soft); color: var(--cv-positive); }
 .cv-remove { width: 48px; height: 48px; line-height: 48px; margin: 0; padding: 0; border-width: 0; background-color: transparent; color: var(--sw-muted); font-size: 24px; }
 .cv-no-intention { align-self: flex-start; min-height: 48px; line-height: 24px; margin: 8px 0 0; padding: 12px; border-width: 1px; border-color: var(--sw-border); border-radius: 8px; background-color: var(--sw-surface); color: var(--sw-muted); font-size: 14px; }
-.cv-role-options { flex-direction: row; flex-wrap: wrap; }
-.cv-role-button { min-height: 44px; margin: 8px 8px 0 0; padding: 10px 12px; line-height: 22px; border-width: 1px; border-color: var(--sw-border); border-radius: 8px; background-color: var(--sw-canvas); color: var(--sw-muted); font-size: 15px; }
 .cv-chip-selected { background-color: var(--sw-accent-soft); color: var(--sw-accent); border-color: var(--sw-accent); }
 .cv-detail-row { flex-direction: row; align-items: flex-start; padding: 8px 0; }
 .cv-detail-label { width: 88px; padding-right: 12px; color: var(--sw-muted); font-size: 14px; line-height: 24px; }

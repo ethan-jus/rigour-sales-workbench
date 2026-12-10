@@ -25,6 +25,7 @@
     <text v-if="publicStore && canClaim && claimAvailableAt.length > 0" class="c-muted c-cooldown-until">可再次认领 {{ claimAvailableAt }}（北京时间）</text>
     <text v-if="own && canVisit && !activeVisit && !needsAttendance" class="c-muted">开始拜访需要定位和麦克风权限。录音前请告知在场人员并取得同意。</text>
     <view v-if="own && needsAttendance" class="c-intake-attendance"><text class="c-muted sw-grow">{{ attendance.day == null ? '签到后即可开始拜访' : '当天作业已结束，恢复后可继续拜访' }}</text></view><view class="c-bottom"><view v-if="own && canVisit" class="c-bottom-control"><image v-if="visitPhase.length == 0" class="c-bottom-icon" src="/static/home/visit.svg" @click="visit" /><button :class="busy || loading ? 'c-bottom-button c-visit-disabled' : 'c-bottom-button'" :loading="visitPhase.length > 0" :disabled="busy || loading || (workBlocked && !activeVisit)" @click="visit">{{ visitPhase.length > 0 ? visitPhase : activeVisit ? '继续拜访' : needsAttendance ? attendanceLabel : '开始拜访' }}</button></view><view v-if="own && canProducts" class="c-bottom-control c-bottom-gap"><image class="c-bottom-icon" src="/static/customers/bag-orange.svg" /><button class="c-bottom-button c-bottom-secondary" :disabled="busy || loading || workBlocked" @click="startOrder">下单</button></view><button v-if="publicStore && canClaim" :class="blocked.length > 0 ? 'c-bottom-button c-bottom-claim c-claim-button-disabled' : 'c-bottom-button c-bottom-claim'" :disabled="busy || loading || blocked.length > 0" @click="claim">{{ blocked == '本人冷却中' ? '冷却中，暂不可认领' : blocked.length > 0 ? '暂不可认领' : '认领' }}</button></view></view>
+    <store-contact-sheet v-if="contactOpen && own && canVisit" :open="true" :in-visit="false" :store-id="id" @cancel="closeContact" @saving="setContactSaving" @saved="contactSaved" />
   </view>
 </template>
 <script setup lang="uts">
@@ -100,11 +101,13 @@ async function loadOrders(append: boolean): Promise<void> {
   try { const response = crmObject(await crmCall('/orders/customers/' + id.value + '?unpaid=' + (unpaidOnly.value ? 'true' : 'false') + '&begin=' + (append ? orders.value.length.toString() : '0'))); if (request != orderGeneration) return; const rows = (response['items'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]; const parsed = rows.map((r: UTSJSONObject): WorkbenchRow => parseWorkbenchRow(r)); orders.value = append ? orders.value.concat(parsed) : parsed; orderTotal.value = response.getNumber('total') ?? 0; if (!unpaidOnly.value) { amount.value = '¥' + workbenchMoney(response.getNumber('amount')); unpaid.value = '¥' + workbenchMoney(response.getNumber('unpaid')) } }
   catch (e) { if (request == orderGeneration) orderError.value = crmMessage(e) } finally { if (request == orderGeneration) orderLoading.value = false }
 }
+let contactRequest = 0
 function loadContactInfo(request: number): void {
+  const latest = ++contactRequest; contactsError.value = ''
   crmContacts(id.value).then((contacts) => {
-    if (request != generation) return
+    if (request != generation || latest != contactRequest) return
     people.value = contacts; contactsLoaded.value = true
-  }).catch((e) => { if (request == generation) contactsError.value = e instanceof Error ? e.message : '联系人加载失败，请重试' })
+  }).catch((e) => { if (request == generation && latest == contactRequest) contactsError.value = e instanceof Error ? e.message : '联系人加载失败，请重试' })
   wecomStoreCount(id.value).then((count) => {
     if (request == generation) wecomCount.value = count
   }).catch((e) => { if (request == generation) wecomError.value = e instanceof Error ? e.message : '企微计数加载失败，请重试' })
@@ -179,7 +182,17 @@ function openOrder(orderId: string): void { uni.navigateTo({ url: '/pages/commer
 function editor(mode: string, contact: string = '', method: string = ''): void { uni.navigateTo({ url: '/pages/crm/crm?store=' + id.value + '&editor=' + mode + '&contact=' + contact + '&method=' + method }) }
 function editProfile(): void { editor('profile') }
 function moreActions(): void { const names: string[] = []; const modes: string[] = []; if (canStatus.value) { names.push('经营状态'); modes.push('business') }; if (canRelease.value) { names.push('释放到公海'); modes.push('release') }; uni.showActionSheet({ itemList: names, success: (r) => editor(modes[r.tapIndex]) }) }
-function newContact(): void { editor('create') }
+const contactOpen = ref(false); const contactSaving = ref(false)
+function newContact(): void { if (own.value && canVisit.value) { contactSaving.value = false; contactOpen.value = true } }
+function closeContact(): void { if (!contactSaving.value) contactOpen.value = false }
+function setContactSaving(saving: boolean): void { contactSaving.value = saving }
+function contactSaved(person: CrmContact): void {
+  contactOpen.value = false; contactFilter.value = 'all'
+  people.value = [person].concat(people.value.filter((item: CrmContact): boolean => item.id != person.id))
+  loadContactInfo(generation)
+  uni.showToast({ title: '联系人已保存', icon: 'none' })
+}
+onBackPress((): boolean => { if (!contactOpen.value) return false; closeContact(); return true })
 function linkContact(): void { editor('link') }
 function editContact(person: CrmContact): void { uni.showActionSheet({ itemList: ['编辑联系人', '补充联系方式', '变更记录'], success: (result) => { editor(result.tapIndex == 0 ? 'edit' : result.tapIndex == 1 ? 'method' : 'history', person.id) } }) }
 function verify(person: CrmContact, method: CrmMethod): void { editor('verify', person.id, method.id) }
@@ -292,8 +305,8 @@ function refreshEntry(): void {
   if (due > 0 && due <= Date.now()) reload()
   else prepareEntry()
 }
-function stopEntry(): void { visible = false; entryGeneration++; visitGeneration++; clearInterval(entryTimer); busy.value = false; visitPhase.value = '' }
-onLoad((options) => { admissionNotice.value = options['admitted'] == 'true' ? '门店已加入公海，认领后开始开发' : '';  visitPlanId.value = options['plan'] ?? ''; id.value = options['id'] ?? ''; source.value = options['source'] ?? 'MINE'; relation.value = options['relation'] ?? ''; name.value = options['name'] ?? ''; address.value = options['address'] ?? '' })
+function stopEntry(): void { contactOpen.value = false; visible = false; entryGeneration++; visitGeneration++; clearInterval(entryTimer); busy.value = false; visitPhase.value = '' }
+onLoad((options) => { contactOpen.value = options['addContact'] == 'true'; admissionNotice.value = options['admitted'] == 'true' ? '门店已加入公海，认领后开始开发' : '';  visitPlanId.value = options['plan'] ?? ''; id.value = options['id'] ?? ''; source.value = options['source'] ?? 'MINE'; relation.value = options['relation'] ?? ''; name.value = options['name'] ?? ''; address.value = options['address'] ?? '' })
 onShow(() => { visible = true; owner = crmOwner(); if (owner.length > 0) reload().then(() => { if (visible && takeEnrolledAction('visit:' + id.value)) visit() }); clearInterval(entryTimer); entryTimer = setInterval(refreshEntry, 10000) })
 
 onHide(() => { stopEntry(); generation++; orderGeneration++ })
