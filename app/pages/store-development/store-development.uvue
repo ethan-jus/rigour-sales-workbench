@@ -7,8 +7,9 @@
         <template v-if="selected == null">
           <view class="c-search"><image class="c-icon" src="/static/customers/search.svg" /><input class="c-input" v-model="keyword" placeholder="输入店名或地址" confirm-type="search" :maxlength="100" @confirm="search" /><button class="i-link" :disabled="loading" @click="search">搜索</button></view>
           <view class="sw-between"><text class="i-caption sw-grow" :lines="2">{{ point != null ? point!.address : '请选择地区后搜索，或使用当前位置' }}</text><button class="i-link" :disabled="loading" @click="picking = true">调整位置</button></view>
-          <view class="sw-between"><button class="i-link" @click="areaOpen = !areaOpen">{{ areaLabel }}⌄</button><picker :range="radii" :value="radiusIndex" @change="changeRadius"><view class="c-control"><text class="c-muted">附近 {{ radiusLabel }}⌄</text></view></picker></view>
-          <view v-if="areaOpen" class="i-options"><view class="sw-between"><button class="i-link" @click="areaParent = ''">全部地区</button><button class="i-link" @click="useArea">使用当前地区</button></view><scroll-view style="max-height: 220px" direction="vertical"><view v-for="a in areaOptions" :key="a.code" class="i-option" @click="selectArea(a)"><text class="c-text">{{ a.name }}</text></view></scroll-view></view>
+          <view class="sw-between"><button class="i-link" @click="areaOpen = !areaOpen">{{ areaLabel }}⌄</button><button class="i-link" :disabled="loading" @click="radiusOpen = !radiusOpen">附近 {{ radiusLabel }}⌄</button></view>
+          <work-option-list v-if="radiusOpen" :options="radii" :visible-rows="6" :selected="radiusIndex" @pick="changeRadius" />
+          <view v-if="areaOpen" class="i-options"><view class="sw-between"><button class="i-link" @click="areaParent = ''">全部地区</button><button class="i-link" @click="useArea">使用当前地区</button></view><scroll-view :style="{ height: Math.min(areaOptions.length * 48, 220) + 'px' }" direction="vertical"><view v-for="a in areaOptions" :key="a.code" class="i-option" @click="selectArea(a)"><text class="c-text">{{ a.name }}</text></view></scroll-view></view>
           <view class="sw-between c-section"><text class="i-name">{{ point == null ? '门店搜索结果' : '附近可开发门店' }}</text><text class="i-caption">高德地图</text></view>
           <text v-if="loading" class="i-caption c-section">正在查找门店…</text>
           <view v-for="row in rows" :key="row.poi.id" class="i-row"><text class="i-name">{{ row.poi.name }}</text><text class="i-address">{{ row.poi.address }}</text><view class="sw-between"><view class="sw-row"><text :class="row.state == 'NEW' || row.state == 'REVIEW' ? 'i-tag' : 'i-tag i-tag-blue'">{{ row.label }}</text><text class="i-distance">{{ row.distance }}</text></view><button class="i-action" :disabled="row.state == 'UNAVAILABLE'" @click="open(row)">{{ row.action }}</button></view></view>
@@ -36,7 +37,9 @@ import { IntakePoint, IntakeType, IntakeCandidate, intakeContext, intakeTypes, i
 const keyword = ref(''); const rows = ref<IntakeCandidate[]>([]); const selected = ref<IntakeCandidate | null>(null); const point = ref<IntakePoint | null>(null)
 const loading = ref(false); const busy = ref(false); const error = ref(''); const searched = ref(false); const picking = ref(false)
 const areas = ref<CrmArea[]>([]); const types = ref<IntakeType[]>([]); const areaCode = ref(''); const areaParent = ref(''); const areaOpen = ref(false)
-const radii = ['1公里', '3公里', '5公里']; const radiusIndex = ref(1)
+const radiusOpen = ref(false)
+const distances = [1, 3, 5, 10, 15, 20]
+const radii = distances.map((km: number): string => km.toString() + '公里'); const radiusIndex = ref(1)
 let generation = 0; let account = ''; let initialized = false
 const canReadLeads = computed((): boolean => hasPermission('crm:lead:read'))
 const radiusLabel = computed((): string => radii[radiusIndex.value])
@@ -49,7 +52,7 @@ async function search(): Promise<void> {
   if (loading.value || account != crmOwner()) return
   if (point.value == null && (keyword.value.trim().length == 0 || areaCode.value.length == 0)) { error.value = '请先选择地区并输入店名，或定位附近门店'; return }
   const request = ++generation; loading.value = true; error.value = ''; rows.value = []; searched.value = true
-  try { const result = await intakeDiscover(keyword.value, areaCode.value, point.value, [1000,3000,5000][radiusIndex.value]); if (current(request)) rows.value = result }
+  try { const result = await intakeDiscover(keyword.value, areaCode.value, point.value, distances[radiusIndex.value] * 1000); if (current(request)) rows.value = result }
   catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) loading.value = false }
 }
 async function initialize(): Promise<void> {
@@ -62,7 +65,7 @@ function retry(): void { if (!initialized) initialize(); else search() }
 function picked(p: IntakePoint): void { point.value = p; areaCode.value = p.area; picking.value = false; search() }
 function useArea(): void { if (areaParent.value.length == 0) return; areaCode.value = areaParent.value; areaOpen.value = false; point.value = null; rows.value = []; searched.value = false; if (keyword.value.trim().length > 0) search() }
 function selectArea(a: CrmArea): void { areaParent.value = a.code; if (!areas.value.some((x: CrmArea): boolean => x.parent == a.code)) useArea() }
-function changeRadius(e: UniPickerChangeEvent): void { radiusIndex.value = e.detail.value as number; search() }
+function changeRadius(index: number): void { radiusOpen.value = false; if (loading.value) return; radiusIndex.value = index; search() }
 function open(row: IntakeCandidate): void { if (row.state == 'PUBLIC' || row.state == 'MINE') { openIntakeStore(row.storeId, row.state, false); return }; if (row.state == 'UNAVAILABLE') return; selected.value = row; error.value = ''; uni.setNavigationBarTitle({ title: '核对门店' }) }
 function backToList(): void { selected.value = null; error.value = ''; uni.setNavigationBarTitle({ title: '开发门店' }) }
 function manual(): void { if (!busy.value) intakeManual(selected.value?.poi ?? null) }

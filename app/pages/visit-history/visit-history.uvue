@@ -8,8 +8,9 @@
         </view>
         <view v-if="dateMenu" class="v-menu"><button class="v-menu-button" @click="selectPeriod('year')">本年</button><picker mode="date" fields="month" start="1970-01-01" :end="today" :value="range.from.substring(0,7)" @change="chooseMonth"><view class="v-menu-item"><text class="v-text">选择月份</text></view></picker><picker mode="date" start="1970-01-01" :end="today" :value="range.from" @change="chooseDay"><view class="v-menu-item"><text class="v-text">选择日期</text></view></picker></view>
         <view class="v-stats"><view class="v-stat" @click="metric('all')"><text class="v-stat-label">拜访</text><text class="v-number">{{ visits }}</text></view><view class="v-stat-divider" /><view class="v-stat" @click="metric('effective')"><text class="v-stat-label">有效</text><text class="v-number">{{ effective }}</text></view><view class="v-stat-divider" /><view class="v-stat" @click="metric('first')"><text class="v-stat-label">新增</text><text class="v-number">{{ first }}</text></view></view>
-        <view class="v-search-row"><view class="v-search"><image class="v-icon" src="/static/customers/search.svg" /><input class="v-search-input" v-model="keyword" placeholder="搜索门店" confirm-type="search" @input="searchChanged" @confirm="search" /></view><view class="v-filter-control" @click="chooseFilter"><image class="v-icon" src="/static/customers/filter.svg" /></view></view>
-        <view class="v-filter-row"><view class="v-date" @click="chooseFilter"><text class="v-small">{{ filterLabel }}</text><image class="v-arrow" src="/static/home/chevron-down.svg" /></view><text class="v-small">{{ totalLabel }}</text></view>
+        <view class="v-search-row"><view class="v-search"><image class="v-icon" src="/static/customers/search.svg" /><input class="v-search-input" v-model="keyword" placeholder="搜索门店" confirm-type="search" @input="searchChanged" @confirm="search" /></view><view class="v-filter-control" @click="filterOpen = !filterOpen"><image class="v-icon" src="/static/customers/filter.svg" /></view></view>
+        <view class="v-filter-row"><view class="v-date" @click="filterOpen = !filterOpen"><text class="v-small">{{ filterLabel }}</text><image class="v-arrow" src="/static/home/chevron-down.svg" /></view><text class="v-small">{{ totalLabel }}</text></view>
+        <work-option-list v-if="filterOpen" :options="filterLabels" :selected="filterCodes.indexOf(state)" @pick="selectFilter" />
         <view v-if="error.length > 0" class="v-error"><text class="v-error-text">{{ error }}</text><button class="sw-text-button" @click="reload">重试</button></view>
         <view v-for="row in rows" :key="row.id" class="v-record" hover-class="sw-pressed" @click="openRecord(row)">
           <view class="sw-row">
@@ -66,7 +67,10 @@ function selectPeriod(value: string): void { period.value = value; dateMenu.valu
 function chooseMonth(e: UniPickerChangeEvent): void { month.value = e.detail.value as string; selectPeriod('custom') }
 function chooseDay(e: UniPickerChangeEvent): void { selectedDay.value = e.detail.value as string; selectPeriod('day') }
 function metric(value: string): void { kind.value = value; state.value = 'ALL'; reload() }
-function chooseFilter(): void { uni.showActionSheet({ itemList: ['全部状态','进行中','待提交','核验中','证据不足','处理异常','申诉中','拜访','沟通','有效','未通过','已撤销','已取消'], success: (r) => { const values = ['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','VISITED','COMMUNICATED','EFFECTIVE','INVALID','VOID','CANCELLED']; state.value = values[r.tapIndex]; kind.value = 'all'; reload() } }) }
+const filterOpen = ref(false)
+const filterLabels = ['全部状态','进行中','待提交','核验中','证据不足','处理异常','申诉中','拜访','沟通','有效','未通过','已撤销','已取消']
+const filterCodes = ['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','VISITED','COMMUNICATED','EFFECTIVE','INVALID','VOID','CANCELLED']
+function selectFilter(index: number): void { filterOpen.value = false; state.value = filterCodes[index]; kind.value = 'all'; reload() }
 function search(): void { clearTimeout(searchTimer); reload() }
 function searchChanged(): void { clearTimeout(searchTimer); searchTimer = setTimeout(() => { reload() }, 350) }
 function openRecord(row: VisitBoardRow): void { openVisitBoardRow(row) }

@@ -39,6 +39,27 @@ test('discovery sends GCJ02 coordinates and the selected radius without changing
  assert.match(f.calls[0][0],/longitude=120.1&latitude=30.2&coordinateSystem=GCJ02&radiusMeters=1000/)
  f.respond(()=>({data:{items:[],coordinateSystem:'WGS84'}}));await assert.rejects(()=>f.api.intakeDiscover('店','330105',null,1000))
 })
+test('tapping a nearby option searches with its displayed distance and keeps the selected index', async () => {
+ const source = fs.readFileSync(path.join(__dirname, '../app/pages/store-development/store-development.uvue'), 'utf8')
+ const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+ const calls = []
+ const ctx = {
+   ref: value => ({value}), computed: get => ({get value(){return get()}}),
+   crmOwner: () => 'owner', intakeDiscover: async (...args) => {calls.push(args);return []},
+   onLoad(){}, onShow(){}, onBackPress(){}, onUnload(){}, watch(){},
+ }
+ vm.createContext(ctx)
+ vm.runInContext(ts.transpile(script, {target:ts.ScriptTarget.ES2022}),ctx)
+ vm.runInContext("account = 'owner'; point.value = { longitude: 120, latitude: 30 }",ctx)
+ assert.match(source, /:options="radii"[^>]*@pick="changeRadius"/)
+ for (const [index, km] of [1,3,5,10,15,20].entries()) {
+   vm.runInContext('radiusOpen.value = true; changeRadius('+index+')',ctx)
+   await new Promise(resolve=>setImmediate(resolve))
+   assert.equal(calls.at(-1)[3], km*1000)
+   assert.equal(vm.runInContext('radiusLabel.value',ctx), km+'公里')
+   assert.equal(vm.runInContext('radiusOpen.value',ctx), false)
+ }
+})
 test('Amap admission posts only the POI identity to the existing backend intake rule',async()=>{
  const f=fixture();f.respond(()=>({data:{storeId:'123'}}));assert.equal(await f.api.intakeAdmit('B001'),'123')
  assert.deepEqual(JSON.parse(JSON.stringify(f.calls[0])),['/crm/stores/intake/amap','POST',{poiId:'B001'}])

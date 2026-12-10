@@ -11,7 +11,8 @@
           <view class="statement-date"><image class="statement-icon" src="/static/home/calendar.svg" /><text class="statement-date-text">{{ date }} {{ evidenceTime }}</text></view>
           <text v-if="kind == 'TRACK_GAP'" class="statement-context">检测时该时段未收到连续有效位置。</text>
           <view v-if="history.length > 0" class="statement-history"><text class="statement-section">说明与处理</text><view v-for="event in history" :key="event.id" class="statement-event"><view class="statement-event-heading"><text class="statement-event-title">{{ event.employee ? '我的说明' : '风控反馈' }}</text><text class="statement-muted">{{ event.time }}</text></view><text class="statement-event-note">{{ event.note }}</text></view></view>
-          <template v-if="editing"><view class="statement-reason"><text class="statement-label">原因</text><picker class="statement-picker" :range="reasons" :value="reasonIndex" @change="selectReason"><view class="statement-picker-inner"><text class="statement-picker-text">{{ reasonLabel }}</text><image class="statement-chevron" src="/static/home/chevron-right.svg" /></view></picker></view>
+          <template v-if="editing"><view class="statement-reason"><text class="statement-label">原因</text><view class="statement-picker" @click="reasonOpen = !reasonOpen"><view class="statement-picker-inner"><text class="statement-picker-text">{{ reasonLabel }}</text><image class="statement-chevron" src="/static/home/chevron-right.svg" /></view></view></view>
+          <work-option-list v-if="reasonOpen" :options="reasons" :visible-rows="6" :selected="reasonIndex" @pick="selectReason" />
           <textarea v-model="note" class="statement-input" placeholder="填写实际情况" :maxlength="1900" :disabled="submitting" /><text class="statement-counter">{{ note.length }}/1900</text></template>
           <text v-if="!editing" class="statement-submitted">说明已记录，核查结论以处理结果为准。</text>
         </template>
@@ -56,7 +57,8 @@ async function load(): Promise<void> {
   } catch (e) { if (version == generation && owner == crmOwner()) error.value = crmMessage(e) }
   finally { if (version == generation) loading.value = false }
 }
-function selectReason(event: UniPickerChangeEvent): void { reasonIndex.value = parseInt(event.detail.value as string) }
+const reasonOpen = ref(false)
+function selectReason(index: number): void { reasonIndex.value = index; reasonOpen.value = false }
 async function submit(): Promise<void> {
   if (submitting.value || item.value == null) return
   const owner = crmOwner(); submitting.value = true; error.value = ''
