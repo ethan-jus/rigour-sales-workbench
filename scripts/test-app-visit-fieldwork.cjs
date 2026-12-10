@@ -87,14 +87,30 @@ test('inline receptionist creation stays in place, preserves draft, selects resu
  const storage=new Map(), requests=[];let finish
  const crm={crmOwner:()=> 'tenant:user',crmMessage:e=>e.message,crmObject:r=>r.getJSON('data'),crmContact:r=>({id:r.getString('id'),name:r.getString('name'),role:r.getString('role'),status:'ACTIVE'}),crmMutation:(...args)=>{requests.push(args);return new Promise(resolve=>finish=resolve)}}
  const modules={'../../services/crm.uts':crm,'../../services/visit-fieldwork.uts':form,'../../services/visit-recording-time.uts':recording,'../../services/visit-policy.uts':{emptyCaptureRules:()=>({})},'../../services/session.uts':{session:{authenticated:true}},'../../services/crm-media.uts':{crmMediaOwner:()=> 'tenant:user'},'../../services/crm-departure.uts':{crmDeparture:{}}}
- const source=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
+ const page=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8')
+ const source=page.split('<script setup lang="uts">')[1].split('</script>')[0]
+ const renderRoles=require('vue').compile(page.match(/<view class="cv-role-options">[\s\S]*?<\/view>/)[0],{isCustomElement:tag=>tag==='view'})
  const ctx={exports:{},require:n=>modules[n]??{},ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},onBackPress:()=>{},onLoad:()=>{},onShow:()=>{},onHide:()=>{},onUnload:()=>{},nextTick:f=>f(),setTimeout:f=>f(),uni:{getElementById:()=>null,getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),navigateTo:()=>{throw Error('must stay on visit page')}},Promise,Error,Map}
- vm.runInNewContext(ts.transpileModule(source+'\nexports.api={ready,note,outcome,fieldwork,dictionaries,selected,storeId,captureId,sheet,contactName,contactRole,contactBusy,manageContacts,openPeople,closeSheet,chooseRole,addContact};',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,ctx)
- const a=ctx.exports.api;a.ready.value=true;a.storeId.value='store';a.captureId.value='visit';a.note.value='已写好的沟通内容';a.outcome.value='CONTACTED';a.fieldwork.value=valid();a.dictionaries.value=[...dictionaries,{code:'STORE_CONTACT_ROLE',options:[{code:'MANAGER',name:'店长'}]}]
- a.openPeople();assert.equal(a.sheet.value,'people');a.manageContacts();assert.equal(a.sheet.value,'contact');a.contactName.value='未保存称呼';a.closeSheet();assert.equal(a.sheet.value,'people');a.manageContacts();assert.equal(a.contactName.value,'未保存称呼');a.contactName.value='陈店长';a.chooseRole({detail:{value:0}});assert.equal(a.contactRole.value,'MANAGER')
- const pending=a.addContact();await a.addContact();assert.equal(requests.length,1);assert.equal(a.contactBusy.value,true)
- finish(object({data:{id:'new-person',name:'陈店长',role:'店长'}}));await pending
- assert.deepEqual(plain(a.selected.value),['new-person']);assert.equal(a.note.value,'已写好的沟通内容');assert.equal(a.fieldwork.value.businessTypeCode,'TYPE');assert.equal(a.sheet.value,'');assert.equal(a.contactBusy.value,false)
+ vm.runInNewContext(ts.transpileModule(source+'\nexports.api={ready,note,outcome,fieldwork,dictionaries,selected,storeId,captureId,sheet,contactName,contactRole,contactRoles,contactBusy,manageContacts,openPeople,closeSheet,chooseRole,addContact};',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,ctx)
+ const roles=[{code:'OWNER',name:'老板'},{code:'MANAGER',name:'店长'},{code:'STAFF',name:'店员'},{code:'OTHER',name:'其他'}]
+ const a=ctx.exports.api;a.ready.value=true;a.storeId.value='store';a.captureId.value='visit';a.note.value='已写好的沟通内容';a.outcome.value='CONTACTED';a.fieldwork.value=valid();a.dictionaries.value=[...dictionaries,{code:'STORE_CONTACT_ROLE',options:roles}]
+ a.openPeople();assert.equal(a.sheet.value,'people');a.manageContacts();assert.equal(a.sheet.value,'contact');a.contactName.value='未保存称呼';a.closeSheet();assert.equal(a.sheet.value,'people');a.manageContacts();assert.equal(a.contactName.value,'未保存称呼');
+ const buttons=()=>renderRoles({contactRoles:a.contactRoles.value,contactRole:a.contactRole.value,contactBusy:a.contactBusy.value,chooseRole:a.chooseRole},[]).children[0].children
+ for (const [index,role] of roles.entries()) {
+   if (index > 0) { a.openPeople(); a.manageContacts() }
+   a.contactName.value='接待人'+index
+   buttons()[(index+1)%roles.length].props.onClick()
+   buttons()[index].props.onClick()
+   assert.deepEqual(buttons().map(b=>b.children),roles.map(r=>(r.code===role.code?'✓ ':'')+r.name))
+   assert.equal(a.contactRole.value,role.code)
+   const pending=a.addContact(); await a.addContact()
+   assert.equal(requests.length,index+1);assert.equal(a.contactBusy.value,true)
+   assert.equal(requests[index][2].role,role.name)
+   finish(object({data:{id:'person-'+index,name:a.contactName.value,role:role.name}}));await pending
+   assert.equal(a.selected.value.at(-1),'person-'+index)
+   assert.equal(a.sheet.value,'');assert.equal(a.contactBusy.value,false)
+ }
+ assert.equal(a.note.value,'已写好的沟通内容');assert.equal(a.fieldwork.value.businessTypeCode,'TYPE')
  assert.match([...storage.values()].at(-1),/已写好的沟通内容/)
 })
 

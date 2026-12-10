@@ -1,0 +1,37 @@
+<template>
+  <view class="sw-page i-page">
+    <scroll-view class="sw-grow" direction="vertical"><view class="i-content">
+      <button class="i-link" :disabled="busy" @click="backToList">返回搜索结果</button>
+          <text class="i-tag">{{ selected!.label }}</text><text class="i-title">{{ selected!.poi.name }}</text><text class="i-caption">{{ selected!.distance }}</text>
+          <view class="i-map"><store-location-map :longitude="selected!.poi.longitude" :latitude="selected!.poi.latitude" :selectable="false" /></view>
+          <view class="i-fact"><text class="i-fact-label">门店地址</text><text class="c-text sw-grow">{{ selected!.poi.address }}</text></view><view class="i-fact"><text class="i-fact-label">门店分类</text><text class="c-text sw-grow">{{ typeLabel }}</text></view><view class="i-fact"><text class="i-fact-label">所在地区</text><text class="c-text sw-grow">{{ selectedArea }}</text></view><view v-if="selected!.poi.phone.length > 0" class="i-fact"><text class="i-fact-label">公开电话</text><text class="c-text sw-grow">{{ selected!.poi.phone }}</text></view>
+          <text class="i-caption c-section">资料来源：高德地图</text><button class="i-link" :disabled="busy" @click="manual">资料不符，改为手动填写</button>
+          <view v-if="selected!.state == 'REVIEW'" class="i-notice"><text class="i-notice-text">发现疑似已有门店，请手动提报，由后台核验后处理。</text></view>
+    </view></scroll-view>
+    <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button class="i-link" :disabled="busy" @click="recheck">重新查重</button></view>
+      <view v-if="selected != null" class="i-footer"><text class="i-caption" style="text-align: center; margin-bottom: 8px">入库后需要认领，才能开始拜访</text><button class="i-primary" :disabled="busy || selected!.state == 'UNAVAILABLE'" @click="admit">{{ busy ? '核验并入库…' : selected!.state == 'REVIEW' ? '手动提报核验' : '加入公海' }}</button></view>
+  </view>
+</template>
+<script setup lang="uts">
+import { crmOwner, crmMessage, CrmArea } from '../../services/crm.uts'
+import { IntakeCandidate, IntakeType, intakeDiscover, intakeTypes, intakeManual, intakeAdmit, openIntakeStore } from '../../services/store-intake.uts'
+const props = defineProps<{ item: IntakeCandidate, areas: CrmArea[] }>()
+const emit = defineEmits<{ (event: 'close'): void, (event: 'working', value: boolean): void }>()
+const selected = ref<IntakeCandidate | null>(props.item)
+const busy = ref(false); const error = ref(''); const types = ref<IntakeType[]>([])
+const selectedArea = computed((): string => props.areas.find((a: CrmArea): boolean => a.code == selected.value?.poi.area)?.name ?? selected.value?.poi.area ?? '')
+const typeLabel = computed((): string => { const codes = (selected.value?.poi.type ?? '').split('|').join(';').split(';'); const match = types.value.find((t: IntakeType): boolean => codes.includes(t.code.replace('POI_', ''))); return match?.name ?? '分类待核验' })
+let generation = 0; const account = crmOwner()
+function current(request: number): boolean { return generation == request && account == crmOwner() }
+function setBusy(value: boolean): void { busy.value = value; emit('working', value) }
+function manual(): void { if (!busy.value) intakeManual(selected.value?.poi ?? null) }
+function backToList(): void { emit('close') }
+async function recheck(): Promise<void> { const item = selected.value; if (item == null || busy.value) return; setBusy(true); error.value = ''; const request = generation; try { const result = await intakeDiscover(item.poi.name, item.poi.area, null, 3000); if (!current(request)) return; const found = result.find((r: IntakeCandidate): boolean => r.poi.id == item.poi.id); if (found == null) { error.value = '未找到原高德门店，请返回列表重新查询'; return }; if (found.state == 'PUBLIC' || found.state == 'MINE') { openIntakeStore(found.storeId, found.state, false); backToList() } else { selected.value = found; if (found.state == 'UNAVAILABLE') { error.value = '公司已收录此门店，当前不可重复创建' } } } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) setBusy(false) } }
+async function admit(): Promise<void> { const item = selected.value; if (item == null || busy.value || account != crmOwner()) return; if (item.state == 'REVIEW') { manual(); return }; if (item.state != 'NEW') return; setBusy(true); error.value = ''; const request = generation; try { const id = await intakeAdmit(item.poi.id); if (!current(request)) return; openIntakeStore(id, 'PUBLIC', true); backToList() } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) setBusy(false) } }
+async function loadTypes(): Promise<void> { try { const catalog = await intakeTypes(); if (current(0)) types.value = catalog } catch (_) { /* Classification is rechecked on admission. */ } }
+onMounted(() => { loadTypes() })
+onUnmounted(() => { generation++ })
+</script>
+<style>
+@import '../../styles/store-intake.css';
+</style>

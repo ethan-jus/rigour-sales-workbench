@@ -8,7 +8,8 @@
     <map v-if="consented" :id="mapId" class="route-native" :latitude="initialCenter.latitude" :longitude="initialCenter.longitude" :scale="initialScale" :markers="amapMarkers" :polyline="amapLines" :include-points="initialBounds" :show-location="showCurrent && locationAllowed" :show-scale="true" :enable-poi="true" :enable-rotate="false" @markertap="selectMarker" />
     <!-- #endif -->
     <view v-if="consented && recordedLegs.length > 1" class="route-leg-picker">
-      <picker mode="selector" :range="legChoices" :value="legSelection" @change="selectLeg"><view class="route-leg-face"><text class="route-leg-label">{{ legSelection == 0 ? '查看实采路段（' + recordedLegs.length + '）' : legChoices[legSelection] }}</text><text class="route-leg-chevron">⌄</text></view></picker>
+      <view class="route-leg-face" @click="legOpen = !legOpen"><text class="route-leg-label">{{ legSelection == 0 ? '查看实采路段（' + recordedLegs.length + '）' : legChoices[legSelection] }}</text><text class="route-leg-chevron">⌄</text></view>
+      <work-option-list v-if="legOpen" :options="legChoices" :selected="legSelection" @pick="selectLeg" />
     </view>
     <view v-if="consented" class="route-controls">
       <view class="route-control" :aria-label="fullscreen ? '退出全屏' : '全屏查看地图'" @click="toggleFullscreen">
@@ -203,8 +204,9 @@ function fitOverview(): void {
   legSelection.value = 0
   includeBounds(overviewBounds())
 }
-function selectLeg(event: UniPickerChangeEvent): void {
-  const index = event.detail.value as number
+const legOpen = ref(false)
+function selectLeg(index: number): void {
+  legOpen.value = false
   if (index < 1 || index > recordedLegs.value.length) { fitOverview(); return }
   legSelection.value = index
   includeBounds(boundsOf(recordedLegs.value[index - 1].points))

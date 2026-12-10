@@ -111,12 +111,6 @@
       }
     },
     {
-      "path": "pages/store-development/store-development",
-      "style": {
-        "navigationBarTitleText": "开发门店"
-      }
-    },
-    {
       "path": "pages/store-lead/store-lead",
       "style": {
         "navigationBarTitleText": "手动提报"

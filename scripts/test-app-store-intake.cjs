@@ -39,6 +39,46 @@ test('discovery sends GCJ02 coordinates and the selected radius without changing
  assert.match(f.calls[0][0],/longitude=120.1&latitude=30.2&coordinateSystem=GCJ02&radiusMeters=1000/)
  f.respond(()=>({data:{items:[],coordinateSystem:'WGS84'}}));await assert.rejects(()=>f.api.intakeDiscover('店','330105',null,1000))
 })
+test('public search forwards each radius and hides POIs already shown in the public pool', async () => {
+ const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
+ const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+ const calls = []
+ const ctx = { ref: value => ({value}), computed: get => ({get value(){return get()}}),
+   crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
+   intakeDiscover: async (...args) => { calls.push(args); return [{state:'PUBLIC',storeId:'123',poi:{id:'A'}},{state:'NEW',storeId:'',poi:{id:'B'}}] },
+   onLoad(){}, onShow(){}, onHide(){}, onBackPress(){}, onUnload(){}, watch(){},
+ }
+ vm.createContext(ctx)
+ vm.runInContext(ts.transpile(script, {target:ts.ScriptTarget.ES2022}),ctx)
+ vm.runInContext("visible = true; kind.value = 'PUBLIC'; keyword.value = '球馆'; nearCurrent.value = { gcjLongitude: 120, gcjLatitude: 30 }; rows.value = [{id:'123'}]; load = async () => {}",ctx)
+ for (const [index, km] of [1,3,5,10,15,20].entries()) {
+   vm.runInContext('changeRadius('+index+')',ctx)
+   await new Promise(resolve=>setImmediate(resolve))
+   assert.equal(calls.at(-1)[3],km*1000)
+   assert.equal(vm.runInContext('radiusLabel.value',ctx),km+'公里')
+   assert.equal(vm.runInContext('visibleMapRows.value.map(row=>row.poi.id).join()',ctx),'B')
+ }
+ vm.runInContext("kind.value='MINE'; search()",ctx)
+ assert.equal(calls.length,6)
+
+ const pending = []
+ ctx.crmMessage = error => error.message
+ ctx.intakeDiscover = () => new Promise((resolve,reject) => pending.push({resolve,reject}))
+ vm.runInContext("kind.value='PUBLIC'; keyword.value='旧词'; search(); keyword.value='新词'; search()",ctx)
+ pending[1].resolve([{state:'NEW',poi:{id:'new'}}])
+ pending[0].resolve([{state:'NEW',poi:{id:'old'}}])
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(vm.runInContext('visibleMapRows.value[0].poi.id',ctx),'new')
+ vm.runInContext('search()',ctx)
+ pending[2].reject(new Error('地图暂不可用'))
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(vm.runInContext('mapError.value',ctx),'地图暂不可用')
+ assert.equal(vm.runInContext('rows.value[0].id',ctx),'123')
+ assert.equal(vm.runInContext('mapDone.value',ctx),false)
+ ctx.hasPermission = () => false
+ vm.runInContext('search()',ctx)
+ assert.equal(pending.length,3)
+})
 test('Amap admission posts only the POI identity to the existing backend intake rule',async()=>{
  const f=fixture();f.respond(()=>({data:{storeId:'123'}}));assert.equal(await f.api.intakeAdmit('B001'),'123')
  assert.deepEqual(JSON.parse(JSON.stringify(f.calls[0])),['/crm/stores/intake/amap','POST',{poiId:'B001'}])
@@ -47,13 +87,24 @@ test('Amap admission posts only the POI identity to the existing backend intake 
 test('a server-confirmed sign failure can request review of the existing photo and proposal', async () => {
  const f=fixture()
  const rejected=f.api.parseStoreLead(object({...lead,id:'22',status:'REJECTED',storefrontReviewAvailable:true,hasStorefrontPhoto:true}))
- assert.equal(rejected.statusLabel,'门头未核验通过')
+ assert.equal(rejected.statusLabel,'待补证')
  assert.equal(f.api.parseStoreLead(object({...lead,status:'REJECTED'})).storefrontReviewAvailable,false)
  f.respond(()=>({data:{...lead,id:'22',hasStorefrontPhoto:true}}))
  const result=await f.api.requestStorefrontReview(rejected.id,rejected.revision)
  assert.deepEqual(JSON.parse(JSON.stringify(f.calls)),[['/crm/stores/leads/22/storefront-review','POST',{revision:1}]])
  assert.equal(result.statusLabel,'待审核')
  assert.equal(result.storefrontReviewAvailable,false)
+})
+test('correcting a returned lead retains its id and revision and includes the chosen map identity',async()=>{
+ const f=fixture(), draft={name:'星光球馆',areaCode:'330105',amapPoiId:'B042'}
+ f.respond(()=>({data:{...lead,existingStoreId:'88',existingStoreView:'PUBLIC'}}))
+ const result=await f.api.intakeSubmit(draft,'22',4)
+ assert.equal(f.calls[0][0],'/crm/stores/leads/22')
+ assert.equal(f.calls[0][2].revision,4)
+ assert.equal(f.calls[0][2].proposal.amapPoiId,'B042')
+ assert.equal(result.existingStoreId,'88')
+ assert.equal(result.existingStoreView,'PUBLIC')
+ assert.equal(f.api.parseStoreLead(object(lead)).existingStoreId,'')
 })
 test('manual retry reuses request identity, resubmission preserves revision and a new account gets a new identity',async()=>{
  const f=fixture(),draft={name:'门店',address:'地址',areaCode:'330105',longitude:120.1,latitude:30.2,coordinateSystem:'GCJ02',publicPhone:null,storeTypeCode:'POI_080113'}

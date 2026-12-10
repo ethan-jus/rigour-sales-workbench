@@ -1,0 +1,18 @@
+<template>
+  <scroll-view direction="vertical" class="option-list" :style="{ height: Math.min(options.length, visibleRows ?? 4) * 42 + 'px' }">
+    <view v-for="(label, index) in options" :key="label" class="option-row" hover-class="sw-pressed" @click="emit('pick', index)">
+      <text :class="selected == index ? 'option-selected' : 'option-text'">{{ label }}</text>
+      <text v-if="selected == index" class="option-selected">✓</text>
+    </view>
+  </scroll-view>
+</template>
+<script setup lang="uts">
+defineProps<{ options: string[], selected: number, visibleRows?: number }>()
+const emit = defineEmits<{ (event: 'pick', index: number): void }>()
+</script>
+<style>
+.option-list { background-color: #ffffff; border-radius: 6px; }
+.option-row { height: 42px; flex-direction: row; align-items: center; justify-content: space-between; padding: 0 12px; }
+.option-text { color: #344454; }
+.option-selected { color: #b35222; }
+</style>
