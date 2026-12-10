@@ -39,6 +39,44 @@ test('discovery sends GCJ02 coordinates and the selected radius without changing
  assert.match(f.calls[0][0],/longitude=120.1&latitude=30.2&coordinateSystem=GCJ02&radiusMeters=1000/)
  f.respond(()=>({data:{items:[],coordinateSystem:'WGS84'}}));await assert.rejects(()=>f.api.intakeDiscover('店','330105',null,1000))
 })
+test('public area sheet follows authorized parents, including counties directly under a province', async () => {
+ const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
+ const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+ const bj = {code:'110000',name:'北京市',level:'PROVINCE',parent:''}
+ const east = {code:'110101',name:'东城区',level:'COUNTY',parent:bj.code}
+ const west = {...east,code:'110102',name:'西城区'}
+ const province = {code:'330000',name:'浙江省',level:'PROVINCE',parent:''}
+ const city = {code:'330100',name:'杭州市',level:'PREFECTURE',parent:province.code}
+ const district = {code:'330106',name:'西湖区',level:'COUNTY',parent:city.code}
+ const ctx = { bj, east, west, provinceNode:province, cityNode:city, district, applied:[],
+   ref:value=>({value}), computed:get=>({get value(){return get()}}), crmToday:()=>'', hasPermission:()=>true,
+   crmAreaChildren:(areas,level,parent)=>areas.filter(a=>a.level===level && (!parent || a.parent===parent)),
+   crmPublicAreas:async()=>[bj,east,west], onLoad(){},onShow(){},onHide(){},onUnload(){},onBackPress(){},watch(){} }
+ vm.createContext(ctx)
+ const run = code => vm.runInContext(code,ctx)
+ run(ts.transpile(script,{target:ts.ScriptTarget.ES2022}))
+ run("kind.value='PUBLIC'; search=()=>applied.push(filters()); openArea()")
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(run('areaLabel.value'),'北京市')
+ assert.equal(run('areaOptions.value.map(a=>a.name).join()'),'东城区,西城区')
+ assert.equal(ctx.applied.length,0)
+ run('selectArea(east)')
+ assert.match(ctx.applied.at(-1),/&province=110000&city=&county=110101$/)
+ assert.equal(run('sheet.value'),'')
+ run("openArea(); areaStep.value=0; sheet.value=''")
+ assert.equal(run('areaLabel.value'),'东城区')
+ run('openArea(); selectAllArea()')
+ assert.match(ctx.applied.at(-1),/&province=110000&city=&county=$/)
+ run('areas.value.push(provinceNode,cityNode,district); openArea(); areaStep.value=0; selectArea(provinceNode)')
+ assert.equal(run('areaOptions.value.map(a=>a.name).join()'),'杭州市')
+ run('selectArea(cityNode); selectArea(district)')
+ assert.match(ctx.applied.at(-1),/&province=330000&city=330100&county=330106$/)
+ run('openArea(); areaStep.value=0; selectAllArea()')
+ assert.match(ctx.applied.at(-1),/&province=&city=&county=$/)
+ const overlay = source.indexOf('class="c-area-overlay"')
+ assert.ok(overlay > source.indexOf('</list-view>'))
+ assert.ok(source.indexOf('v-for="(label, index) in radii"') > overlay)
+})
 test('public search forwards each radius and hides POIs already shown in the public pool', async () => {
  const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
  const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
@@ -58,6 +96,20 @@ test('public search forwards each radius and hides POIs already shown in the pub
    assert.equal(vm.runInContext('radiusLabel.value',ctx),km+'公里')
    assert.equal(vm.runInContext('visibleMapRows.value.map(row=>row.poi.id).join()',ctx),'B')
  }
+ const added = []
+ ctx.intakeManual = (_, name) => added.push(name)
+ assert.equal(vm.runInContext('canManual.value',ctx),true)
+ vm.runInContext('manual()',ctx)
+ assert.deepEqual(added,['球馆'])
+ for (const condition of ["loading.value=true", "error.value='获取公海失败'", "mapBusy.value=true", "mapError.value='高德不可用'", "keyword.value='新搜索'"]) {
+   vm.runInContext("loading.value=false; error.value=''; mapBusy.value=false; mapError.value=''; keyword.value='球馆'; "+condition,ctx)
+   assert.equal(vm.runInContext('canManual.value',ctx),false,condition)
+ }
+ vm.runInContext("keyword.value='球馆'; mapRows.value=[]; rows.value=[]",ctx)
+ assert.equal(vm.runInContext('combinedEmpty.value',ctx),true)
+ vm.runInContext("rows.value=[{id:'123'}]",ctx)
+ assert.equal(vm.runInContext('combinedEmpty.value',ctx),false)
+ assert.match(source, /<\/list-view>\s*<view v-if="canManual"[^]*?<button[^>]*@click="manual"[^>]*>手动新增门店<\/button>/)
  vm.runInContext("kind.value='MINE'; search()",ctx)
  assert.equal(calls.length,6)
 

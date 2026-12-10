@@ -256,15 +256,25 @@ function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
 
   }
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-detail/customer-detail.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-  const exports = '\nexports.view={busy,loading,visitPhase,needsAttendance,detail,activeVisit,resumeVisit,visits,error,blocked,claimAvailableAt,claimMessage,publicStore}; exports.contactState=()=>({contactsLoaded:contactsLoaded.value,contactsError:contactsError.value,wecomError:wecomError.value,wecomCount:wecomCount.value}); exports.claim=claim; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; detail.value={ownershipId:"owned",ownerEmployeeId:"employee",longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
+  const exports = '\nexports.view={busy,loading,visitPhase,needsAttendance,detail,activeVisit,resumeVisit,visits,error,blocked,claimAvailableAt,claimMessage,publicStore}; exports.contactForm={newContact,closeContact,contactSaved,contactOpen,contactSaving,contactFilter,people}; exports.contactState=()=>({contactsLoaded:contactsLoaded.value,contactsError:contactsError.value,wecomError:wecomError.value,wecomCount:wecomCount.value}); exports.claim=claim; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; detail.value={ownershipId:"owned",ownerEmployeeId:"employee",longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
   const ctx = { exports:{}, require:n=>modules[n], origin, policy, ref, computed, watch, Error, setInterval:()=>1,clearInterval:()=>{},
-    onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,
-    uni:{getAppAuthorizeSetting:()=>({locationAuthorized:"authorized"}),showModal:o=>modals.push(o),navigateTo:o=>navigations.push(o)} }
+    onBackPress:f=>hooks.back=f,onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,
+    uni:{showToast:()=>{},getAppAuthorizeSetting:()=>({locationAuthorized:"authorized"}),showModal:o=>modals.push(o),navigateTo:o=>navigations.push(o)} }
   vm.runInNewContext(ts.transpileModule(source+exports,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
   ctx.exports.ready()
   return {...ctx.exports,session,hooks,modals,navigations,diagnostics,starts,checks,locationCalls,origin,policy,returns,claims,invalidations,setStore:s=>store=s,setDay:d=>day=d,
     captureReads,setRecords:r=>records=r,setCaptureRead:f=>captureRead=f,setPrepared:p=>prepared=p,setPolicyLoad:f=>policyLoad=f,setLocate:f=>locate=f,setStart:f=>start=f}
 }
+
+test('store detail opens the inline contact sheet, cancels in place and shows the saved contact',async()=>{
+  const f=visitEntryFixture(), form=f.contactForm
+  form.newContact();assert.equal(form.contactOpen.value,true);assert.equal(f.navigations.length,0)
+  form.contactSaving.value=true;assert.equal(f.hooks.back(),true);assert.equal(form.contactOpen.value,true)
+  form.contactSaving.value=false;f.hooks.back();assert.equal(form.contactOpen.value,false)
+  form.newContact();form.contactFilter.value='wecom';form.contactSaved({id:'new',name:'张店长'})
+  assert.equal(form.contactOpen.value,false);assert.equal(form.contactFilter.value,'all')
+  assert.equal(form.people.value[0].id,'new');assert.equal(f.navigations.length,0)
+})
 
 test('visit click immediately locks, shows progress, coalesces clicks and keeps lock until navigation completes',async()=>{
   const f=visitEntryFixture();let finish
