@@ -2,6 +2,7 @@ import { recordWorkDiagnostic } from './work-diagnostics.uts'
 import { session } from './session.uts'
 import { requestApi, apiErrorMessage } from './api.uts'
 import { requestSalesApi } from './sales-profile.uts'
+import { routeDistance } from './track-motion.uts'
 import { requestDeviceLocation, DeviceLocation } from './location.uts'
 import { readCustomerSnapshot, refreshCustomerSnapshot, invalidateCustomerCache } from './customer-cache.uts'
 
@@ -242,9 +243,23 @@ export function workFixTimeoutReporter(action: string, context: UTSJSONObject): 
     recordWorkDiagnostic(action, 'FIX_REJECTED', summary)
   }
 }
-export async function crmLocationEvidence(maximumAccuracy: number | null = null, accuracyTimeoutMs: number = 12000, onTimeout: ((summary: UTSJSONObject) => void) | null = null): Promise<CrmVisitLocation> {
+export async function crmLocationEvidence(maximumAccuracy: number | null = null, accuracyTimeoutMs: number = 12000, onTimeout: ((summary: UTSJSONObject) => void) | null = null, store: CrmStore | null = null, radius: number = 0, indoor: boolean = false): Promise<CrmVisitLocation> {
+  const deadline = Date.now() + Math.max(15000, accuracyTimeoutMs)
+  const first = await singleLocationEvidence(maximumAccuracy, accuracyTimeoutMs, onTimeout, 0, indoor)
+  if (store == null || store.longitude == null || store.latitude == null || store.coordinateSystem != 'GCJ02') return first
+  const accuracy = first.location.getNumber('accuracyMeters')!
+  const distance = routeDistance(first.location.getNumber('latitude')!, first.location.getNumber('longitude')!, store.latitude!, store.longitude!)
+  if ((accuracy <= 30 && Math.abs(distance - radius) > accuracy) || deadline - Date.now() < 500) return first
+  try {
+    const next = await singleLocationEvidence(maximumAccuracy, 3000, null, Math.min(deadline, Date.now() + 3000), indoor)
+    if (first.owner != crmOwner()) throw new Error('账号已变更，请重新进入作业')
+    if (next.observedAt > first.observedAt && next.location.getNumber('accuracyMeters')! <= accuracy) return next
+  } catch (e) { if (first.owner != crmOwner()) throw e }
+  return first
+}
+async function singleLocationEvidence(maximumAccuracy: number | null, accuracyTimeoutMs: number, onTimeout: ((summary: UTSJSONObject) => void) | null, deadlineMs: number, indoor: boolean): Promise<CrmVisitLocation> {
   const owner = crmOwner()
-  const point = await new Promise<DeviceLocation>((resolve, reject) => { requestDeviceLocation(resolve, (message) => reject(new Error(message)), accuracyTimeoutMs, maximumAccuracy, onTimeout) })
+  const point = await new Promise<DeviceLocation>((resolve, reject) => { requestDeviceLocation(resolve, (message) => reject(new Error(message)), accuracyTimeoutMs, maximumAccuracy, onTimeout, deadlineMs, indoor) })
   if (owner.length == 0 || owner != crmOwner()) throw new Error('账号已变更，请重新进入作业')
   if (point.accuracy == null || point.accuracy! <= 0) throw new Error('未取得定位精度，请重新定位')
   if (maximumAccuracy != null && point.accuracy! > maximumAccuracy!) throw new Error('定位误差超过 ' + maximumAccuracy!.toString() + ' 米，请重新定位')

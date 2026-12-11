@@ -329,8 +329,28 @@ export function crmQueueUpload(capture: string, owner: string = crmMediaOwner())
 }
 function endingKey(owner: string, capture: string): string { return 'rigour.crm.ending.v1.' + encodeURIComponent(owner) + '.' + capture }
 export function crmEndingVisit(capture: string): boolean { return uni.getStorageSync(endingKey(crmMediaOwner(), capture)) == '1' }
+function pauseKey(owner: string, capture: string): string { return 'rigour.crm.pause.v1.' + encodeURIComponent(owner) + '.' + capture }
+export function crmUserPaused(capture: string): boolean { return uni.getStorageSync(pauseKey(crmMediaOwner(), capture)) == '1' }
+export function crmPauseVisitRecording(capture: string): void {
+  const owner = crmMediaOwner()
+  if (owner.length == 0 || crmRecorder.owner != owner || crmRecorder.captureId != capture || crmRecorder.phase != 'recording') return
+  uni.setStorageSync(pauseKey(owner,capture), '1')
+  crmRecorder.mediaRevision++
+  crmStopRecording()
+  recordWorkDiagnostic('RECORDING','STOPPED',{ visitId: capture, reason: 'USER_PAUSE' } as UTSJSONObject)
+}
+export function crmContinueVisitRecording(capture: string): void {
+  const owner = crmMediaOwner()
+  if (!crmUserPaused(capture) || owner.length == 0 || crmEndingVisit(capture)) return
+  if (crmRecording()) throw new Error('上一段录音正在保存，请稍后继续')
+  uni.removeStorageSync(pauseKey(owner,capture))
+  try { crmStartRecording(capture, true) }
+  catch (e) { uni.setStorageSync(pauseKey(owner,capture),'1'); throw e }
+  finally { crmRecorder.mediaRevision++ }
+  recordWorkDiagnostic('RECORDING','RECOVERED',{ visitId: capture, reason: 'USER_RESUME' } as UTSJSONObject)
+}
 function canContinueRecording(capture: string, owner: string): boolean {
-  return automaticCapture == capture && automaticOwner == owner && owner == crmMediaOwner() && !crmEndingVisit(capture)
+  return automaticCapture == capture && automaticOwner == owner && owner == crmMediaOwner() && !crmEndingVisit(capture) && !crmUserPaused(capture)
 }
 function scheduleSegment(capture: string, owner: string, attempt: number, delay: number): void {
   if (segmentPending || !canContinueRecording(capture, owner)) return
@@ -424,6 +444,7 @@ function associateRecording(clip: SavedClip, owner: string, capture: string): vo
   if (owner == crmMediaOwner()) recordWorkDiagnostic('RECORDING', 'SAVED', { visitId: capture, operationId: clip.id, durationMs: clip.activeDurationEstimateMs } as UTSJSONObject)
 }
 export function crmStartRecording(capture: string, automatic: boolean = false): void {
+  if (crmUserPaused(capture)) throw new Error('录音已暂停，请点击继续录音')
   if (crmRecording()) throw new Error('请先停止并保存当前录音')
   if (crmRecorder.phase == 'saved' && !indexed) throw new Error('上一段录音尚未关联，请先重试保存 / 关联录音')
   const owner = crmMediaOwner()
@@ -458,7 +479,7 @@ function startSegment(capture: string, owner: string, continuationAttempt: numbe
   }, 1000)
 }
 export function crmEnsureAutomaticRecording(capture: string): void {
-  if (crmEndingVisit(capture)) return
+  if (crmEndingVisit(capture) || crmUserPaused(capture)) return
   if (crmRecording()) {
     if (crmRecorder.captureId != capture || crmRecorder.owner != crmMediaOwner()) throw new Error('另一段录音尚未保存')
     recorder?.refresh?.(); return
@@ -484,6 +505,7 @@ export function crmRetryRecording(): void {
 }
 export function crmResumeAutomaticRecording(capture: string): void {
   uni.removeStorageSync(endingKey(crmMediaOwner(), capture))
+  if (crmUserPaused(capture)) return
   if (crmRecorder.captureId == capture && crmRecording()) { crmRetryRecording(); return }
   crmStartRecording(capture, true)
 }
@@ -507,7 +529,7 @@ export async function crmFinishRecording(capture: string): Promise<void> {
     }, 100)
   })
 }
-export function crmCompleteRecording(capture: string): void { uni.removeStorageSync(endingKey(crmMediaOwner(), capture)); crmQueueUpload(capture) }
+export function crmCompleteRecording(capture: string): void { uni.removeStorageSync(pauseKey(crmMediaOwner(),capture)); crmRecorder.mediaRevision++; uni.removeStorageSync(endingKey(crmMediaOwner(), capture)); crmQueueUpload(capture) }
 function recoverUploadQueue(): void {
   const owner = crmMediaOwner(); if (owner.length == 0) return
   try {

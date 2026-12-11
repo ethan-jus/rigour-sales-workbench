@@ -26,6 +26,14 @@ export async function readVisitRecordingCheck(capture: string): Promise<VisitRec
   if (data.getString('evidenceStatus') == 'PENDING') reasons.push('录音仍在等待上传或核验，可稍后刷新。')
   return { duration: recordingClock(verified!), required: recordingClock(minimum! * 1000), detail: reasons.join('') } as VisitRecordingCheck
 }
+export async function readTranscriptProgress(capture: string): Promise<string> {
+  const data = crmObject(await crmCall('/sales/me/visits/' + encodeURIComponent(capture) + '/recording-analysis/progress'))
+  const total = data.getNumber('total')
+  if (total == null) throw new Error('暂未取得转写进度')
+  if (total == 0) return '暂无转写任务'
+  const failed = data.getNumber('failed') ?? 0
+  return '已完成 ' + (data.getNumber('completed') ?? 0).toString() + '/' + total!.toString() + ' 段' + (failed > 0 ? '，' + failed.toString() + ' 段需重试' : '')
+}
 export type VisitAppeal = { id: string, status: string, reason: string, decision: string, note: string, time: string }
 export type VisitVerification = { state: string, label: string, reason: string, revision: number, canAppeal: boolean, appeals: VisitAppeal[] }
 export function verificationLabel(state: string): string {

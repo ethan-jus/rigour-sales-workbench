@@ -1,7 +1,7 @@
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), ts = require('typescript'), vm = require('node:vm')
 function fixture(platform = 'APP', permission = true, enabled = true) {
   let now = 100000, legacyRequests = 0
-  const requests = [], stopped = [], accepted = [], failures = [], summaries = []
+  const indoor = [], requests = [], stopped = [], accepted = [], failures = [], summaries = []
   const active = [true]
   const source = fs.readFileSync('app/services/location.uts', 'utf8').split('\n').filter(line => {
     const directive = line.match(/^\s*\/\/ #(ifdef|ifndef) (.+)$/)
@@ -9,10 +9,10 @@ function fixture(platform = 'APP', permission = true, enabled = true) {
     if (/^\s*\/\/ #endif/.test(line)) { active.pop(); return false }
     return active.at(-1)
   }).join('\n')
-  const native = { systemLocationEnabled: () => enabled, startFreshLocation: (key, point, fail) => requests.push({ key, point, fail }), stopFreshLocation: key => stopped.push(key), recentBackgroundLocation: () => ({ longitude: 113.616995, latitude: 23.285770, accuracy: 30, observedAt: now - 1000 }) }
+  const native = { systemLocationEnabled: () => enabled, startIndoorLocation:(key,point)=>indoor.push(point), startFreshLocation: (key, point, fail) => requests.push({ key, point, fail }), stopFreshLocation: key => stopped.push(key), recentBackgroundLocation: () => ({ longitude: 113.616995, latitude: 23.285770, accuracy: 30, observedAt: now - 1000 }) }
   const context = { exports: {}, require: () => native, Date: { now: () => now }, setTimeout, clearTimeout, uni: { getLocation: () => legacyRequests++, requestSystemPermission: o => o.success({grantedList: permission ? o.permissions : []}), getSystemSetting: () => ({ locationEnabled: enabled }), getAppAuthorizeSetting: () => ({ locationAuthorized: 'authorized' }) } }
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
-  return { requests, stopped, accepted, failures, summaries, advance: ms => now += ms, legacyRequests: () => legacyRequests, request: (maximum = 50) => context.exports.requestDeviceLocation(p => accepted.push(p), m => failures.push(m), 3000, maximum, data => summaries.push(data)), sample: (i, age = 0, accuracy = 30) => requests[i].point(113.617138, 23.286655, accuracy, now - age) }
+  return { indoor, requests, stopped, accepted, failures, summaries, advance: ms => now += ms, legacyRequests: () => legacyRequests, request: (maximum = 50, useIndoor = false) => context.exports.requestDeviceLocation(p => accepted.push(p), m => failures.push(m), 3000, maximum, data => summaries.push(data),0,useIndoor), sample: (i, age = 0, accuracy = 30) => requests[i].point(113.617138, 23.286655, accuracy, now - age) }
 }
 test('an action waits for a new native sample and never accepts the shared or OS cache', context => {
   context.mock.timers.enable({ apis: ['setTimeout'] })
@@ -82,4 +82,14 @@ test('disabled system location and native failures stop without falling back to 
  const disabled=fixture('APP',true,false);disabled.request();assert.equal(disabled.requests.length,0);assert.equal(disabled.accepted.length,0);assert.match(disabled.failures[0],/打开/)
  const f=fixture();f.request();f.requests[0].fail('定位权限已撤销');f.sample(0)
  assert.equal(f.accepted.length,0);assert.equal(f.failures.length,1);assert.equal(f.stopped.length,1)
+})
+
+test('Android indoor fallback preserves the SDK coordinate system and must pass the same freshness and accuracy checks', context => {
+  context.mock.timers.enable({apis:['setTimeout']})
+  const f=fixture('APP-ANDROID');f.request(50,true)
+  const point=f.indoor[0];point(116,39,10,99999,'GCJ02');point(116,39,101,100000,'GCJ02')
+  assert.equal(f.accepted.length,0)
+  point(116,39,30,100000,'GCJ02');f.sample(0)
+  assert.equal(f.accepted.length,1);assert.equal(f.accepted[0].coordinateSystem,'GCJ02')
+  assert.equal(f.stopped.length,1)
 })

@@ -16,7 +16,7 @@ function fixture(storage=new Map()) {
   '../../services/visit-policy.uts':{emptyCaptureRules:()=>({maximumLocationAccuracyMeters:100})},
   '../../services/session.uts':{session:{authenticated:true}},'../../services/api.uts':{apiErrorMessage:code=>code},
   '../../services/customer-cache.uts':{invalidateCustomerCache:()=>events.push('invalidate')},'../../services/config.uts':{appEnvironment:{environment:'test'}}}
- const ctx={exports:{},require:n=>modules[n]??{},ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},nextTick:f=>f(),onBackPress:()=>{},onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,Promise,Error,Map,Date,console,setInterval,clearInterval,uni:{getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),showToast:v=>events.push(v.title),navigateBack:()=>events.push('back')}}
+ const ctx={exports:{},require:n=>modules[n]??{},ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},nextTick:f=>f(),onBackPress:()=>{},onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,Promise,Error,Map,Date,console,setInterval,clearInterval,uni:{getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),showToast:v=>events.push(v.title),navigateBack:()=>events.push('back'),redirectTo:({url})=>events.push(url)}}
  const source=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
    + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings };'
    + '\nexports.followup = { openFollowupDate, closeSheet, firstFollowupDay, followupPickerDay, followupDateLabel, chooseNextDate, clearFollowup };'
@@ -73,7 +73,7 @@ test('complete checks photos and location before stopping recording, then submit
  const f=fixture();let finish,photos;f.delayFinish(()=>new Promise(r=>finish=r));f.delayPhotos(()=>new Promise(r=>photos=r))
  const pending=f.a.completeVisit();await f.a.completeVisit();assert.deepEqual(f.events,['photos']);assert.equal(f.calls.length,0)
  photos();await flush();assert.deepEqual(f.events,['photos','locate','stop']);assert.equal(f.calls.length,0);finish();await flush();assert.equal(f.calls.length,1);assert.equal(f.calls[0].url,'/sales/me/visits/capture/complete');assert.equal(f.calls[0].body.checkout.location.longitude,120.1)
- f.calls[0].resolve({});await pending;assert.equal(f.a.status.value,'CHECKED_OUT');assert.equal(f.a.busy.value,false);assert.equal(f.events.filter(v=>v==='back').length,1);assert.ok(f.events.includes('queue'))
+ f.calls[0].resolve({});await pending;assert.equal(f.a.status.value,'CHECKED_OUT');assert.equal(f.a.busy.value,false);assert.equal(f.events.filter(v=>v.startsWith('/pages/visit-verification/visit-verification?') && v.endsWith('&submitted=1')).length,1);assert.ok(f.events.includes('queue'))
 })
 test('uncertain completion reconciles server state then replaces its old checkout fix and mutation identity',async()=>{
  const f=fixture();const pending=f.a.completeVisit();await flush();const old=f.calls[0].body;f.calls[0].reject(Error('网络中断'));await pending

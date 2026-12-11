@@ -1,1 +1,6 @@
-{"minSdkVersion":"21"}
+{
+  "minSdkVersion": "21",
+  "dependencies": [
+    "com.amap.api:3dmap-location-search:11.2.100_loc11.2.100_sea9.8.1"
+  ]
+}

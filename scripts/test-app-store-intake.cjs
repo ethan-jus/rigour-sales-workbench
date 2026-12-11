@@ -13,7 +13,7 @@ function fixture(module='store-intake'){
  const call=async(...args)=>{calls.push(args);return object(await handler(...args))}
  const modules={
  './field-media-upload.uts':{uploadFieldFile:call},
- './crm.uts':{crmCall:call,crmMutation:call,crmObject:r=>r.data,crmId:()=>String(++sequence),crmOwner:()=>owner},
+ './crm.uts':{crmTime:v=>v?'12-20 14:00':'暂无',crmCall:call,crmMutation:call,crmObject:r=>r.data,crmId:()=>String(++sequence),crmOwner:()=>owner},
  './customer-cache.uts':{invalidateCustomerCache:()=>invalidations++},
  './location.uts':{requestDeviceLocation:success=>gps.push(success)},
  './customer-nearby.uts':{nearbyDistanceText:d=>d==null?'':d+'米'},
@@ -32,6 +32,20 @@ test('discovery preserves server classification and rejects unknown state, missi
  assert.equal(row.state,state);assert.equal(row.poi.phone,'');assert.equal(row.distance,'25米')
  }
  for(const row of [{poi,state:'FUTURE'},{poi,state:'MINE'},{poi:{...poi,longitude:null},state:'NEW'}])assert.throws(()=>f.api.parseIntakeCandidate(object(row)))
+})
+test('held company and map matches explain the same ownership, protection and due date',async()=>{
+ const f=fixture()
+ for(const [ownership,label] of [
+  [{ownerName:'王明',deadlineAt:'2099-12-20T06:00:00Z'},'私海 · 负责人：王明\n预计掉落：12-20 14:00'],
+  [{ownerName:'王明',deadlineAt:'2020-12-20T06:00:00Z'},'私海 · 负责人：王明\n保护已于 12-20 14:00 到期，待核验回公海'],
+  [{ownerCode:'E12',holdReason:'VISIT_IN_PROGRESS'},'私海 · 负责人：工号 E12\n拜访进行中，暂停掉落'],
+  [null,'私海 · 负责人：待核实\n预计掉落：时间待核实']
+ ]){
+  const candidate=f.api.parseIntakeCandidate(object({poi,state:'HELD',ownership}))
+  assert.equal(candidate.label,label);assert.equal(candidate.action,'')
+  f.respond(()=>({data:[{...poi,state:'HELD',ownership}]}))
+  assert.equal((await f.api.intakeCompanySearch('店','330105',1,true))[0].label,label)
+ }
 })
 test('discovery sends GCJ02 coordinates and the selected radius without changing location values',async()=>{
  const f=fixture();f.respond(()=>({data:{items:[{poi,state:'NEW'}],coordinateSystem:'GCJ02'}}))
@@ -83,12 +97,13 @@ test('public search forwards each radius and hides POIs already shown in the pub
  const calls = []
  const ctx = { ref: value => ({value}), computed: get => ({get value(){return get()}}),
    crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
+   intakeCompanySearch: async () => [{state:'PUBLIC',storeId:'123',name:'球馆',area:'110101',address:'街1号',poiId:'A'}],
    intakeDiscover: async (...args) => { calls.push(args); return [{state:'PUBLIC',storeId:'123',poi:{id:'A'}},{state:'NEW',storeId:'',poi:{id:'B'}}] },
    onLoad(){}, onShow(){}, onHide(){}, onBackPress(){}, onUnload(){}, watch(){},
  }
  vm.createContext(ctx)
  vm.runInContext(ts.transpile(script, {target:ts.ScriptTarget.ES2022}),ctx)
- vm.runInContext("visible = true; kind.value = 'PUBLIC'; keyword.value = '球馆'; nearCurrent.value = { gcjLongitude: 120, gcjLatitude: 30 }; rows.value = [{id:'123'}]; load = async () => {}",ctx)
+ vm.runInContext("visible = true; kind.value = 'PUBLIC'; keyword.value = '球馆'; submittedTerm.value = '球馆'; nearCurrent.value = { gcjLongitude: 120, gcjLatitude: 30 }; rows.value = [{id:'123'}]; load = async () => {}",ctx)
  for (const [index, km] of [1,3,5,10,15,20].entries()) {
    vm.runInContext('changeRadius('+index+')',ctx)
    await new Promise(resolve=>setImmediate(resolve))
@@ -98,25 +113,31 @@ test('public search forwards each radius and hides POIs already shown in the pub
  }
  const added = []
  ctx.intakeManual = (_, name) => added.push(name)
+ assert.equal(vm.runInContext('canManual.value',ctx),false)
+ vm.runInContext("companyRows.value=[]; mapRows.value=[{poi:{name:'球馆（东城店）'}}]",ctx)
  assert.equal(vm.runInContext('canManual.value',ctx),true)
- vm.runInContext('manual()',ctx)
+ assert.equal(vm.runInContext('combinedEmpty.value',ctx),false)
+ vm.runInContext("mapRows.value=[{poi:{name:'球 馆'}}]",ctx)
+ assert.equal(vm.runInContext('canManual.value',ctx),false)
+ vm.runInContext("companyRows.value=[]; mapRows.value=[]; manual()",ctx)
  assert.deepEqual(added,['球馆'])
- for (const condition of ["loading.value=true", "error.value='获取公海失败'", "mapBusy.value=true", "mapError.value='高德不可用'", "keyword.value='新搜索'"]) {
-   vm.runInContext("loading.value=false; error.value=''; mapBusy.value=false; mapError.value=''; keyword.value='球馆'; "+condition,ctx)
+ for (const condition of ["companyBusy.value=true", "companyError.value='名录查询失败'", "mapBusy.value=true", "mapError.value='地图不可用'", "keyword.value='新搜索'"]) {
+   vm.runInContext("companyBusy.value=false; companyError.value=''; mapBusy.value=false; mapError.value=''; keyword.value='球馆';"+condition,ctx)
    assert.equal(vm.runInContext('canManual.value',ctx),false,condition)
  }
- vm.runInContext("keyword.value='球馆'; mapRows.value=[]; rows.value=[]",ctx)
- assert.equal(vm.runInContext('combinedEmpty.value',ctx),true)
- vm.runInContext("rows.value=[{id:'123'}]",ctx)
+ vm.runInContext("keyword.value='球馆'; companyRows.value=[{state:'HELD',storeId:'',poiId:'',name:'球馆',area:'',address:''}]",ctx)
  assert.equal(vm.runInContext('combinedEmpty.value',ctx),false)
- assert.match(source, /<\/list-view>\s*<view v-if="canManual"[^]*?<button[^>]*@click="manual"[^>]*>手动新增门店<\/button>/)
+ vm.runInContext("keyword.value=''; clearMap()",ctx)
+ assert.equal(vm.runInContext('canManual.value',ctx),false)
+ const afterList = source.slice(source.indexOf('</list-view>'))
+ assert.match(afterList,/v-if="combinedEmpty"[^]*?v-if="canManual"[^]*?新增门店/)
  vm.runInContext("kind.value='MINE'; search()",ctx)
  assert.equal(calls.length,6)
 
  const pending = []
  ctx.crmMessage = error => error.message
  ctx.intakeDiscover = () => new Promise((resolve,reject) => pending.push({resolve,reject}))
- vm.runInContext("kind.value='PUBLIC'; keyword.value='旧词'; search(); keyword.value='新词'; search()",ctx)
+ vm.runInContext("kind.value='PUBLIC'; keyword.value='旧词'; submitSearch(); keyword.value='新词'; submitSearch()",ctx)
  pending[1].resolve([{state:'NEW',poi:{id:'new'}}])
  pending[0].resolve([{state:'NEW',poi:{id:'old'}}])
  await new Promise(resolve=>setImmediate(resolve))
@@ -130,6 +151,31 @@ test('public search forwards each radius and hides POIs already shown in the pub
  ctx.hasPermission = () => false
  vm.runInContext('search()',ctx)
  assert.equal(pending.length,3)
+})
+test('a map result opens for review while the directory is pending and yields to a duplicate', async () => {
+ const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
+ const detail = fs.readFileSync(path.join(__dirname, '../app/components/pool-poi-detail/pool-poi-detail.uvue'), 'utf8')
+ const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+ const poi = {id:'B',name:'金源棋牌台球',address:'花城街道商业街19号',area:'440114'}
+ const row = {poi,state:'NEW',action:'加入公海',storeId:''}
+ const notices = []
+ const ctx = {ref:value=>({value}), computed:get=>({get value(){return get()}}), crmToday:()=>'', crmOwner:()=>'qa',
+   hasPermission:()=>true, row, uni:{showToast:({title})=>notices.push(title)},
+   intakeCompanySearch:async()=>[{poiId:poi.id,storeId:'',state:'HELD'}],
+   onLoad(){},onShow(){},onHide(){},onUnload(){},onBackPress(){},watch(){}}
+ vm.createContext(ctx)
+ const run = code => vm.runInContext(code,ctx)
+ run(ts.transpile(script,{target:ts.ScriptTarget.ES2022}))
+ run("kind.value='PUBLIC'; keyword.value='金源'; mapTerm.value='金源'; mapDone.value=true; mapRows.value=[row]; selectPoi(row)")
+ assert.equal(run('detailPoi.value.poi.id'),'B')
+ assert.equal(run('companyDone.value'),false)
+ await run('moreCompany()')
+ assert.equal(run('detailPoi.value'),null)
+ assert.match(notices.pop(),/公司名录/)
+ run("keyword.value='其他门店'; selectPoi(row)")
+ assert.match(notices.pop(),/请先点搜索/)
+ assert.match(source.split('type="map-poi"')[1].split('<text')[0], /@click="selectPoi\(candidate\)"/)
+ assert.match(detail,/!props\.directoryReady[^\n]*?return/)
 })
 test('Amap admission posts only the POI identity to the existing backend intake rule',async()=>{
  const f=fixture();f.respond(()=>({data:{storeId:'123'}}));assert.equal(await f.api.intakeAdmit('B001'),'123')
@@ -213,4 +259,43 @@ test('attendance return uses the existing detail with plan context, clears only 
  f.api.returnToVisitStore();assert.match(f.navigation[1].url,/customer-detail\?id=123&source=MINE&plan=plan-1$/);assert.equal(f.api.visitReturnReady(),true)
  f.navigation[1].success({});assert.equal(f.api.visitReturnReady(),false)
  f.api.signInForStore('123','门店','');f.owner('other');f.api.returnToVisitStore();assert.equal(f.navigation.length,3);assert.equal(f.api.visitReturn.store,'')
+})
+
+test('a report searches its written name in its selected district even with an existing map pin', async () => {
+ const source = fs.readFileSync(path.join(__dirname,'../app/components/intake-location-picker/intake-location-picker.uvue'),'utf8')
+ const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'')
+ const calls = [], start = []
+ const ctx = {defineProps:()=>({storeName:'瑞盖成都分公司',area:'510108',initial:{longitude:116,latitude:39}}),
+   defineEmits:()=>()=>{},ref:value=>({value}),crmOwner:()=>'owner',
+   intakeDiscover:async(...args)=>{calls.push(args);return []},onMounted:fn=>start.push(fn),onUnmounted(){}}
+ vm.createContext(ctx)
+ vm.runInContext(ts.transpile(script,{target:ts.ScriptTarget.ES2022}),ctx)
+ start[0]()
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.deepEqual(calls[0].slice(0,3),['瑞盖成都分公司','510108',null])
+ const f=fixture()
+ f.respond(()=>({data:{items:[],coordinateSystem:'GCJ02'}}))
+ await f.api.intakeDiscover(...calls[0])
+ assert.doesNotMatch(f.calls[0][0],/longitude|latitude|radiusMeters/)
+})
+
+test('dragging to another map point confirms the latest resolved address, including after an out-of-order lookup',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../app/components/intake-location-picker/intake-location-picker.uvue'),'utf8')
+ const script=source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'')
+ const saved=[],pending=[]
+ const ctx={defineProps:()=>({area:'110101',storeName:'金源',initial:{longitude:116.4,latitude:39.9,address:'原门牌'}}),
+   defineEmits:()=>(event,p)=>saved.push([event,p]),ref:value=>({value}),crmOwner:()=>'qa',
+   intakeResolve:(longitude,latitude)=>new Promise(resolve=>pending.push(address=>resolve({longitude,latitude,address,area:'110101'}))),
+   onMounted(){},onUnmounted(){}}
+ vm.createContext(ctx)
+ const run=code=>vm.runInContext(code,ctx)
+ run(ts.transpile(script,{target:ts.ScriptTarget.ES2022}))
+ run('setMoving(true); confirm()')
+ assert.equal(saved.length,0)
+ await Promise.resolve(run('setMoving(false); void pick(116.42,39.91); void pick(116.43,39.92); confirm()'))
+ assert.equal(saved.length,0)
+ pending[1]('新门牌');pending[0]('旧门牌')
+ await new Promise(resolve=>setImmediate(resolve))
+ run('confirm()')
+ assert.deepEqual(saved,[['selected',{longitude:116.43,latitude:39.92,address:'新门牌',area:'110101'}]])
 })

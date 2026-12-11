@@ -64,7 +64,9 @@ test('revoking access while overview is hidden clears the previously rendered cu
 })
 test('customer tabs stay available from visit selection and direct entry while order drilldowns keep their header', async () => {
   const page = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
-  assert.match(page, /<view v-if="showCustomerTabs" class="c-tabs">/)
+  const routes = JSON.parse(fs.readFileSync(path.join(__dirname, '../app/pages.json'), 'utf8')).pages
+  assert.equal(routes.find(route => route.path === 'pages/customer-list/customer-list').style.navigationStyle, 'custom')
+  assert.match(page, /<view v-if="showCustomerTabs" class="customer-tabs">/)
   const f = fixture('customer-list', true)
   f.session.permissions.push('order:read')
   const assertTabs = expected => assert.equal(f.view.showCustomerTabs.value, expected, f.view.kind.value)
@@ -259,7 +261,7 @@ function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
   const exports = '\nexports.view={busy,loading,visitPhase,needsAttendance,detail,activeVisit,resumeVisit,visits,error,blocked,claimAvailableAt,claimMessage,publicStore}; exports.contactForm={newContact,closeContact,contactSaved,contactOpen,contactSaving,contactFilter,people}; exports.contactState=()=>({contactsLoaded:contactsLoaded.value,contactsError:contactsError.value,wecomError:wecomError.value,wecomCount:wecomCount.value}); exports.claim=claim; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; detail.value={ownershipId:"owned",ownerEmployeeId:"employee",longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
   const ctx = { exports:{}, require:n=>modules[n], origin, policy, ref, computed, watch, Error, setInterval:()=>1,clearInterval:()=>{},
     onBackPress:f=>hooks.back=f,onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,
-    uni:{showToast:()=>{},getAppAuthorizeSetting:()=>({locationAuthorized:"authorized"}),showModal:o=>modals.push(o),navigateTo:o=>navigations.push(o)} }
+    uni:{getStorageSync:()=>null,setStorageSync:()=>{},showToast:()=>{},getAppAuthorizeSetting:()=>({locationAuthorized:"authorized"}),showModal:o=>modals.push(o),navigateTo:o=>navigations.push(o)} }
   vm.runInNewContext(ts.transpileModule(source+exports,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
   ctx.exports.ready()
   return {...ctx.exports,session,hooks,modals,navigations,diagnostics,starts,checks,locationCalls,origin,policy,returns,claims,invalidations,setStore:s=>store=s,setDay:d=>day=d,
@@ -300,19 +302,26 @@ test('outdated or missing local store coordinates and radius never prevent autho
 test('only a server outside-radius response shows the arrival retry prompt',async()=>{
  const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})
  const pending=f.visit();await flush()
- assert.equal(f.locationCalls.length,1);assert.equal(f.starts.length,1);assert.equal(f.modals[0].content,'请到店后再开始拜访')
- assert.equal(f.modals[0].cancelText,'已到店');assert.equal(f.view.busy.value,true)
+ assert.equal(f.locationCalls.length,1);assert.equal(f.starts.length,1);assert.equal(f.modals[0].content,'不在门店拜访范围内，请到店后再试。')
+ assert.equal(f.modals[0].cancelText,'重新定位');assert.equal(f.view.busy.value,true)
  await f.visit();assert.equal(f.starts.length,1);f.modals[0].success({confirm:true});await pending
 })
 test('地下门店精度不足后可以现场重试，第二次取得新坐标才发起拜访',async()=>{
  const f=visitEntryFixture()
  f.setLocate(async (_accuracy,_timeout,onTimeout)=>{onTimeout({reason:'ACCURACY'});throw Error('本次定位最佳精度约 125 米，要求 50 米以内。')})
  const pending=f.visit();await flush()
- assert.equal(f.starts.length,0);assert.equal(f.modals[0].confirmText,'重新定位')
+ assert.equal(f.starts.length,0);assert.equal(f.modals[0].confirmText,'用高德重试');assert.equal(f.modals[0].content,'定位不够准确，请重新定位。')
  assert.equal(f.modals[0].showCancel,true)
  f.setLocate(async()=>{});f.modals[0].success({confirm:true,cancel:false});await flush()
  assert.equal(f.locationCalls.length,2);assert.equal(f.locationCalls[1][1],30000);assert.equal(f.starts.length,1)
  f.navigations[0].success({});await pending
+})
+test('no fresh fix explains location failure and never submits a visit',async()=>{
+ const f=visitEntryFixture()
+ f.setLocate(async (_accuracy,_timeout,onTimeout)=>{onTimeout({reason:'TIMEOUT'});throw Error('定位超时')})
+ const pending=f.visit();await flush()
+ assert.equal(f.modals[0].content,'无法获取当前位置，请重新定位。')
+ assert.equal(f.starts.length,0);f.modals[0].success({cancel:true,confirm:false});await pending
 })
 test('each arrival tap takes another fresh fix before submitting another server decision request',async()=>{
  const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})

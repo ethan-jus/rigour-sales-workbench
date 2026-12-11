@@ -205,9 +205,14 @@ async function visit(): Promise<void> {
   const version = ++visitGeneration; const account = crmOwner()
   const current = (): boolean => visible && version == visitGeneration && account == crmOwner()
   let refreshLocation = false
+  let indoor = false
+  // #ifdef APP-ANDROID
+  const indoorConsentKey = 'rigour.visit.amap-location.v1|' + account
+  indoor = uni.getStorageSync(indoorConsentKey) == true
+  // #endif
   try {
     while (current()) {
-      const attemptStartedAt = Date.now(); let located = false; let fixTimedOut = false
+      const attemptStartedAt = Date.now(); let located = false; let fixTimedOut = false; let lowAccuracy = false
       const action = activeVisit.value ? 'VISIT_CONTINUE' : refreshLocation ? 'VISIT_ARRIVED' : 'VISIT_START'
       const entry = { storeId: id.value, visitId: resumeVisit.value?.captureId, requestedAt: attemptStartedAt } as UTSJSONObject
       recordWorkDiagnostic(action, 'STARTED', entry)
@@ -234,9 +239,9 @@ async function visit(): Promise<void> {
           located = true; visitPhase.value = refreshLocation ? '更新位置…' : '获取位置…'
           const reportTimeout = workFixTimeoutReporter(action, entry)
           prepared = await crmLocationEvidence(maximumAccuracy, refreshLocation ? 30000 : 12000, (summary: UTSJSONObject) => {
-            fixTimedOut = true
+            fixTimedOut = true; lowAccuracy = summary['reason'] == 'ACCURACY'
             reportTimeout(summary)
-          }); if (!current()) return
+          }, latest, policy.radiusMeters, indoor); if (!current()) return
           validateLocationAccuracy(prepared.location.getNumber('accuracyMeters'), rules.maximumLocationAccuracyMeters)
           // Only the server compares against the current store coordinates and visit radius.
           visitPhase.value = '检查麦克风权限…'
@@ -271,8 +276,20 @@ async function visit(): Promise<void> {
         }
         const outside = message == apiErrorMessage('CRM_STORE_VISIT_OUTSIDE_RADIUS', 409)
         if (outside && appEnvironment.environment == 'development') console.log('[DEV VISIT ENTRY] outsidePromptMs=' + (Date.now() - attemptStartedAt).toString() + ' located=' + located.toString())
-        const retry = await new Promise<boolean>((resolve) => { uni.showModal({ title: '拜访提示', content: message, cancelText: fixTimedOut ? '稍后' : '已到店', confirmText: fixTimedOut ? '重新定位' : '知道了', showCancel: outside || fixTimedOut, success: (r) => resolve(fixTimedOut ? r.confirm : outside && r.cancel), fail: (_) => resolve(false) }) })
+        const inaccurate = lowAccuracy || message.includes('定位精度') || message.includes('定位误差')
+        const noFix = fixTimedOut || message.includes('无法获取新位置') || message.includes('定位已过期') || message.includes('坐标转换未完成')
+        const retryFix = inaccurate || noFix
+        let prompt = outside ? '不在门店拜访范围内，请到店后再试。' : message
+        if (retryFix) prompt = inaccurate ? '定位不够准确，请重新定位。' : '无法获取当前位置，请重新定位。'
+        let retryLabel = '重新定位'
+        // #ifdef APP-ANDROID
+        if (retryFix && !indoor) retryLabel = '用高德重试'
+        // #endif
+        const retry = await new Promise<boolean>((resolve) => { uni.showModal({ title: '拜访提示', content: prompt, cancelText: outside ? '重新定位' : '稍后', confirmText: retryFix ? retryLabel : '知道了', showCancel: outside || retryFix, success: (r) => resolve(retryFix ? r.confirm : outside && r.cancel), fail: (_) => resolve(false) }) })
         if (!retry || !current()) return
+        // #ifdef APP-ANDROID
+        if (retryFix && !indoor) { indoor = true; uni.setStorageSync(indoorConsentKey, true) }
+        // #endif
         refreshLocation = true
       }
     }

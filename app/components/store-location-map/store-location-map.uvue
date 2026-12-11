@@ -1,12 +1,13 @@
 <template>
   <view class="store-map">
     <!-- #ifdef APP-ANDROID || APP-IOS -->
-    <amap v-if="consented" class="store-map-native" :longitude="longitude" :latitude="latitude" :scale="17" :markers="markers" :show-location="false" :enable-rotate="false" :enable-poi="true" @tap="pick" />
+    <amap v-if="consented" id="store-position-map" class="store-map-native" :longitude="longitude" :latitude="latitude" :scale="scale" :markers="markers" :show-location="false" :enable-rotate="false" :enable-poi="true" @tap="pick" @regionchange="regionChanged" />
     <!-- #endif -->
     <!-- #ifdef APP-HARMONY -->
-    <map v-if="consented" class="store-map-native" :longitude="longitude" :latitude="latitude" :scale="17" :markers="markers" :show-location="false" :enable-rotate="false" :enable-poi="true" @tap="pick" />
+    <map v-if="consented" id="store-position-map" class="store-map-native" :longitude="longitude" :latitude="latitude" :scale="scale" :markers="markers" :show-location="false" :enable-rotate="false" :enable-poi="true" @tap="pick" @regionchange="regionChanged" />
     <!-- #endif -->
     <!-- #ifdef APP -->
+    <image v-if="selectable && consented" class="store-center-pin" src="/static/customers/store-pin.png" />
     <view v-if="!consented" class="store-map-consent"><text class="store-map-copy">{{ provider }}用于展示和选择门店位置。</text><text class="store-map-policy" @click="privacy">{{ provider }}隐私政策</text><button class="store-map-enable" @click="agree">同意并查看地图</button></view>
     <!-- #endif -->
     <!-- #ifndef APP -->
@@ -23,6 +24,8 @@ import { openSchema } from '../../uni_modules/uts-openSchema'
 // #ifdef APP-HARMONY
 type AmapMarker = Marker
 type AmapAnchor = Anchor
+type AmapLocationObject = LocationObject
+const mapComponent = getCurrentInstance()!.proxy!
 const provider = '腾讯地图'
 const consentPrefix = 'rigour.tencent-map.consent.v1|'
 const policy = 'https://lbs.qq.com/userAgreements/agreements/privacy'
@@ -31,12 +34,13 @@ const policy = 'https://lbs.qq.com/userAgreements/agreements/privacy'
 const provider = '高德地图'
 const consentPrefix = 'rigour.amap.consent.v1|'
 const policy = 'https://lbs.amap.com/pages/privacy/'
-import { AmapMarker, AmapAnchor } from '../../uni_modules/uni-map-amap/utssdk/interface.uts'
-import { UniMapTapEvent } from '../../uni_modules/uni-map-amap/components/amap/global.uts'
+import { AmapMarker, AmapAnchor, AmapLocationObject, MapContextFail, MapContextGetCenterLocationOptions } from '../../uni_modules/uni-map-amap/utssdk/interface.uts'
+import { createAmapContext } from '../../uni_modules/uni-map-amap'
+import { UniMapTapEvent, UniMapRegionChangeEvent } from '../../uni_modules/uni-map-amap/components/amap/global.uts'
 // #endif
-type StoreMapProps = { longitude: number, latitude: number, selectable: boolean }
-const props = defineProps<StoreMapProps>()
-const emit = defineEmits<{ (event: 'pick', longitude: number, latitude: number): void }>()
+type StoreMapProps = { longitude: number, latitude: number, selectable: boolean, scale?: number }
+const props = withDefaults(defineProps<StoreMapProps>(), { scale: 17 })
+const emit = defineEmits<{ (event: 'pick', longitude: number, latitude: number): void; (event: 'moving', active: boolean): void; (event: 'pickError'): void }>()
 // #ifdef APP
 const consented = ref(false)
 function key(): string { return consentPrefix + appEnvironment.environment + '|' + appEnvironment.gatewayOrigin + '|' + session.tenantId + '|' + session.userId }
@@ -44,13 +48,31 @@ function readConsent(): void { consented.value = session.authenticated && uni.ge
 function agree(): void { if (!session.authenticated) return; uni.setStorageSync(key(), true); consented.value = true }
 function privacy(): void { openSchema(policy) }
 function pick(event: UniMapTapEvent): void { const point = event.detail; if (props.selectable && point?.longitude != null && point?.latitude != null) emit('pick', point!.longitude!, point!.latitude!) }
-const markers = computed((): AmapMarker[] => [{ id: 1, longitude: props.longitude, latitude: props.latitude, iconPath: '/static/customers/store-pin.png', width: 30, height: 38, anchor: { x: 0.5, y: 1 } as AmapAnchor } as AmapMarker])
+function regionChanged(event: UniMapRegionChangeEvent): void {
+  if (!props.selectable) return
+  if (event.type == 'begin') { emit('moving', true); return }
+  if (event.type != 'end') return
+  if (event.causedBy != 'drag' && event.causedBy != 'scale') { emit('moving', false); return }
+  // #ifdef APP-ANDROID || APP-IOS
+  const ctx = createAmapContext('store-position-map', null)
+  // #endif
+  // #ifdef APP-HARMONY
+  const ctx = uni.createMapContext('store-position-map', mapComponent)
+  // #endif
+  if (ctx == null) { emit('moving', false); emit('pickError'); return }
+  ctx.getCenterLocation({
+    success: (center: AmapLocationObject) => { emit('moving', false); emit('pick', center.longitude, center.latitude) },
+    fail: (_error: MapContextFail) => { emit('moving', false); emit('pickError') }
+  } as MapContextGetCenterLocationOptions)
+}
+const markers = computed((): AmapMarker[] => props.selectable ? [] as AmapMarker[] : [{ id: 1, longitude: props.longitude, latitude: props.latitude, iconPath: '/static/customers/store-pin.png', width: 30, height: 38, anchor: { x: 0.5, y: 1 } as AmapAnchor } as AmapMarker])
 onMounted(readConsent)
 watch((): string => session.tenantId + ':' + session.userId + ':' + session.authenticated.toString(), (_value: string) => readConsent())
 // #endif
 </script>
 <style>
-.store-map { width: 100%; height: 100%; }
+.store-center-pin { position: absolute; left: 50%; top: 50%; margin-left: -15px; margin-top: -38px; width: 30px; height: 38px; pointer-events: none; }
+.store-map { position: relative; width: 100%; height: 100%; }
 .store-map-native { width: 100%; height: 100%; }
 .store-map-consent { flex: 1; align-items: center; justify-content: center; padding: 12px; }
 .store-map-copy { color: #687483; font-size: 12px; line-height: 20px; text-align: center; }

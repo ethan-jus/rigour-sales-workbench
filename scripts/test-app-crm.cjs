@@ -14,7 +14,7 @@ function object(value) {
   return result
 }
 const plain = value => JSON.parse(JSON.stringify(value))
-function fixture(storage = new Map(), date = Date) {
+function fixture(storage = new Map(), date = Date, fixes = []) {
   const requests = [], locations = [], diagnostics = [], session = { authenticated: true, tenantId: 'tenant', userId: 'user', revision: 1, permissions: [] }
   let handler = () => ({ code: 'OK', data: {} })
   const apiErrorMessage = code => code === 'SALES_VISIT_NOT_FOUND' ? '拜访记录不存在' : code === 'SALES_WORK_DAY_NOT_FOUND' ? '当天尚未上班签到' : code
@@ -26,15 +26,42 @@ function fixture(storage = new Map(), date = Date) {
       Promise.resolve().then(() => handler(url, method, body)).then(result => success(object(result)), e => fail(e.message))
     } },
     './sales-profile.uts': { requestSalesApi: (_url, success) => success(object({ data: {} })) },
-    './location.uts': { requestDeviceLocation: success => { locations.push(true); success({ longitude: 120, latitude: 30, accuracy: 12, coordinateSystem: 'WGS84', requestedAt: Date.now(), observedAt: Date.now(), receivedAt: Date.now() }) } },
+    './track-motion.uts': { routeDistance: (lat, lng, slat, slng) => Math.hypot(lat-slat, lng-slng)*111000 },
+    './location.uts': { requestDeviceLocation: (success, fail) => {
+      locations.push(true)
+      const point = fixes.shift()
+      if (point instanceof Error) return fail(point.message)
+      success({ longitude: 120, latitude: 30, accuracy: 12, coordinateSystem: 'WGS84',
+        requestedAt: Date.now(), observedAt: Date.now(), receivedAt: Date.now(), ...point })
+    } },
   }
   const source = fs.readFileSync(path.join(__dirname, '../app/services/crm.uts'), 'utf8')
   const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
   const ctx = { exports: {}, require: name => modules[name], JSON: { parse: text => object(JSON.parse(text)), stringify: JSON.stringify }, uni: { getStorageSync: key => storage.get(key) ?? '', setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key) }, Error }
   ctx.Date = date
+  // Native UTSJSONObject literals expose typed getters even when built inside the module.
+  vm.runInNewContext("Object.defineProperty(Object.prototype,'getNumber',{value(key){return typeof this[key]==='number'?this[key]:null}})", ctx)
   vm.runInNewContext(compiled, ctx)
   return { crm: ctx.exports, requests, locations, diagnostics, session, storage, respond: next => { handler = next }, apiErrorMessage }
 }
+test('edge or noisy fixes get one fresh sample; the most precise fix wins even if it is farther from the store', async () => {
+  const stamp = Date.now() - 300
+  const point = (accuracy, lat, offset) => ({accuracy, latitude:lat, requestedAt:stamp, observedAt:stamp+offset})
+  const store = {longitude:120, latitude:30, coordinateSystem:'GCJ02'}
+  for (const [fixes, accuracy, attempts] of [
+    [[point(12,30,100)],12,1],
+    [[point(40,30,100),point(9,30.005,200)],9,2],
+    [[point(12,30.0009,100),point(18,30,200)],12,2],
+    [[point(40,30,100),new Error('取点超时')],40,2],
+  ]) {
+    const f = fixture(new Map(), Date, fixes)
+    f.respond((_url,_method,body)=>({data:{longitude:body.longitude,latitude:body.latitude,coordinateSystem:'GCJ02'}}))
+    const location = await f.crm.crmLocationEvidence(100,12000,null,store,100)
+    assert.equal(location.location.accuracyMeters,accuracy)
+    assert.equal(f.locations.length,attempts)
+    if (accuracy === 9) assert.equal(location.location.latitude,30.005)
+  }
+})
 test('empty or invalid deadlines do not crash native rendering when switching pools', () => {
   class AndroidDate extends Date {
     static parse(value) { if (!value || value === 'invalid') throw new Error('native date parse'); return Date.parse(value) }
@@ -268,6 +295,39 @@ test('recording completed after an account switch stays with its original owner'
   assert.equal(f.media.crmMedia('capture').recordings.length, 0)
   f.session.userId = 'one'; assert.equal(f.media.crmMedia('capture').recordings[0].clip.id, 'clip-one')
   assert.equal(f.media.crmRecorder.mediaRevision, 1)
+})
+test('a deliberate pause saves its clip, survives reopening and isolates the next visit and account', async () => {
+  const f = mediaFixture()
+  f.failedUpload(true)
+  f.media.crmStartRecording('visit', true)
+  f.media.crmPauseVisitRecording('visit')
+  assert.equal(f.media.crmUserPaused('visit'), true)
+  f.saveRecording()
+  f.finishIndex([f.clip])
+  f.media.crmEnsureAutomaticRecording('visit')
+  assert.equal(f.starts.length, 1)
+  const reopened = mediaFixture(f.storage)
+  reopened.media.crmEnsureAutomaticRecording('visit')
+  assert.equal(reopened.starts.length, 0)
+  assert.equal(reopened.media.crmMedia('visit').recordings.length, 1)
+  assert.equal(reopened.media.crmUserPaused('other-visit'), false)
+  reopened.session.userId = 'other'
+  assert.equal(reopened.media.crmUserPaused('visit'), false)
+  reopened.session.userId = 'one'
+  reopened.media.crmContinueVisitRecording('visit')
+  reopened.media.crmContinueVisitRecording('visit')
+  assert.equal(reopened.starts.length, 1)
+  assert.equal(reopened.media.crmUserPaused('visit'), false)
+  const paused = mediaFixture(f.storage)
+  paused.media.crmStartRecording('second', true)
+  paused.media.crmPauseVisitRecording('second')
+  paused.saveRecording()
+  paused.finishIndex([paused.clip])
+  await paused.media.crmFinishRecording('second')
+  paused.media.crmContinueVisitRecording('second')
+  assert.equal(paused.starts.length, 1)
+  paused.media.crmCompleteRecording('second')
+  assert.equal(paused.media.crmUserPaused('second'), false)
 })
 test('failed recording association blocks new recordings and preserves the saved file for retry', () => {
   const f = mediaFixture(); f.media.crmStartRecording('capture'); f.saveRecording(); f.finishIndex([])

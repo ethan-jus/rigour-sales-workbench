@@ -1,6 +1,6 @@
 <template>
   <view class="sw-page i-page">
-    <intake-location-picker v-if="picking" :initial="point" :area="area" @selected="picked" @close="picking = false" />
+    <intake-location-picker v-if="picking" :initial="point" :area="area" :store-name="name" @selected="picked" @close="picking = false" />
     <template v-else-if="choice.length > 0">
       <view class="i-content"><view class="sw-between"><text class="i-name">{{ choice == 'area' ? '选择地区' : '选择门店分类' }}</text><button class="i-link" @click="choice = ''">返回</button></view><input v-model="choiceKeyword" class="i-field" placeholder="搜索名称" /><button v-if="choiceParent.length > 0" class="i-link" @click="choiceParent = ''; choiceKeyword = ''">返回全部</button></view>
       <scroll-view class="sw-grow" direction="vertical"><view class="i-content"><view v-for="option in choiceOptions" :key="option.code" class="i-option" @click="choose(option)"><text class="c-text">{{ option.name }}</text></view><text v-if="choiceOptions.length == 0" class="i-caption">没有匹配选项</text></view></scroll-view>
@@ -59,6 +59,7 @@
               <text class="lead-photo-caption">添加照片</text>
               <button class="lead-photo-hit" aria-label="添加门头照片" :disabled="busy || choosingPhoto" hover-class="lead-hit-pressed" @click="openPhotoMenu" />
             </view>
+            <text class="lead-photo-caption">正面拍全招牌，让店名、分店名清晰可读。门牌不同的分店请填完整地址。</text>
             <text v-if="photoError.length > 0" class="lead-photo-error">{{ photoError }}</text>
           </view>
           <view v-if="lead?.status == 'REJECTED'" class="i-notice"><text class="i-notice-text">退回原因：{{ lead!.reason }}</text></view>
@@ -179,7 +180,7 @@ async function load(): Promise<void> {
 }
 function openChoice(kind: string): void { if (busy.value) return; error.value = ''; choice.value = kind; choiceParent.value = ''; choiceKeyword.value = '' }
 function choose(option: Choice): void { const hasChildren = options.value.some((o: Choice): boolean => o.parent == option.code); if (hasChildren) { choiceParent.value = option.code; choiceKeyword.value = ''; return }; if (choice.value == 'area') { if (area.value != option.code) point.value = null; area.value = option.code } else type.value = option.code; choice.value = '' }
-function picked(p: IntakePoint): void { point.value = p; area.value = p.area; if (p.poiId != null) { name.value = p.poiName ?? name.value; address.value = p.address } else if (address.value.trim().length == 0) address.value = p.address; picking.value = false }
+function picked(p: IntakePoint): void { const previousAddress = point.value?.address ?? ''; point.value = p; area.value = p.area; if (p.poiId != null) { name.value = p.poiName ?? name.value; address.value = p.address } else if (address.value.trim().length == 0 || address.value == previousAddress) address.value = p.address; picking.value = false }
 function openLocation(): void { if (busy.value) return; if (area.value.length == 0) { error.value = '请先选择所在地区'; return }; choice.value = ''; picking.value = true }
 async function edit(): Promise<void> { const row = lead.value; if (row == null || row.status != 'REJECTED' || busy.value) return; busy.value = true; error.value = ''; const request = generation; try { const p = row.coordinateSystem == 'GCJ02' ? { longitude: row.longitude, latitude: row.latitude, area: row.area, address: row.address } as IntakePoint : await intakeResolve(row.longitude, row.latitude, row.coordinateSystem); if (!current(request)) return; point.value = p; editing.value = true; uni.setNavigationBarTitle({ title: '修改门店提报' }); loadSavedPhoto() } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) busy.value = false } }
 async function submit(): Promise<void> {

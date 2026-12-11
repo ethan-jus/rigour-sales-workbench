@@ -1,4 +1,4 @@
-import { crmCall, crmObject, crmMutation, crmId, crmOwner, CrmArea } from './crm.uts'
+import { crmCall, crmObject, crmMutation, crmId, crmOwner, crmTime, CrmArea } from './crm.uts'
 import { invalidateCustomerCache } from './customer-cache.uts'
 import { requestDeviceLocation, DeviceLocation } from './location.uts'
 import { uploadFieldFile } from './field-media-upload.uts'
@@ -9,6 +9,51 @@ export type IntakeContext = { areas: CrmArea[], reason: string }
 export type IntakePoint = { poiId?: string, poiName?: string, longitude: number, latitude: number, area: string, address: string }
 export type IntakePoi = { id: string, name: string, address: string, phone: string, type: string, area: string, longitude: number, latitude: number }
 export type IntakeCandidate = { poi: IntakePoi, state: string, storeId: string, label: string, action: string, distance: string }
+export type CompanyMatch = { label: string, name: string, address: string, area: string, state: string, storeId: string, poiId: string }
+export function intakeStatus(state: string): string {
+  if (state == 'PUBLIC') return '无人跟进'
+  if (state == 'MINE') return '你正在跟进'
+  if (state == 'HELD') return '私海'
+  if (state == 'PENDING') return '已提报，审核中'
+  if (state == 'REVIEW') return '疑似与已有门店重复'
+  if (state == 'NEW') return '地图找到的新店'
+  return '公司已收录，暂不可认领'
+}
+function ownershipLabel(row: UTSJSONObject, state: string): string {
+  if (state != 'HELD') return intakeStatus(state)
+  const ownership = row.getJSON('ownership')
+  const name = ownership?.getString('ownerName') ?? ''
+  const code = ownership?.getString('ownerCode') ?? ''
+  const person = name.length > 0 ? name : (code.length > 0 ? '工号 ' + code : '待核实')
+  const header = '私海 · 负责人：' + person + '\n'
+  const reason = ownership?.getString('holdReason') ?? ''
+  if (reason == 'VISIT_IN_PROGRESS') return header + '拜访进行中，暂停掉落'
+  if (reason == 'PENDING_REVIEW') return header + '拜访待审核，暂停掉落'
+  if (reason == 'PENDING_ORDER') return header + '订单待核验，暂停掉落'
+  if (reason == 'SOURCE_UNAVAILABLE') return header + '保护数据待核验，暂停掉落'
+  if (reason.length > 0) return header + '保护中，暂缓掉落'
+  const deadline = ownership?.getString('deadlineAt') ?? ''
+  const at = crmTime(deadline)
+  if (at == '暂无') return header + '预计掉落：时间待核实'
+  if (Date.parse(deadline) <= Date.now()) return header + '保护已于 ' + at + ' 到期，待核验回公海'
+  return header + '预计掉落：' + at
+}
+export function intakeAction(state: string): string {
+  if (state == 'PUBLIC') return '查看并认领'
+  if (state == 'MINE') return '进入我的客户'
+  if (state == 'NEW') return '加入公海'
+  if (state == 'REVIEW') return '核实是否同店'
+  return ''
+}
+export async function intakeCompanySearch(term: string, area: string, page: number, publicRead: boolean): Promise<CompanyMatch[]> {
+  const res = await crmCall('/crm/stores/intake/company-search?keyword=' + encodeURIComponent(term) + '&areaCode=' + encodeURIComponent(area) + '&page=' + page.toString() + '&view=' + (publicRead ? 'PUBLIC' : 'INTAKE'))
+  const rows = res.getArray<UTSJSONObject>('data')
+  if (rows == null) throw new Error('门店归属查询未完成，请重试')
+  return rows!.map((row: UTSJSONObject): CompanyMatch => ({
+    label: ownershipLabel(row,requiredString(row,'state')), name: requiredString(row,'name'), address: requiredString(row,'address'), area: requiredString(row,'areaCode'),
+    state: requiredString(row,'state'), storeId: row.getString('storeId') ?? '', poiId: row.getString('poiId') ?? ''
+  } as CompanyMatch))
+}
 export type StoreLead = { existingStoreId: string, existingStoreView: string, storefrontReviewAvailable: boolean, hasStorefrontPhoto: boolean, id: string, name: string, address: string, area: string, longitude: number, latitude: number, coordinateSystem: string, phone: string, type: string, status: string, statusLabel: string, submittedAt: string, reviewedAt: string, reason: string, storeId: string, revision: number }
 export type LeadPage = { items: StoreLead[], total: number }
 export type LeadDraft = { amapPoiId?: string | null, name: string, address: string, areaCode: string, longitude: number, latitude: number, coordinateSystem: string, publicPhone: string | null, storeTypeCode: string }
@@ -27,9 +72,8 @@ export function parseIntakePoi(row: UTSJSONObject): IntakePoi {
 }
 export function parseIntakeCandidate(row: UTSJSONObject): IntakeCandidate {
   const poi = row.getJSON('poi'); const state = requiredString(row, 'state'); const storeId = row.getString('storeId') ?? ''
-  if (poi == null || !['NEW', 'PUBLIC', 'MINE', 'REVIEW', 'UNAVAILABLE'].includes(state) || (['PUBLIC', 'MINE'].includes(state) && storeId.length == 0)) throw new Error('门店查重结果不完整，请刷新')
-  const label = state == 'PUBLIC' ? '公海' : state == 'MINE' ? '我的私海' : state == 'REVIEW' ? '待核验' : state == 'UNAVAILABLE' ? '公司已收录' : '未入库'
-  const action = state == 'PUBLIC' ? '查看档案' : state == 'MINE' ? '查看客户' : state == 'REVIEW' ? '提报核验' : state == 'UNAVAILABLE' ? '暂不可开发' : '核对门店'
+  if (poi == null || !['NEW', 'PUBLIC', 'MINE', 'REVIEW', 'UNAVAILABLE', 'HELD'].includes(state) || (['PUBLIC', 'MINE'].includes(state) && storeId.length == 0)) throw new Error('门店查重结果不完整，请刷新')
+  const label = ownershipLabel(row,state); const action = intakeAction(state)
   return { poi: parseIntakePoi(poi!), state: state, storeId: storeId, label: label, action: action, distance: nearbyDistanceText(row.getNumber('distanceMeters')) } as IntakeCandidate
 }
 export async function intakeContext(): Promise<IntakeContext> {
@@ -44,7 +88,7 @@ export async function intakeTypes(): Promise<IntakeType[]> {
 }
 export async function intakeDiscover(keyword: string, area: string, point: IntakePoint | null, radius: number): Promise<IntakeCandidate[]> {
   const near = point == null ? '' : '&longitude=' + point!.longitude.toString() + '&latitude=' + point!.latitude.toString() + '&coordinateSystem=GCJ02&radiusMeters=' + radius.toString()
-  const data = crmObject(await crmCall('/crm/stores/intake/discover?keyword=' + encodeURIComponent(keyword.trim()) + '&areaCode=' + encodeURIComponent(area) + near))
+  const data = crmObject(await crmCall('/crm/stores/intake/discover?ownership=true&keyword=' + encodeURIComponent(keyword.trim()) + '&areaCode=' + encodeURIComponent(area) + near))
   const rows = data.getArray<UTSJSONObject>('items')
   if (rows == null || data.getString('coordinateSystem') != 'GCJ02') throw new Error('高德查询结果不完整，请重试')
   return rows!.map((r: UTSJSONObject): IntakeCandidate => parseIntakeCandidate(r))

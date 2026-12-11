@@ -1,10 +1,14 @@
 import WorkdayUpload from 'com.rigour.workbench.capture.WorkdayUpload'
 import FieldLocationService from 'com.rigour.workbench.capture.FieldLocationService'
+import FreshIndoorLocation from 'com.rigour.workbench.capture.FreshIndoorLocation'
 import FreshLocationRequest from 'com.rigour.workbench.capture.FreshLocationRequest'
 export function startFreshLocation(key: string, point: (longitude: number, latitude: number, accuracy: number, observedAt: number) => void, failed: (message: string) => void): void {
   FreshLocationRequest.start(UTSAndroid.getAppContext()!, key, point, failed)
 }
-export function stopFreshLocation(key: string): void { FreshLocationRequest.stop(key) }
+export function startIndoorLocation(key: string, point: (longitude: number, latitude: number, accuracy: number, observedAt: number, system: string) => void): void {
+  FreshIndoorLocation.start(UTSAndroid.getAppContext()!, key, point)
+}
+export function stopFreshLocation(key: string): void { FreshLocationRequest.stop(key); FreshIndoorLocation.stop(key) }
 export function startFieldLocationService(): void { FieldLocationService.start(UTSAndroid.getAppContext()!) }
 export function stopFieldLocationService(): void { FieldLocationService.stop(UTSAndroid.getAppContext()!) }
 export function enableFieldMotion(enabled: boolean): void { FieldLocationService.enableMotion(enabled) }
