@@ -7,6 +7,8 @@
       <button class="sw-button sw-primary login-submit" @click="retryRestore">重试恢复登录</button>
       <button class="sw-button login-submit" @click="switchAccount">切换账号</button>
     </template>
+    <text v-else-if="session.restoring" class="sw-muted login-error">正在恢复登录，请稍候…</text>
+    <text v-else-if="!releaseChecked" class="sw-muted login-error">正在检查版本…</text>
     <text v-else-if="message.length > 0" class="sw-error login-error">{{ message }}</text>
     <button v-if="!session.recoveryPending && message.length > 0" class="sw-button sw-primary login-submit" @click="home">重试</button>
   </view>

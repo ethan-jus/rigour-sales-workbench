@@ -25,7 +25,7 @@ function fixture(t,enrolledIntent=''){
  }
  const returnIntent=reactive({owner:'',store:'',name:'',plan:''})
  const modules={
-  '../../services/api.uts':{apiErrorMessage:code=>code},
+  '../../services/api.uts':{apiErrorMessage:code=>code,isTransientReadError:message=>message==='超时'},
   '../../services/voice-profile.uts':{takeEnrolledAction:intent=>{if(intent!==enrolledIntent)return false;enrolledIntent='';return true}},
  '../../services/visit-return.uts':{visitReturn:returnIntent,visitReturnReady:()=>returnIntent.owner===owner()&&returnIntent.store.length>0,clearVisitReturn:()=>{returnIntent.owner='';returnIntent.store=''},returnToVisitStore:()=>{navigation.push('/pages/customer-detail/customer-detail?id='+returnIntent.store+'&source=MINE');returnIntent.store=''}},
  '../../services/session.uts':{hasPermission:p=>session.authenticated&&session.permissions.includes(p),requireSession:()=>session.authenticated},
@@ -36,7 +36,7 @@ function fixture(t,enrolledIntent=''){
  '../../services/visit-workbench.uts':{visitRefresh:reactive({revision:0}),visitNavigation:reactive({revision:0,tab:'plans',date:''}),parseVisitBoardRow:r=>r,loadVisitBoard:()=>deferred(boards),openVisitBoardRow:r=>navigation.push('/visit/'+r.id),showVisitRecords:(...args)=>navigation.push(args)}
  }
  const source=fs.readFileSync(__dirname+'/../app/pages/visits/visits.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
- const code=ts.transpileModule(source+'\nexports.view={ready,working,finished,workDuration,workStateLabel,punchLabel,clockLabel,showPunch,canPunch,visitDisabled,attendanceError,visitConflict,active,plans,visiblePlans,plansLoaded,planError,planDate};exports.actions={punch,retakePhoto,resumeWork,start,history,loadAttendance,loadPlans,choosePlanDay,openPlan,actOnPlan,completePlan};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+ const code=ts.transpileModule(source+'\nexports.view={ready,working,finished,workDuration,workStateLabel,punchLabel,clockLabel,showPunch,canPunch,visitDisabled,attendanceError,visitConflict,active,plans,visiblePlans,plansLoaded,planError,planDate};exports.actions={refreshStatus,punch,retakePhoto,resumeWork,start,history,loadAttendance,loadPlans,choosePlanDay,openPlan,actOnPlan,completePlan};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
  const clock={now:Date.now()},timers=new Map();let timerId=0
  class ClockDate extends Date {static now(){return clock.now}}
  const context={exports:{},require:n=>modules[n],ref,computed,watch,Date:ClockDate,setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,uni:{showModal:v=>modals.push(v),showToast:v=>toasts.push(v.title),navigateTo:v=>navigation.push(v.url),showActionSheet:()=>{}}}
@@ -178,4 +178,31 @@ test('return from voice enrollment requests a fresh capture even for an older pe
  f.writes[0].resolve(day('ACTIVE'));await flush()
  f.hooks.hide();f.hooks.show();f.reads[1].resolve(day('ACTIVE'));await flush()
  assert.equal(f.writes.length,1)
+})
+
+test('temporary visit failures retry once without replaying operations or interrupting recording',async t=>{
+ const f=fixture(t);f.local.recording=true;f.hooks.show()
+ f.reads[0].reject(Error('超时'));f.boards[0].reject(Error('超时'));f.plans[0].reject(Error('超时'));await flush()
+ const tick=()=>{for(const [id,timer] of [...f.timers]){f.timers.delete(id);timer.fn()}}
+ tick();assert.deepEqual([f.reads.length,f.boards.length,f.plans.length],[2,2,2])
+ f.reads[1].resolve(day('ACTIVE'));f.boards[1].resolve(object({active:{id:'same'}}));f.plans[1].reject(Error('超时'));await flush()
+ tick();assert.equal(f.plans.length,2);assert.equal(f.view.planError.value,'超时');assert.equal(f.view.plansLoaded.value,false)
+ assert.equal(f.view.working.value,true);assert.equal(f.view.active.value.id,'same');assert.equal(f.local.recording,true)
+ assert.deepEqual(f.navigation,[]);assert.equal(f.writes.length,0)
+})
+test('manual refresh recovers failed reads once and skips pending reads',async t=>{
+ const f=fixture(t);f.hooks.show()
+ f.reads[0].reject(Error('超时'));f.plans[0].reject(Error('超时'));await flush()
+ f.actions.refreshStatus();f.actions.refreshStatus()
+ for(const timer of [...f.timers.values()])timer.fn()
+ assert.deepEqual([f.reads.length,f.boards.length,f.plans.length],[2,1,2])
+ f.hooks.hide();assert.equal(f.timers.size,0)
+})
+test('business errors and hidden or replaced sessions never replay old reads',async t=>{
+ const f=fixture(t);f.hooks.show()
+ f.reads[0].reject(Error('无权限'));f.boards[0].reject(Error('无权限'));await flush()
+ assert.equal(f.timers.size,1)
+ f.plans[0].reject(Error('超时'));await flush();f.session.revision++;await nextTick()
+ assert.equal(f.timers.size,1);f.reads[1].reject(Error('超时'));await flush()
+ f.hooks.hide();f.plans[1].reject(Error('超时'));await flush();assert.equal(f.timers.size,0)
 })

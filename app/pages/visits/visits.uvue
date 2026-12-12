@@ -26,7 +26,7 @@
           </view>
           <view v-else-if="attendanceError.length > 0 && !visitConflict" class="v-error">
             <text class="v-error-text">{{ attendanceError }}</text>
-            <button v-if="!ready" class="sw-text-button" @click="loadAttendance">刷新状态</button>
+            <button v-if="!ready" class="sw-text-button" @click="refreshStatus">刷新状态</button>
           </view>
           <text v-if="attendance.busy" class="v-small v-punch-hint">{{ attendance.phase }}</text>
           <text v-else-if="ready && (!checkedIn || working) && !showPunch" class="v-small v-punch-hint">当前账号暂无打卡权限</text>
@@ -47,11 +47,11 @@
           <text class="v-section-title">今日拜访</text>
           <view v-if="active != null" class="v-resume" @click="start"><view class="sw-grow"><text class="v-name" :lines="1">{{ active!.name }}</text><text class="v-small">进行中 · {{ active!.time }}</text></view><text class="v-orange">继续</text><image class="v-arrow" src="/static/home/chevron-right.svg" /></view>
           <button v-if="canCreate || active != null || recording" :class="visitDisabled ? 'v-main-action v-main-action-disabled' : 'v-main-action'" :disabled="visitDisabled" @click="start">{{ active != null || recording ? '继续拜访' : '开始拜访' }}</button>
-          <view v-if="activeError.length > 0" class="v-error"><text class="v-error-text">{{ activeError }}</text><button class="sw-text-button" @click="loadCurrentVisit">重试</button></view>
+          <view v-if="activeError.length > 0" class="v-error"><text class="v-error-text">{{ activeError }}</text><button class="sw-text-button" @click="loadCurrentVisit()">重试</button></view>
           <view v-if="crmUploadState.pending > 0" class="v-pending" @click="pending"><text class="v-small">待处理 {{ crmUploadState.pending }}</text><image class="v-arrow" src="/static/home/chevron-right.svg" /></view>
         </view>
         <view class="v-plan-heading"><text class="v-section-title sw-grow">{{ planHeading }}</text><picker :key="planDate" mode="date" start="1970-01-01" end="2099-12-31" :value="planDate" @change="choosePlanDay"><view class="v-date"><text class="v-text">{{ planDateLabel }}</text><image class="v-plan-calendar" src="/static/home/calendar-outline.svg" /></view></picker></view>
-        <view v-if="planError.length > 0" class="v-error"><text class="v-error-text">{{ planError }}</text><button class="sw-text-button" @click="loadPlans">重试</button></view>
+        <view v-if="planError.length > 0" class="v-error"><text class="v-error-text">{{ planError }}</text><button class="sw-text-button" @click="loadPlans()">重试</button></view>
         <view v-for="plan in visiblePlans" :key="plan.id" class="v-plan-row"><view class="sw-grow" @click="openPlan(plan)"><text class="v-name" :lines="1">{{ plan.name }}</text><text class="v-address" :lines="2">{{ plan.address }}</text><text v-if="plan.objective.length > 0" class="v-small" :lines="2">{{ plan.objective }}</text></view><view v-if="plan.status == 'PLANNED' || plan.status == 'IN_PROGRESS'" class="v-plan-action"><button class="v-outline" :disabled="planBusy == plan.id" @click="actOnPlan(plan)">{{ planBusy == plan.id ? '提交中…' : plan.actionCode != 'VISIT' ? '完成' : plan.status == 'IN_PROGRESS' ? '继续' : '去拜访' }}</button></view><text v-else class="v-plan-complete">{{ plan.status == 'COMPLETED' ? '已完成' : '状态待确认' }}</text></view>
         <text v-if="plansLoading" class="v-empty">加载中…</text><text v-else-if="plansLoaded && visiblePlans.length == 0" class="v-empty">{{ planDate == today ? '今日暂无计划' : '当日暂无计划' }}</text>
       </view>
@@ -65,7 +65,7 @@ import { crmRecording, crmUploadState, crmRunUploadQueue } from '../../services/
 import { visitToday, visitReadKey } from '../../services/visits.uts'
 import { visitReturn, visitReturnReady, returnToVisitStore, clearVisitReturn } from '../../services/visit-return.uts'
 import { openWorkVoiceEnrollment, takeEnrolledAction } from '../../services/voice-profile.uts'
-import { apiErrorMessage } from '../../services/api.uts'
+import { apiErrorMessage, isTransientReadError } from '../../services/api.uts'
 import { attendance, refreshAttendance, punchAttendance, resumeAttendance, workDurationLabel, attendanceClock } from '../../services/attendance.uts'
 import { visitRefresh, VisitBoardRow, VisitPlanRow, visitNavigation, parseVisitBoardRow, loadVisitBoard, openVisitBoardRow, showVisitRecords } from '../../services/visit-workbench.uts'
 const today = ref(visitToday()); const planDate = ref(today.value); const clockLabel = ref('—')
@@ -106,26 +106,49 @@ const checkOutTime = computed((): string => attendanceClock(attendance.day?.chec
 const planHeading = computed((): string => planDate.value == today.value ? '今日计划' : '拜访计划')
 const planDateLabel = computed((): string => formatDay(planDate.value))
 const visiblePlans = computed((): VisitPlanRow[] => plans.value.filter((plan: VisitPlanRow): boolean => plan.status != 'CANCELLED'))
-async function loadAttendance(): Promise<void> {
+let attendanceRetry = 0; let activeRetry = 0; let planRetry = 0
+function cancelRetries(): void {
+  clearTimeout(attendanceRetry); clearTimeout(activeRetry); clearTimeout(planRetry)
+}
+async function loadAttendance(retry: boolean = true): Promise<void> {
+  clearTimeout(attendanceRetry)
   if (!requireSession() || attendance.busy) return
   const version = ++attendanceRequest; const owner = visitReadKey()
   ready.value = false; attendanceError.value = ''; attendanceLoading.value = false
   if (!canReadAttendance.value) return
   attendanceLoading.value = true
   try { await refreshAttendance(true); if (version == attendanceRequest && owner == visitReadKey()) { ready.value = true; if (attendance.pendingResumeReason.length > 0) { resumeReason.value = attendance.pendingResumeReason; resumeOpen.value = true } } }
-  catch (e) { if (version == attendanceRequest && owner == visitReadKey()) attendanceError.value = crmMessage(e) }
+  catch (e) {
+    if (version != attendanceRequest || owner != visitReadKey()) return
+    attendanceError.value = crmMessage(e)
+    if (visible && retry && isTransientReadError(attendanceError.value)) {
+      attendanceRetry = setTimeout(() => {
+        if (visible && version == attendanceRequest && owner == visitReadKey()) loadAttendance(false)
+      }, 3000)
+    }
+  }
   finally { if (version == attendanceRequest) attendanceLoading.value = false }
 }
-async function loadCurrentVisit(): Promise<void> {
+async function loadCurrentVisit(retry: boolean = true): Promise<void> {
+  clearTimeout(activeRetry)
   const version = ++activeRequest; const owner = visitReadKey(); activeError.value = ''; active.value = null
   if (!canReadHistory.value) return
   try {
     const data = await loadVisitBoard(today.value, today.value, 'all', 'ALL', '', 1)
     if (version != activeRequest || owner != visitReadKey()) return
     const item = data.getJSON('active'); active.value = item == null ? null : parseVisitBoardRow(item!)
-  } catch (e) { if (version == activeRequest && owner == visitReadKey()) activeError.value = crmMessage(e) }
+  } catch (e) {
+    if (version != activeRequest || owner != visitReadKey()) return
+    activeError.value = crmMessage(e)
+    if (visible && retry && isTransientReadError(activeError.value)) {
+      activeRetry = setTimeout(() => {
+        if (visible && version == activeRequest && owner == visitReadKey()) loadCurrentVisit(false)
+      }, 3000)
+    }
+  }
 }
-async function loadPlans(): Promise<void> {
+async function loadPlans(retry: boolean = true): Promise<void> {
+  clearTimeout(planRetry)
   const version = ++planRequest; const owner = visitReadKey(); plansLoading.value = false; plansLoaded.value = false; plans.value = []; planError.value = ''
   if (!hasPermission('sales:visit-plan:own:read')) { planError.value = '当前账号没有拜访计划权限'; return }
   plansLoading.value = true
@@ -135,8 +158,22 @@ async function loadPlans(): Promise<void> {
     const items = data.getArray<UTSJSONObject>('items'); if (items == null) throw new Error('计划数据格式异常')
     plans.value = items!.map((p: UTSJSONObject): VisitPlanRow => ({ id: p.getString('planId') ?? '', storeId: p.getString('crmStoreId') ?? '', name: p.getString('storeName') ?? '未提供门店名称', address: p.getString('storeAddress') ?? '', objective: p.getString('objective') ?? '', status: p.getString('status') ?? '', visitId: p.getString('visitId') ?? '', actionCode: p.getString('actionCode') ?? '' } as VisitPlanRow))
     plansLoaded.value = true
-  } catch (e) { if (version == planRequest && owner == visitReadKey()) planError.value = crmMessage(e) }
+  } catch (e) {
+    if (version != planRequest || owner != visitReadKey()) return
+    planError.value = crmMessage(e)
+    if (visible && retry && isTransientReadError(planError.value)) {
+      planRetry = setTimeout(() => {
+        if (visible && version == planRequest && owner == visitReadKey()) loadPlans(false)
+      }, 3000)
+    }
+  }
   finally { if (version == planRequest) plansLoading.value = false }
+}
+function refreshStatus(): void {
+  if (!visible || !requireSession()) return
+  if (!ready.value && !attendanceLoading.value) loadAttendance()
+  if (isTransientReadError(activeError.value)) loadCurrentVisit()
+  if (isTransientReadError(planError.value)) loadPlans()
 }
 function offerEnrollment(message: string, intent: string): void {
   if (message != apiErrorMessage('SALES_VOICE_PROFILE_REQUIRED',409)) return
@@ -221,7 +258,7 @@ function updateClock(): void {
     updateClock()
   }, 60000 - now % 60000)
 }
-function reset(): void { resumeOpen.value = false; resumeReason.value = '';  attendanceRequest++; activeRequest++; planRequest++; ready.value = false; attendanceLoading.value = false; attendanceError.value = ''; visitConflict.value = false; active.value = null; activeError.value = ''; plans.value = []; plansLoaded.value = false; plansLoading.value = false; planError.value = '' }
+function reset(): void { cancelRetries(); resumeOpen.value = false; resumeReason.value = '';  attendanceRequest++; activeRequest++; planRequest++; ready.value = false; attendanceLoading.value = false; attendanceError.value = ''; visitConflict.value = false; active.value = null; activeError.value = ''; plans.value = []; plansLoaded.value = false; plansLoading.value = false; planError.value = '' }
 onShow(() => {
   visible = true; if (!visitReturnReady()) clearVisitReturn(); if (!requireSession()) { reset(); return }
   const previousToday = today.value; today.value = visitToday(); if (planDate.value == previousToday) planDate.value = today.value
@@ -234,7 +271,7 @@ onShow(() => {
     else if (takeEnrolledAction('work-resume')) resumeWork(true)
   }); loadCurrentVisit(); loadPlans(); updateClock()
 })
-onHide(() => { visible = false; clearTimeout(timer) })
+onHide(() => { visible = false; clearTimeout(timer); cancelRetries() })
 onUnload(() => { visible = false; clearTimeout(timer); reset() })
 watch((): string => visitReadKey(), () => { reset(); if (visible && requireSession()) { loadAttendance(); loadCurrentVisit(); loadPlans() } })
 watch((): number => visitRefresh.revision, (_revision: number) => { if (visible) loadCurrentVisit() })

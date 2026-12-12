@@ -488,3 +488,14 @@ test('work request receipts correlate the HTTP decision without capturing coordi
   f.requests[1].fail({errMsg:'timeout'})
   assert.equal(f.diagnostics.length,1)
 })
+
+test('visit recovery recognizes transient transport failures only',()=>{
+  for(const status of [0,408,500,502,503,504,400,401,403,409,429]){
+    const f=apiFixture(); f.request()
+    if(status===0) f.requests[0].fail({errMsg:'request:fail network'})
+    else f.requests[0].success({statusCode:status,data:'{}'})
+    assert.equal(f.api.isTransientReadError(f.errors[0]),[0,408,500,502,503,504].includes(status))
+  }
+  const f=apiFixture(); f.request(); f.requests[0].fail({errMsg:'timeout'})
+  assert.equal(f.api.isTransientReadError(f.errors[0]),true)
+})
