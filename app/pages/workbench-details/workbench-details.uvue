@@ -7,7 +7,7 @@
       <view v-for="row in rows" :key="row.id" class="detail-row" @click="open(row)">
         <view class="sw-grow"><text class="sw-body detail-name">{{ row.name }}</text><text v-if="row.time.length > 0" class="sw-caption detail-meta">{{ row.time }}</text><text v-if="row.number.length > 0" class="sw-caption">{{ row.number }}</text></view>
         <view class="detail-right"><text v-if="row.amount.length > 0" class="detail-money">¥{{ row.amount }}</text><text class="sw-caption">{{ row.status }}</text></view>
-        <image class="detail-chevron" src="/static/home/chevron-right.svg" />
+        <work-image class="detail-chevron" src="/static/home/chevron-right.svg" />
       </view>
       <view v-if="error.length > 0" class="sw-error-panel detail-feedback"><text class="sw-error">{{ error }}</text><button class="sw-text-button" @click="load(false)">重试</button></view>
       <text v-else-if="loading" class="sw-secondary detail-feedback">加载中…</text>

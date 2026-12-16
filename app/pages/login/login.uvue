@@ -1,7 +1,7 @@
 <template>
   <view class="sw-page">
   <view v-if="launching" class="login-launch">
-    <image class="login-launch-logo" src="/static/sales/logo.png" mode="aspectFit" />
+    <work-image class="login-launch-logo" src="/static/sales/logo.png" mode="aspectFit" />
     <template v-if="session.recoveryPending && !session.restoring">
       <text class="sw-muted login-error">{{ session.loginError }}</text>
       <button v-if="session.offlineOwner.length > 0" class="sw-button" @click="offlineVisits">离线拜访</button>
@@ -16,7 +16,7 @@
   <scroll-view v-else class="sw-page" direction="vertical">
     <view class="sw-content login-content">
       <view class="login-brand">
-        <image class="login-logo" src="/static/sales/logo.png" mode="aspectFit" />
+        <work-image class="login-logo" src="/static/sales/logo.png" mode="aspectFit" />
         <text class="login-brand-name">销售工作台</text>
       </view>
       <view class="login-form">
@@ -29,7 +29,7 @@
           <text class="login-label">密码</text>
           <input v-model="password" class="login-input" :password="!passwordVisible" :placeholder="useSaved ? '已保存密码，点击登录' : '请输入密码'" :disabled="busy || session.restoring" :maxlength="1024" confirm-type="done" @confirm="signIn" @input="clearPasswordError" />
           <view v-if="!useSaved" class="login-password-control">
-            <image class="login-password-icon" :src="passwordVisible ? '/static/login/eye.svg' : '/static/login/eye-closed.svg'" mode="aspectFit" />
+            <work-image class="login-password-icon" :src="passwordVisible ? '/static/login/eye.svg' : '/static/login/eye-closed.svg'" mode="aspectFit" />
             <button class="login-password-toggle" hover-class="login-icon-pressed" :disabled="busy || session.restoring" @click="togglePassword">{{ passwordVisible ? '隐藏密码' : '显示密码' }}</button>
           </view>
         </view>

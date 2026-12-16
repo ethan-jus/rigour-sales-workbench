@@ -16,7 +16,7 @@
       <button v-if="uploadPaused" class="sw-text-button" :disabled="loading" @click="discardDraft">放弃本次录音</button>
     </template>
     <template v-else-if="profile!.registered && !editing">
-      <view class="voice-status"><image class="voice-symbol" src="/static/profile/mic.svg" /><text class="me-title">声音已登记</text></view>
+      <view class="voice-status"><work-image class="voice-symbol" src="/static/profile/mic.svg" /><text class="me-title">声音已登记</text></view>
       <text class="me-note">拜访转写中识别到你的声音时，会显示“{{ profile!.employeeName }}”。</text>
       <button class="me-secondary" :disabled="busy || loading" @click="begin">重新登记声音</button>
       <button class="sw-text-button me-spacer" :disabled="busy || loading" @click="remove">删除声音登记</button>

@@ -3,8 +3,8 @@
   <scroll-view class="sw-page home-page" direction="vertical">
     <view v-if="session.authenticated" class="sw-content home-content">
       <view class="sw-between home-header">
-        <view class="sw-row"><image class="home-logo" src="/static/sales/logo.png" mode="aspectFit" /><text class="home-title">工作台</text></view>
-        <view v-if="canReadWorkDay" class="home-attendance"><image v-if="attendanceImage.length > 0" class="home-attendance-face" :src="attendanceImage" mode="aspectFit" aria-hidden="true" /><text :class="attendanceLabelClass">{{ attendanceLabel }}</text></view>
+        <view class="sw-row"><work-image class="home-logo" src="/static/sales/logo.png" mode="aspectFit" /><text class="home-title">工作台</text></view>
+        <view v-if="canReadWorkDay" class="home-attendance"><work-image v-if="attendanceImage.length > 0" class="home-attendance-face" :src="attendanceImage" mode="aspectFit" aria-hidden="true" /><text :class="attendanceLabelClass">{{ attendanceLabel }}</text></view>
       </view>
       <view class="sw-between home-period-row">
         <view class="home-period-tabs">
@@ -12,7 +12,7 @@
           <button :class="period == 'month' ? 'home-period home-period-active' : 'home-period'" @click="selectPeriod('month')">本月</button>
           <button :class="period == 'lastMonth' ? 'home-period home-period-active' : 'home-period'" @click="selectPeriod('lastMonth')">上月</button>
         </view>
-        <view class="home-date-select" @click="dateMenu = !dateMenu"><text class="home-date-range">{{ range.dateLabel }}</text><image class="home-date-chevron" src="/static/home/chevron-down.svg" /></view>
+        <view class="home-date-select" @click="dateMenu = !dateMenu"><text class="home-date-range">{{ range.dateLabel }}</text><work-image class="home-date-chevron" src="/static/home/chevron-down.svg" /></view>
       </view>
       <view v-if="dateMenu" class="home-date-menu">
         <button class="home-date-option" @click="selectPeriod('year')">本年</button>
@@ -22,17 +22,17 @@
       <view v-if="canReadOrders || canReadReceipts" class="home-finance">
         <view v-if="canReadOrders" class="home-finance-main">
           <view class="home-finance-cell" @click="openMetric('orders')">
-            <view class="sw-row"><text class="home-finance-label sw-grow">{{ range.label }}交易额</text><image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
+            <view class="sw-row"><text class="home-finance-label sw-grow">{{ range.label }}交易额</text><work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
             <view class="home-money-row"><text v-if="tradeAmount != '—'" class="home-currency">¥</text><text class="home-money" :style="tradeStyle">{{ compactMoney(tradeAmount) }}</text><text class="home-order-count">{{ orderCount }}笔</text></view>
             <text class="home-sales-target">{{ performanceRange.label }}销售指标 {{ performanceMoney(salesTargetAmount) }}</text>
           </view>
           <view class="home-finance-cell home-finance-second" @click="openMetric('unpaid')">
-            <view class="sw-row"><text class="home-finance-label sw-grow">累计待回款</text><image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
+            <view class="sw-row"><text class="home-finance-label sw-grow">累计待回款</text><work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
             <view class="home-money-row"><text v-if="pendingAmount != '—'" class="home-currency home-orange">¥</text><text class="home-money home-orange" :style="pendingStyle">{{ compactMoney(pendingAmount) }}</text><text class="home-order-count">{{ pendingCount }}笔</text></view>
           </view>
         </view>
         <view v-if="canReadReceipts" class="home-performance" @click="openMetric('performance')">
-          <view class="sw-row"><text class="home-performance-title sw-grow">{{ performanceRange.label }}业绩</text><text class="home-progress-percent">{{ progressLabel }}</text><image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
+          <view class="sw-row"><text class="home-performance-title sw-grow">{{ performanceRange.label }}业绩</text><text class="home-progress-percent">{{ progressLabel }}</text><work-image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
           <view class="home-performance-amounts">
             <view class="home-performance-cell"><text class="home-performance-label">结清回款贡献</text><text class="home-performance-value">{{ performanceMoney(completedAmount) }}</text></view>
             <view class="home-performance-cell home-target"><text class="home-performance-label">回款指标</text><text class="home-performance-value">{{ performanceMoney(targetAmount) }}</text></view>
@@ -43,28 +43,28 @@
       <view v-if="canReadSummary" class="home-visits">
         <text class="home-section-title home-visits-title">拜访与建联</text>
         <view class="home-visit-row home-visit-divider">
-          <view class="home-visit-cell" hover-class="home-control-pressed" @click="openMetric('all')"><text class="home-visit-label">拜访</text><text class="home-visit-value sw-grow">{{ visitsTotal }}</text><image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
-          <view class="home-visit-cell home-visit-second" hover-class="home-control-pressed" @click="openMetric('effective')"><text class="home-visit-label">有效</text><text class="home-visit-value sw-grow">{{ effectiveTotal }}</text><image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
+          <view class="home-visit-cell" hover-class="home-control-pressed" @click="openMetric('all')"><text class="home-visit-label">拜访</text><text class="home-visit-value sw-grow">{{ visitsTotal }}</text><work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
+          <view class="home-visit-cell home-visit-second" hover-class="home-control-pressed" @click="openMetric('effective')"><text class="home-visit-label">有效</text><text class="home-visit-value sw-grow">{{ effectiveTotal }}</text><work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
         </view>
         <view class="home-visit-row">
-          <view class="home-visit-cell" hover-class="home-control-pressed" @click="openMetric('first')"><text class="home-visit-label">新增</text><text class="home-visit-value sw-grow">{{ firstTotal }}</text><image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
-          <view class="home-visit-cell home-visit-second" hover-class="home-control-pressed" @click="openMetric('wecom')"><text class="home-visit-label">企微联系人</text><text class="home-visit-value sw-grow">{{ wecomCount }}</text><image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
+          <view class="home-visit-cell" hover-class="home-control-pressed" @click="openMetric('first')"><text class="home-visit-label">新增</text><text class="home-visit-value sw-grow">{{ firstTotal }}</text><work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
+          <view class="home-visit-cell home-visit-second" hover-class="home-control-pressed" @click="openMetric('wecom')"><text class="home-visit-label">企微联系人</text><text class="home-visit-value sw-grow">{{ wecomCount }}</text><work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" /></view>
         </view>
       </view>
       <view class="home-actions">
-        <view v-if="canStartVisit || recording" class="home-start-control"><image class="home-start-icon" src="/static/home/visit.svg" mode="aspectFit" /><button class="home-start" hover-class="home-start-pressed" @click="startVisit">{{ recording ? '继续拜访' : '开始拜访' }}</button></view>
-        <view v-if="canReadCustomers" class="home-tool"><image class="home-tool-icon" mode="aspectFit" src="/static/home/contact-round.svg" /><button class="home-tool-button" hover-class="home-control-pressed" @click="customers">查客户</button></view>
-        <view v-if="canReadProducts" class="home-tool"><image class="home-tool-icon" mode="aspectFit" src="/static/home/product.svg" /><button class="home-tool-button" hover-class="home-control-pressed" @click="products">查商品</button></view>
-        <view v-if="canReadPlan" class="home-tool"><image class="home-tool-icon" mode="aspectFit" src="/static/home/calendar.svg" /><button class="home-tool-button" hover-class="home-control-pressed" @click="openPlan">拜访计划</button></view>
+        <view v-if="canStartVisit || recording" class="home-start-control"><work-image class="home-start-icon" src="/static/home/visit.svg" mode="aspectFit" /><button class="home-start" hover-class="home-start-pressed" @click="startVisit">{{ recording ? '继续拜访' : '开始拜访' }}</button></view>
+        <view v-if="canReadCustomers" class="home-tool"><work-image class="home-tool-icon" mode="aspectFit" src="/static/home/contact-round.svg" /><button class="home-tool-button" hover-class="home-control-pressed" @click="customers">查客户</button></view>
+        <view v-if="canReadProducts" class="home-tool"><work-image class="home-tool-icon" mode="aspectFit" src="/static/home/product.svg" /><button class="home-tool-button" hover-class="home-control-pressed" @click="products">查商品</button></view>
+        <view v-if="canReadPlan" class="home-tool"><work-image class="home-tool-icon" mode="aspectFit" src="/static/home/calendar.svg" /><button class="home-tool-button" hover-class="home-control-pressed" @click="openPlan">拜访计划</button></view>
       </view>
       <view v-if="canReadOrders || canReadPlan || canFollow || visitCount > 0 || draftCount > 0" class="home-pending">
         <text class="home-section-title">当前待办</text>
-        <view v-if="canFollow" class="home-task home-task-border" hover-class="home-control-pressed" @click="openFollowups"><text class="home-task-label sw-grow">我的跟进</text><image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
-        <view v-if="canReadOrders" class="home-task home-task-border" hover-class="home-control-pressed" @click="openMetric('unpaid')"><image class="home-task-icon" mode="aspectFit" src="/static/home/wallet.svg" /><text class="home-task-label sw-grow">待回款</text><text class="home-task-count home-orange">{{ pendingCount }}</text><image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
-        <view v-if="canReadOrders" class="home-task home-task-border" hover-class="home-control-pressed" @click="openMetric('outbound')"><image class="home-task-icon" mode="aspectFit" src="/static/home/product.svg" /><text class="home-task-label sw-grow">待出库</text><text class="home-task-count">{{ outboundCount }}</text><image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
-        <view v-if="canReadPlan" class="home-task home-task-border" hover-class="home-control-pressed" @click="openPendingPlans"><image class="home-task-icon" mode="aspectFit" src="/static/home/calendar-outline.svg" /><text class="home-task-label sw-grow">今日待拜访</text><text class="home-task-count">{{ planCount }}</text><image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
-        <view v-if="visitCount > 0" class="home-task home-task-border" hover-class="home-control-pressed" @click="uploads"><text class="sw-body sw-grow">拜访材料待同步</text><text class="home-task-count">{{ visitCount }}</text><image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
-        <view v-if="draftCount > 0" class="home-task home-task-border" hover-class="home-control-pressed" @click="openDraft"><text class="sw-body sw-grow">购物草稿</text><text class="home-task-count">{{ draftCount }}</text><image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
+        <view v-if="canFollow" class="home-task home-task-border" hover-class="home-control-pressed" @click="openFollowups"><text class="home-task-label sw-grow">我的跟进</text><work-image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
+        <view v-if="canReadOrders" class="home-task home-task-border" hover-class="home-control-pressed" @click="openMetric('unpaid')"><work-image class="home-task-icon" mode="aspectFit" src="/static/home/wallet.svg" /><text class="home-task-label sw-grow">待回款</text><text class="home-task-count home-orange">{{ pendingCount }}</text><work-image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
+        <view v-if="canReadOrders" class="home-task home-task-border" hover-class="home-control-pressed" @click="openMetric('outbound')"><work-image class="home-task-icon" mode="aspectFit" src="/static/home/product.svg" /><text class="home-task-label sw-grow">待出库</text><text class="home-task-count">{{ outboundCount }}</text><work-image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
+        <view v-if="canReadPlan" class="home-task home-task-border" hover-class="home-control-pressed" @click="openPendingPlans"><work-image class="home-task-icon" mode="aspectFit" src="/static/home/calendar-outline.svg" /><text class="home-task-label sw-grow">今日待拜访</text><text class="home-task-count">{{ planCount }}</text><work-image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
+        <view v-if="visitCount > 0" class="home-task home-task-border" hover-class="home-control-pressed" @click="uploads"><text class="sw-body sw-grow">拜访材料待同步</text><text class="home-task-count">{{ visitCount }}</text><work-image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
+        <view v-if="draftCount > 0" class="home-task home-task-border" hover-class="home-control-pressed" @click="openDraft"><text class="sw-body sw-grow">购物草稿</text><text class="home-task-count">{{ draftCount }}</text><work-image class="home-chevron" src="/static/home/chevron-right.svg" /></view>
       </view>
       <view v-if="errorText.length > 0" class="sw-error-panel home-error"><text class="sw-error">{{ errorText }}</text><button class="sw-text-button" :disabled="workDayLoading || summaryLoading || financeLoading || receiptLoading || planLoading" @click="retry">重试</button></view>
     </view>

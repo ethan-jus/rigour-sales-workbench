@@ -1,12 +1,12 @@
 <template>
   <view class="sw-page"><scroll-view class="sw-grow" direction="vertical"><view class="c-content">
     <view v-if="selected == null">
-      <view class="wc-hero"><view class="sw-row"><image class="wc-logo" src="/static/wecom/wecom.png" /><text class="wc-hero-label">我的有效企微联系人</text></view><text class="wc-number">{{ summary?.active ?? '—' }}</text><text class="wc-hero-label">包含已关联和待关联门店的联系人</text></view>
+      <view class="wc-hero"><view class="sw-row"><work-image class="wc-logo" src="/static/wecom/wecom.png" /><text class="wc-hero-label">我的有效企微联系人</text></view><text class="wc-number">{{ summary?.active ?? '—' }}</text><text class="wc-hero-label">包含已关联和待关联门店的联系人</text></view>
       <text class="c-muted c-section">{{ summary?.status ?? '正在获取同步状态' }}</text>
       <view class="wc-metrics"><view class="wc-metric"><text class="c-money">{{ summary?.newly ?? '—' }}</text><text class="c-muted">本月确认新增</text></view><view class="wc-metric" @click="showPending"><text class="c-money">{{ summary?.pending ?? '—' }}</text><text class="c-muted">待关联门店 ›</text></view></view>
       <text class="c-muted">新增只统计官方确认的新关系，存量、继承及重复添加不计入。</text>
       <view class="c-tabs c-section"><view class="c-tab" @click="showAll"><text :class="!pending ? 'c-tab-text c-tab-active' : 'c-tab-text'">我的有效关系</text></view><view class="c-tab" @click="showPending"><text :class="pending ? 'c-tab-text c-tab-active' : 'c-tab-text'">待关联门店</text></view></view>
-      <view v-for="person in rows" :key="person.id" class="c-person"><view class="sw-row"><image class="wc-logo" src="/static/wecom/wecom.png" /><text class="c-name sw-grow">{{ person.name }}</text><button v-if="!person.linked && canBind" class="sw-text-button" @click="choose(person)">关联门店</button></view><text class="c-text wc-store-name">{{ person.storeNames }}</text><text class="c-muted">{{ person.relationText }}</text></view>
+      <view v-for="person in rows" :key="person.id" class="c-person"><view class="sw-row"><work-image class="wc-logo" src="/static/wecom/wecom.png" /><text class="c-name sw-grow">{{ person.name }}</text><button v-if="!person.linked && canBind" class="sw-text-button" @click="choose(person)">关联门店</button></view><text class="c-text wc-store-name">{{ person.storeNames }}</text><text class="c-muted">{{ person.relationText }}</text></view>
       <text v-if="!loading && error.length == 0 && rows.length == 0" class="c-muted c-section">暂无企微联系人</text><button v-if="cursor.length > 0" class="sw-text-button" :disabled="loading" @click="more">加载更多</button>
     </view>
     <view v-else>

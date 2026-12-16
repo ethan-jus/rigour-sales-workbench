@@ -10,16 +10,16 @@
       <text class="me-note me-spacer">如资料不正确，请联系公司管理员核对员工档案。</text>
     </template>
     <template v-else-if="view == 'about'">
-      <view class="about-brand"><image class="about-logo" src="/static/brand/icon-192.png" /><text class="me-title">销售工作台</text><text class="me-note">瑞盖优选 · 销售作业应用</text></view>
+      <view class="about-brand"><work-image class="about-logo" src="/static/brand/icon-192.png" /><text class="me-title">销售工作台</text><text class="me-note">瑞盖优选 · 销售作业应用</text></view>
       <view class="me-row"><text class="me-label sw-grow">安装版本</text><text class="me-note">{{ appVersion }}</text></view>
       <button class="me-secondary" @click="checkVersion">检查更新</button>
       <text class="me-note me-spacer">用于客户拜访、外勤记录与业务协作。账号及业务权限由所属公司管理。作业时间、定位精度、上传结果等诊断信息会同步到公司服务，用于排查故障。</text>
     </template>
     <template v-else>
-      <view class="me-row" @click="open('info')"><text class="me-label sw-grow">个人资料</text><image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
-      <view v-if="session.authenticated" class="me-row" hover-class="sw-pressed" @click="changePassword"><text class="me-label sw-grow">修改密码</text><image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
-      <view class="me-row" @click="permissions"><text class="me-label sw-grow">应用权限</text><image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
-      <view class="me-row" @click="open('about')"><text class="me-label sw-grow">关于销售工作台</text><image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
+      <view class="me-row" @click="open('info')"><text class="me-label sw-grow">个人资料</text><work-image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
+      <view v-if="session.authenticated" class="me-row" hover-class="sw-pressed" @click="changePassword"><text class="me-label sw-grow">修改密码</text><work-image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
+      <view class="me-row" @click="permissions"><text class="me-label sw-grow">应用权限</text><work-image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
+      <view class="me-row" @click="open('about')"><text class="me-label sw-grow">关于销售工作台</text><work-image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
       <text class="me-note settings-note">退出后，本机草稿按账号保留。重新登录原账号可继续处理。</text>
       <text v-if="session.logoutError.length > 0" class="me-error">{{ session.logoutError }}</text>
       <button v-if="session.authenticated || session.logoutState == 'clearing' || session.logoutState == 'failed'" class="me-secondary" :disabled="session.logoutState == 'clearing'" @click="confirmLogout">{{ session.logoutState == 'clearing' ? '正在退出…' : session.logoutState == 'failed' ? '重试退出' : '退出登录' }}</button><button v-else class="me-primary" @click="login">登录公司账号</button>

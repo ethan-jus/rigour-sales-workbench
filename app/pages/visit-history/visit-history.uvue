@@ -4,19 +4,19 @@
       <view class="v-content">
         <view class="v-period-row">
           <view class="v-periods"><button :class="period == 'today' ? 'v-period v-period-active' : 'v-period'" @click="selectPeriod('today')">今日</button><button :class="period == 'month' ? 'v-period v-period-active' : 'v-period'" @click="selectPeriod('month')">本月</button><button :class="period == 'lastMonth' ? 'v-period v-period-active' : 'v-period'" @click="selectPeriod('lastMonth')">上月</button></view>
-          <view class="v-date" @click="dateMenu = !dateMenu"><text class="v-small">{{ range.dateLabel }}</text><image class="v-arrow" src="/static/home/chevron-down.svg" /></view>
+          <view class="v-date" @click="dateMenu = !dateMenu"><text class="v-small">{{ range.dateLabel }}</text><work-image class="v-arrow" src="/static/home/chevron-down.svg" /></view>
         </view>
         <view v-if="dateMenu" class="v-menu"><button class="v-menu-button" @click="selectPeriod('year')">本年</button><picker mode="date" fields="month" start="1970-01-01" :end="today" :value="range.from.substring(0,7)" @change="chooseMonth"><view class="v-menu-item"><text class="v-text">选择月份</text></view></picker><picker mode="date" start="1970-01-01" :end="today" :value="range.from" @change="chooseDay"><view class="v-menu-item"><text class="v-text">选择日期</text></view></picker></view>
         <view class="v-stats"><view class="v-stat" @click="metric('all')"><text class="v-stat-label">拜访</text><text class="v-number">{{ visits }}</text></view><view class="v-stat-divider" /><view class="v-stat" @click="metric('effective')"><text class="v-stat-label">有效</text><text class="v-number">{{ effective }}</text></view><view class="v-stat-divider" /><view class="v-stat" @click="metric('first')"><text class="v-stat-label">新增</text><text class="v-number">{{ first }}</text></view></view>
-        <view class="v-search-row"><view class="v-search"><image class="v-icon" src="/static/customers/search.svg" /><input class="v-search-input" v-model="keyword" placeholder="搜索门店" confirm-type="search" @input="searchChanged" @confirm="search" /></view><view class="v-filter-control" @click="filterOpen = !filterOpen"><image class="v-icon" src="/static/customers/filter.svg" /></view></view>
-        <view class="v-filter-row"><view class="v-date" @click="filterOpen = !filterOpen"><text class="v-small">{{ filterLabel }}</text><image class="v-arrow" src="/static/home/chevron-down.svg" /></view><text class="v-small">{{ totalLabel }}</text></view>
+        <view class="v-search-row"><view class="v-search"><work-image class="v-icon" src="/static/customers/search.svg" /><input class="v-search-input" v-model="keyword" placeholder="搜索门店" confirm-type="search" @input="searchChanged" @confirm="search" /></view><view class="v-filter-control" @click="filterOpen = !filterOpen"><work-image class="v-icon" src="/static/customers/filter.svg" /></view></view>
+        <view class="v-filter-row"><view class="v-date" @click="filterOpen = !filterOpen"><text class="v-small">{{ filterLabel }}</text><work-image class="v-arrow" src="/static/home/chevron-down.svg" /></view><text class="v-small">{{ totalLabel }}</text></view>
         <work-option-list v-if="filterOpen" :options="filterLabels" :selected="filterCodes.indexOf(state)" @pick="selectFilter" />
         <view v-if="error.length > 0" class="v-error"><text class="v-error-text">{{ error }}</text><button class="sw-text-button" @click="reload">重试</button></view>
         <view v-for="row in rows" :key="row.id" class="v-record" hover-class="sw-pressed" @click="openRecord(row)">
           <view class="sw-row">
             <text class="v-name sw-grow" :lines="1">{{ row.name }}</text>
             <visit-status-badge class="v-record-status" :status="row.state" :label="row.label" />
-            <image class="v-arrow" src="/static/home/chevron-right.svg" />
+            <work-image class="v-arrow" src="/static/home/chevron-right.svg" />
           </view>
           <text class="v-address" :lines="2">{{ row.address }}</text><text class="v-small">{{ row.time }}</text>
         </view>

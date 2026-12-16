@@ -1,0 +1,24 @@
+import { UTSiOS } from 'DCloudUTSFoundation'
+
+export class WorkImageBinding {
+  private view: WorkImageView | null = null
+  constructor(element: UniNativeViewElement) {
+    super.init()
+    const view = new WorkImageView()
+    element.bindIOSView(view)
+    this.view = view
+    view.failureTarget = element
+  }
+  show(src: string, mode: string): void {
+    if (src.startsWith('/static/')) {
+      this.view?.display(UTSiOS.getResourcePath(src), mode, true)
+      return
+    }
+    const direct = src.length == 0 || src.startsWith('https://') || src.startsWith('http://') || src.startsWith('file://')
+    this.view?.display(direct ? src : UTSiOS.convert2AbsFullPath(src), mode, false)
+  }
+  destroy(): void {
+    this.view?.dispose()
+    this.view = null
+  }
+}

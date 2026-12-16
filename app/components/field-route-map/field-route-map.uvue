@@ -14,17 +14,17 @@
     <view v-if="consented" class="route-controls">
       <view class="route-control" :aria-label="fullscreen ? '退出全屏' : '全屏查看地图'" @click="toggleFullscreen">
         <view class="route-control-face" hover-class="route-control-pressed">
-          <image class="route-control-icon" :src="fullscreen ? '/static/fieldwork/minimize.svg' : '/static/fieldwork/maximize.svg'" />
+          <work-image class="route-control-icon" :src="fullscreen ? '/static/fieldwork/minimize.svg' : '/static/fieldwork/maximize.svg'" />
         </view>
       </view>
       <view class="route-control" aria-label="轨迹概览" @click="fitOverview">
         <view class="route-control-face" hover-class="route-control-pressed">
-          <image class="route-control-icon" src="/static/fieldwork/overview.svg" />
+          <work-image class="route-control-icon" src="/static/fieldwork/overview.svg" />
         </view>
       </view>
       <view v-if="showCurrent" class="route-control" aria-label="回到当前位置" @click="moveToCurrent">
         <view class="route-control-face" hover-class="route-control-pressed">
-          <image class="route-control-icon" src="/static/fieldwork/locate.svg" />
+          <work-image class="route-control-icon" src="/static/fieldwork/locate.svg" />
         </view>
       </view>
     </view>

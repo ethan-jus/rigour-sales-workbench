@@ -5,7 +5,7 @@
     <template v-else>
     <view class="customer-nav">
       <view class="customer-back" aria-label="返回" hover-class="c-pressed" @click="goBack">
-        <image class="customer-back-icon" src="/static/home/chevron-right.svg" />
+        <work-image class="customer-back-icon" src="/static/home/chevron-right.svg" />
       </view>
       <view v-if="showCustomerTabs" class="customer-tabs">
         <view v-if="canPrivate" class="c-tab" @click="switchView('MINE')">
@@ -26,27 +26,27 @@
     <view class="c-content c-list-header">
       <button v-if="kind == 'MINE'" class="sw-button" @click="offlineVisits">离线拜访</button>
       <view class="c-search">
-        <image class="c-icon" src="/static/customers/search.svg" />
+        <work-image class="c-icon" src="/static/customers/search.svg" />
         <input class="c-input" v-model="keyword" :placeholder="kind == 'PUBLIC' && canDevelop && canPublic ? '输入店名或地址，查找门店' : '搜索门店名称或地址'" confirm-type="search" @confirm="submitSearch" />
         <button v-if="kind == 'PUBLIC' && keyword.length > 0" class="pool-clear" aria-label="清空搜索" @click="clearSearch">×</button>
         <button :class="kind == 'PUBLIC' ? 'pool-search-submit' : 'c-search-button'" @click="submitSearch">搜索</button>
       </view>
       <view v-if="kind == 'PUBLIC'" class="pool-tools">
-        <view class="pool-area-hit" hover-class="c-pressed" @click="openArea"><view class="pool-chip"><text class="c-region-label">{{ areaLabel }}</text><image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
+        <view class="pool-area-hit" hover-class="c-pressed" @click="openArea"><view class="pool-chip"><text class="c-region-label">{{ areaLabel }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
         <view v-if="canPublic" class="pool-tool-hit" hover-class="c-pressed" @click="toggleRecent"><view class="pool-chip"><text :class="recent ? 'c-orange' : 'pool-chip-text'">近7天释放</text></view></view>
-        <view v-if="canDevelop && !recent && !canPublic" class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'radius'"><view class="pool-chip"><text class="pool-chip-text">{{ radiusLabel }}</text><image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
-        <view class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'filters'"><view class="pool-chip"><text class="pool-chip-text">{{ !finding && business.length > 0 ? '已筛选' : '筛选' }}</text><image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
+        <view v-if="canDevelop && !recent && !canPublic" class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'radius'"><view class="pool-chip"><text class="pool-chip-text">{{ radiusLabel }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
+        <view class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'filters'"><view class="pool-chip"><text class="pool-chip-text">{{ !finding && business.length > 0 ? '已筛选' : '筛选' }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
         <view class="sw-grow" />
-        <view v-if="canDevelop && canReadLeads" class="pool-tool-hit" hover-class="c-pressed" @click="myLeads"><view class="pool-leads"><text class="pool-chip-text">我的提报</text><image class="pool-down" src="/static/home/chevron-right.svg" /></view></view>
+        <view v-if="canDevelop && canReadLeads" class="pool-tool-hit" hover-class="c-pressed" @click="myLeads"><view class="pool-leads"><text class="pool-chip-text">我的提报</text><work-image class="pool-down" src="/static/home/chevron-right.svg" /></view></view>
       </view>
-      <view v-if="kind != 'PUBLIC'" class="c-filters"><view class="sw-row sw-grow"><view v-if="kind == 'MINE'" class="c-filter" @click="choosePhase"><text class="c-muted">{{ phaseTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="kind == 'MINE'" class="c-filter" @click="chooseProtection"><text class="c-muted">{{ protectionTitle }}</text><image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="cohort" class="c-filter" @click="explain"><text v-if="kind == 'COOPERATED'" class="c-muted">{{ periodLabel }} · </text><text class="c-muted">统计口径 ⓘ</text></view></view><text class="c-muted">{{ countLabel }}</text></view>
+      <view v-if="kind != 'PUBLIC'" class="c-filters"><view class="sw-row sw-grow"><view v-if="kind == 'MINE'" class="c-filter" @click="choosePhase"><text class="c-muted">{{ phaseTitle }}</text><work-image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="kind == 'MINE'" class="c-filter" @click="chooseProtection"><text class="c-muted">{{ protectionTitle }}</text><work-image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="cohort" class="c-filter" @click="explain"><text v-if="kind == 'COOPERATED'" class="c-muted">{{ periodLabel }} · </text><text class="c-muted">统计口径 ⓘ</text></view></view><text class="c-muted">{{ countLabel }}</text></view>
       <view v-if="!cohort && kind != 'PUBLIC'" class="c-nearby-bar"><view class="sw-grow"><text class="c-nearby-title">{{ nearDisplayed ? '离我最近 · 直线距离' : '默认顺序 · 定位后按距离排序' }}</text><text class="c-nearby-hint">{{ locationError.length > 0 ? locationError : loading && nearAnchor != null ? '正在更新附近排序，保留当前列表' : nearChanged ? '位置已变化，刷新后重新排序' : locationTime.length > 0 ? '距离更新于 ' + locationTime : nearAnchor != null ? '按上次位置显示，后台更新中' : '正在后台获取位置，可先查看客户' }}</text></view><button class="pool-control" :disabled="locationBusy || busy || loading" @click="refreshNearby">{{ locationBusy ? '更新距离…' : '刷新附近' }}</button></view>
     </view>
     <list-view v-if="!combinedEmpty" :key="listRevision" class="c-native-list" direction="vertical" @scrolltolower="more">
       <list-item v-if="kind == 'PUBLIC' && !finding && canPublic && rows.length > 0" type="pool-heading">
         <view class="pool-section c-list-content"><text class="c-heading">公海待认领</text><text class="c-muted">{{ countLabel }}</text></view>
       </list-item>
-      <list-item v-for="row in browseRows" :key="row.id" type="customer"><view class="c-list-row c-list-content"><view class="sw-row"><view class="sw-grow" @click="open(row)"><view class="sw-row"><text class="c-name c-list-name">{{ row.name }}</text><text v-if="row.tag.length > 0" class="c-tag">{{ row.tag }}</text><image v-if="kind != 'PUBLIC'" class="c-arrow" src="/static/home/chevron-right.svg" /></view><text v-if="row.address.length > 0" class="c-address">{{ row.address }}</text><text v-if="!cohort" class="c-nearby-distance">{{ row.distanceText }}</text><view class="c-metadata"><text class="c-muted">{{ row.meta }}</text><text class="c-muted">{{ row.deadline }}</text></view></view><view v-if="kind == 'PUBLIC' && canClaim" class="c-claim-hit" hover-class="c-pressed" @click="claim(row)"><view :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim c-claim-disabled' : 'c-claim'"><text :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim-text c-claim-text-disabled' : 'c-claim-text'">{{ row.blocked.length == 0 && (loading || error.length > 0) ? '待核实' : row.claimLabel }}</text></view></view></view><view v-if="row.blocked.length > 0" class="c-claim-notice" @click="open(row)"><text class="c-claim-message">{{ row.blocked }}</text></view></view></list-item>
+      <list-item v-for="row in browseRows" :key="row.id" type="customer"><view class="c-list-row c-list-content"><view class="sw-row"><view class="sw-grow" @click="open(row)"><view class="sw-row"><text class="c-name c-list-name">{{ row.name }}</text><text v-if="row.tag.length > 0" class="c-tag">{{ row.tag }}</text><work-image v-if="kind != 'PUBLIC'" class="c-arrow" src="/static/home/chevron-right.svg" /></view><text v-if="row.address.length > 0" class="c-address">{{ row.address }}</text><text v-if="!cohort" class="c-nearby-distance">{{ row.distanceText }}</text><view class="c-metadata"><text class="c-muted">{{ row.meta }}</text><text class="c-muted">{{ row.deadline }}</text></view></view><view v-if="kind == 'PUBLIC' && canClaim" class="c-claim-hit" hover-class="c-pressed" @click="claim(row)"><view :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim c-claim-disabled' : 'c-claim'"><text :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim-text c-claim-text-disabled' : 'c-claim-text'">{{ row.blocked.length == 0 && (loading || error.length > 0) ? '待核实' : row.claimLabel }}</text></view></view></view><view v-if="row.blocked.length > 0" class="c-claim-notice" @click="open(row)"><text class="c-claim-message">{{ row.blocked }}</text></view></view></list-item>
       <list-item v-if="!finding" type="status"><view class="c-list-content">
       <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button :class="kind == 'PUBLIC' ? 'pool-control' : 'sw-text-button'" :disabled="loading" @click="search">重试</button></view>
       <view v-if="(!loading || total != null) && error.length == 0 && rows.length == 0 && (kind != 'PUBLIC' || (canPublic && !showMapResults))" class="c-empty"><text class="c-muted">{{ kind == 'PUBLIC' ? '当前范围内没有公海门店' : '暂无符合条件的客户' }}</text><button v-if="kind != 'PUBLIC' && keyword.length > 0" class="sw-text-button" @click="clearSearch">清空搜索</button></view>
@@ -98,7 +98,7 @@
             <view v-for="area in areaOptions" :key="area.code" class="c-area-option" hover-class="c-pressed" @click="selectArea(area)">
               <text class="c-text sw-grow">{{ area.name }}</text>
               <text v-if="area.code == county" class="c-orange">✓</text>
-              <image v-else-if="area.level != 'COUNTY'" class="c-arrow" src="/static/home/chevron-right.svg" />
+              <work-image v-else-if="area.level != 'COUNTY'" class="c-arrow" src="/static/home/chevron-right.svg" />
             </view>
           </scroll-view>
         </template>

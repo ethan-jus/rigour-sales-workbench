@@ -7,7 +7,7 @@
       <view v-if="result != null" class="vr-state"><view class="sw-grow"><text class="vr-heading">{{ result!.label }}</text><text class="vr-muted vr-reason">{{ result!.reason }}</text></view></view>
       <view v-if="result?.canAppeal == true" class="vr-form"><text class="vr-heading">申诉原因 <text class="vr-required">*</text></text><textarea class="vr-input" v-model="reason" :disabled="busy" maxlength="2000" placeholder="说明实际到店及沟通情况，便于重新核实" /><text v-if="reasonError.length > 0" class="vr-error-text vr-reason">{{ reasonError }}</text><text class="vr-counter">{{ reason.length }}/2000</text></view>
       <text v-else-if="result != null" class="vr-muted vr-reason">当前状态不可再次申诉，请返回查看核验结果。</text>
-      <view v-if="capture.length > 0" class="vr-row" hover-class="sw-pressed" @click="evidence"><text class="vr-body">录音与原文</text><text class="vr-value">查看</text><image class="vr-arrow" src="/static/home/chevron-right.svg" /></view>
+      <view v-if="capture.length > 0" class="vr-row" hover-class="sw-pressed" @click="evidence"><text class="vr-body">录音与原文</text><text class="vr-value">查看</text><work-image class="vr-arrow" src="/static/home/chevron-right.svg" /></view>
     </view></scroll-view>
     <view v-if="result?.canAppeal == true" class="vr-footer"><view class="vr-footer-inner"><button class="vr-primary" hover-class="sw-pressed" :loading="busy" :disabled="busy || loading || error.length > 0" @click="submit">{{ busy ? '提交中…' : '提交申诉' }}</button></view></view>
   </view>

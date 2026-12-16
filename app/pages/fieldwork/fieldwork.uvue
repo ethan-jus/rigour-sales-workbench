@@ -2,7 +2,7 @@
   <view class="sw-page">
     <scroll-view v-show="!mapFullscreen" class="sw-page" direction="vertical" :scroll-into-view="recordAnchor">
       <view class="field-content">
-        <view class="field-date"><button class="field-step" aria-label="前一天" @click="moveDate(-1)">‹</button><picker mode="date" :value="date" :end="today" @change="selectDate"><view class="field-date-value"><text class="field-date-text">{{ dateLabel }}</text><image class="field-calendar" src="/static/home/calendar.svg" /></view></picker><button class="field-step" aria-label="后一天" :disabled="date == today" @click="moveDate(1)">›</button></view>
+        <view class="field-date"><button class="field-step" aria-label="前一天" @click="moveDate(-1)">‹</button><picker mode="date" :value="date" :end="today" @change="selectDate"><view class="field-date-value"><text class="field-date-text">{{ dateLabel }}</text><work-image class="field-calendar" src="/static/home/calendar.svg" /></view></picker><button class="field-step" aria-label="后一天" :disabled="date == today" @click="moveDate(1)">›</button></view>
         <text v-if="error.length > 0" class="field-error">{{ error }}</text><button v-if="error.length > 0" class="sw-text-button" :disabled="loading" @click="load">重试</button>
         <text v-if="loading" class="field-caption field-loading">正在更新…</text>
         <view class="field-map-box">
@@ -27,7 +27,7 @@
         <view class="field-section"><text class="field-heading sw-grow">当日记录</text><text class="field-caption">按时间先后</text></view>
         <text v-if="events.length == 0 && !loading" class="field-empty">当天暂无外勤记录</text>
         <view v-for="(event, index) in events" :key="event.key" :id="'record-' + event.key" :class="selected == event.key ? 'field-event field-event-selected' : 'field-event'">
-          <view class="field-rail"><text v-if="event.kind == 'visit'" class="field-number">{{ event.badge }}</text><image v-else class="field-flag" :src="event.kind == 'start' ? '/static/fieldwork/check-in.svg' : '/static/fieldwork/check-out.svg'" /><view v-if="index < events.length - 1" class="field-rail-line" /></view>
+          <view class="field-rail"><text v-if="event.kind == 'visit'" class="field-number">{{ event.badge }}</text><work-image v-else class="field-flag" :src="event.kind == 'start' ? '/static/fieldwork/check-in.svg' : '/static/fieldwork/check-out.svg'" /><view v-if="index < events.length - 1" class="field-rail-line" /></view>
           <view class="sw-grow"><view class="sw-row"><text class="field-event-title sw-grow">{{ event.title }}</text><text class="field-event-time">{{ event.time }}</text></view><text v-if="event.kind == 'visit'" class="field-event-meta">{{ event.timeRange }} · {{ event.dwell }}</text><text v-if="event.storeLeg.length > 0" class="field-event-meta">{{ event.storeLeg }}</text><text class="field-address">{{ event.address }}</text><text v-if="event.reason.length > 0" class="field-event-meta">恢复原因：{{ event.reason }}</text>
             <view v-if="event.kind == 'visit'" class="field-event-actions"><button class="field-detail" @click="selectEvent(event)">查看拜访</button></view>
           </view>

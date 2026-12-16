@@ -24,7 +24,7 @@
           <view class="lead-row" hover-class="sw-pressed" @click="openChoice('area')">
             <text class="lead-label">所在地区 <text class="lead-required">*</text></text>
             <text :class="area.length == 0 ? 'lead-value lead-hint' : 'lead-value'">{{ areaLabel }}</text>
-            <image class="c-arrow" src="/static/home/chevron-right.svg" />
+            <work-image class="c-arrow" src="/static/home/chevron-right.svg" />
           </view>
           <view class="lead-row">
             <text class="lead-label">详细地址 <text class="lead-required">*</text></text>
@@ -33,12 +33,12 @@
           <view class="lead-row" hover-class="sw-pressed" @click="openLocation">
             <text class="lead-label">门店位置 <text class="lead-required">*</text></text>
             <text :class="point == null ? 'lead-value lead-hint' : 'lead-value'">{{ point == null ? '在地图上选点' : point!.address }}</text>
-            <image class="lead-pin" src="/static/home/map-pin.svg" />
+            <work-image class="lead-pin" src="/static/home/map-pin.svg" />
           </view>
           <view class="lead-row" hover-class="sw-pressed" @click="openChoice('type')">
             <text class="lead-label">门店分类 <text class="lead-required">*</text></text>
             <text :class="type.length == 0 ? 'lead-value lead-hint' : 'lead-value'">{{ typeLabel }}</text>
-            <image class="c-arrow" src="/static/home/chevron-right.svg" />
+            <work-image class="c-arrow" src="/static/home/chevron-right.svg" />
           </view>
           <view class="lead-row">
             <text class="lead-label">公开电话</text>
@@ -48,14 +48,14 @@
             <text class="lead-label">门头照片 <text class="lead-required">*</text></text>
             <text class="i-caption">请拍清完整招牌，店名可附分店名称。</text>
             <view v-if="hasPhoto" class="lead-photo">
-              <image v-if="previewPath.length > 0" class="lead-thumbnail" :src="previewPath" mode="aspectFill" />
+              <work-image v-if="previewPath.length > 0" class="lead-thumbnail" :src="previewPath" mode="aspectFill" />
               <text v-else class="lead-photo-caption">{{ photoLoadFailed ? '重新加载' : '加载中…' }}</text>
               <button class="lead-photo-hit" :aria-label="photoLoadFailed && previewPath.length == 0 ? '重新加载门头照片' : '更换门头照片'" :disabled="busy || choosingPhoto" hover-class="lead-hit-pressed" @click="tapPhoto" />
               <view class="lead-remove-badge"><text class="lead-cross">×</text></view>
               <button class="lead-remove-hit" aria-label="移除门头照片" :disabled="busy || choosingPhoto" hover-class="lead-hit-pressed" @click="removePhoto" />
             </view>
             <view v-else class="lead-photo lead-photo-add">
-              <image class="lead-camera" src="/static/visits/camera.svg" />
+              <work-image class="lead-camera" src="/static/visits/camera.svg" />
               <text class="lead-photo-caption">添加照片</text>
               <button class="lead-photo-hit" aria-label="添加门头照片" :disabled="busy || choosingPhoto" hover-class="lead-hit-pressed" @click="openPhotoMenu" />
             </view>

@@ -1,0 +1,37 @@
+<template>
+  <!-- #ifdef APP-IOS -->
+  <view style="overflow: hidden;">
+    <native-view style="width: 100%; height: 100%;" @init="bindImage" @imageFailed="failed" />
+  </view>
+  <!-- #endif -->
+  <!-- #ifndef APP-IOS -->
+  <image :src="src" :mode="mode" @error="failed" />
+  <!-- #endif -->
+</template>
+
+<script setup lang="uts">
+// #ifdef APP-IOS
+import { WorkImageBinding } from '@/uni_modules/rigour-image'
+// #endif
+const props = withDefaults(defineProps<{ src: string, mode?: string }>(), { mode: 'scaleToFill' })
+const emit = defineEmits<{ (event: 'error'): void }>()
+function failed(): void { emit('error') }
+
+// #ifdef APP-IOS
+let binding: WorkImageBinding | null = null
+let disposed = false
+function refresh(): void { binding?.show(props.src, props.mode) }
+function bindImage(event: UniNativeViewInitEvent): void {
+  if (disposed || binding != null) return
+  binding = new WorkImageBinding(event.detail.element)
+  refresh()
+}
+watch((): string => props.src, () => { refresh() })
+watch((): string => props.mode, () => { refresh() })
+onBeforeUnmount(() => {
+  disposed = true
+  binding?.destroy()
+  binding = null
+})
+// #endif
+</script>

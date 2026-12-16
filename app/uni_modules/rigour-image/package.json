@@ -1,0 +1,1 @@
+{"id":"rigour-image","displayName":"工作台 iOS 图片","version":"1.0.0","description":"绑定页面内的原生图片视图","uni_modules":{"type":"uts","dependencies":[],"encrypt":[],"platforms":{"client":{"App":{"app-android":"n","app-ios":"y","app-harmony":"n"}}}}}

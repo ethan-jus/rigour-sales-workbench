@@ -9,20 +9,20 @@
     <scroll-view class="evidence-body" direction="vertical"><view class="evidence-content">
       <view v-if="error.length > 0" class="evidence-error"><text class="evidence-error-text">{{ error }}</text><button class="evidence-action" :disabled="loading" @click="load">重试</button></view>
       <text v-if="loading" class="evidence-muted evidence-loading">正在读取录音与原文…</text>
-      <view v-else-if="clips.length == 0" class="evidence-empty"><image class="evidence-empty-icon" src="/static/visits/mic.svg" /><text class="evidence-subtitle">暂无已同步录音</text><text class="evidence-muted evidence-empty-note">材料同步完成后会在这里显示。</text><button class="evidence-action" @click="load">刷新</button></view>
+      <view v-else-if="clips.length == 0" class="evidence-empty"><work-image class="evidence-empty-icon" src="/static/visits/mic.svg" /><text class="evidence-subtitle">暂无已同步录音</text><text class="evidence-muted evidence-empty-note">材料同步完成后会在这里显示。</text><button class="evidence-action" @click="load">刷新</button></view>
       <view v-else-if="tab == '原文'">
         <view v-for="line in lines" :key="line.startMs" :class="position >= line.startMs && position < line.endMs ? 'transcript-line transcript-active' : 'transcript-line'" hover-class="sw-pressed" @click="playAt(line.startMs)"><text class="transcript-time">{{ line.clock }}</text><view class="transcript-content"><text v-if="line.speaker.length > 0" class="transcript-speaker">{{ line.speaker }}</text><text class="transcript-text">{{ line.text }}</text></view></view>
         <text v-if="lines.length == 0 && plain.length > 0" class="transcript-text">{{ plain }}</text>
         <view v-else-if="lines.length == 0" class="evidence-empty"><text class="evidence-subtitle">{{ transcriptEmpty }}</text><text class="evidence-muted evidence-empty-note">录音已保存，可先收听完整录音。</text><button class="evidence-action" @click="load">刷新原文</button></view>
       </view>
       <view v-else>
-        <view class="recording-row" hover-class="sw-pressed" @click="togglePlay"><image class="audio-icon" src="/static/visits/mic.svg" /><view class="sw-grow"><text class="evidence-subtitle">本次拜访完整录音</text><text class="evidence-small">{{ durationLabel }}</text></view><image class="audio-arrow" src="/static/home/chevron-right.svg" /></view>
+        <view class="recording-row" hover-class="sw-pressed" @click="togglePlay"><work-image class="audio-icon" src="/static/visits/mic.svg" /><view class="sw-grow"><text class="evidence-subtitle">本次拜访完整录音</text><text class="evidence-small">{{ durationLabel }}</text></view><work-image class="audio-arrow" src="/static/home/chevron-right.svg" /></view>
         <text class="evidence-muted evidence-recording-note">可拖动进度条，或点击原文定位到对应录音。</text>
       </view>
     </view></scroll-view>
     <view v-if="clips.length > 0" class="audio-panel"><view class="audio-inner">
       <slider class="audio-slider" :value="position" :max="duration" :disabled="duration <= 1 || downloading" activeColor="#c64c1c" backgroundColor="#d6dbdf" :block-size="16" @change="seek" />
-      <view class="audio-bar"><text class="audio-time">{{ clock }}</text><view class="audio-control"><button class="audio-button" aria-label="播放或暂停录音" :disabled="downloading" @click="togglePlay" /><image class="audio-play-icon" :src="playing ? '/static/visits/pause-white.svg' : '/static/visits/play-white.svg'" @click="togglePlay" /></view><text class="audio-time">{{ durationLabel }}</text></view>
+      <view class="audio-bar"><text class="audio-time">{{ clock }}</text><view class="audio-control"><button class="audio-button" aria-label="播放或暂停录音" :disabled="downloading" @click="togglePlay" /><work-image class="audio-play-icon" :src="playing ? '/static/visits/pause-white.svg' : '/static/visits/play-white.svg'" @click="togglePlay" /></view><text class="audio-time">{{ durationLabel }}</text></view>
       <text v-if="downloading" class="evidence-small audio-reading">读取录音中…</text>
     </view></view>
   </view>

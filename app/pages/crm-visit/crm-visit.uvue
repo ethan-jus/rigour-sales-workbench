@@ -12,7 +12,7 @@
           <view v-if="ready && submitted" class="cv-result" hover-class="sw-pressed" @click="openResult">
             <text :class="resultSymbolClass">{{ resultSymbol }}</text>
             <view class="sw-grow"><text class="cv-result-label">{{ interrupted ? '拜访已异常结束' : cancelled ? '拜访已取消' : resultLabel }}</text><text class="cv-small cv-result-reason">{{ interrupted ? '作业权限中断，现场材料已保留' : cancelled ? '本次未计为完成拜访' : reviewReason }}</text></view>
-            <image v-if="!cancelled" class="cv-arrow" src="/static/home/chevron-right.svg" />
+            <work-image v-if="!cancelled" class="cv-arrow" src="/static/home/chevron-right.svg" />
           </view>
           <view v-if="ready && !submitted && captureId.length > 0" class="cv-recording" hover-class="sw-pressed" @click="openRecordings">
             <view :class="recordingHere && crmRecorder.phase == 'recording' ? 'cv-dot cv-dot-active' : 'cv-dot'" /><text class="cv-recording-text">{{ recordingStatus }}</text><button v-if="status == 'CHECKED_IN' && !ending && (userPaused || (recordingHere && crmRecorder.phase == 'recording'))" class="cv-text-action" :disabled="busy || (userPaused && recordingActive)" @click.stop="toggleRecording">{{ userPaused ? '继续录音' : '暂停录音' }}</button><text v-else class="cv-small">查看状态</text>
@@ -24,13 +24,13 @@
         <view v-if="error.length > 0" id="visit-error" class="cv-error"><text class="cv-error-text">{{ error }}</text><button class="cv-text-action" :disabled="busy" @click="reload">重试</button></view>
         <text v-if="loading" class="cv-muted cv-loading">正在加载拜访记录…</text>
         <view v-if="baseLoaded && !ready && !loading" class="cv-card"><text class="cv-heading">{{ status == 'CHECKED_IN' ? '拜访进行中' : '拜访已结束' }}</text><text v-if="note.length > 0" class="cv-paragraph">{{ note }}</text><button v-if="submitted && !cancelled" class="cv-result-link" @click="openVerification">查看核验详情与申诉 ›</button></view>
-        <view v-if="ready && cancelled && captureId.length > 0" class="cv-card cv-card-last"><text class="cv-heading">现场材料</text><view class="cv-audio-row" hover-class="sw-pressed" @click="openEvidence"><image class="cv-icon" src="/static/visits/mic.svg" /><view class="cv-audio-copy"><text class="cv-label">录音与原文</text><text class="cv-small">查看已保存录音</text></view><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view></view>
+        <view v-if="ready && cancelled && captureId.length > 0" class="cv-card cv-card-last"><text class="cv-heading">现场材料</text><view class="cv-audio-row" hover-class="sw-pressed" @click="openEvidence"><work-image class="cv-icon" src="/static/visits/mic.svg" /><view class="cv-audio-copy"><text class="cv-label">录音与原文</text><text class="cv-small">查看已保存录音</text></view><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view></view>
         <view v-if="ready && (interrupted || cancelled) && recordingHere && crmRecorder.phase == 'save-error'" class="cv-card">
           <text class="cv-label">本机录音待保存</text><button class="cv-text-action" @click="retryRecording">重试保存</button>
         </view>
         <view v-if="ready && cancelled && note.length > 0" class="cv-card"><text class="cv-label">保留的拜访备注</text><text class="cv-paragraph">{{ note }}</text></view>
         <view v-if="ready && cancelled && media.photos.length > 0" class="cv-card">
-          <text class="cv-label">已保留的照片</text><view class="cv-photos"><image v-for="photo in media.photos" :key="photo.id" class="cv-photo" :src="photoPath(photo)" mode="aspectFill" @click="preview(photo)" /></view>
+          <text class="cv-label">已保留的照片</text><view class="cv-photos"><work-image v-for="photo in media.photos" :key="photo.id" class="cv-photo" :src="photoPath(photo)" mode="aspectFill" @click="preview(photo)" /></view>
         </view>
         <template v-if="ready && !cancelled">
           <view v-if="submitted && syncStatus == 'CONFLICT'" class="cv-error"><text class="cv-error-text">拜访已保存，门店资料有更新，请在客户详情核实</text></view>
@@ -41,10 +41,10 @@
             <text class="cv-muted cv-notice">完成拜访即可延续客户保护；录音时长用于有效拜访核验，不是完成拜访的门槛。</text>
             <view class="cv-card">
               <view class="cv-heading-row"><text class="cv-section-number">01</text><text class="cv-heading">门店现状</text></view>
-              <view id="visit-status" class="cv-field" hover-class="sw-pressed" @click="openOptions('status', 'CRM_STORE_BUSINESS_STATUS', '营业状态')"><text class="cv-label">营业状态 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('CRM_STORE_BUSINESS_STATUS', fieldwork.businessStatus) }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+              <view id="visit-status" class="cv-field" hover-class="sw-pressed" @click="openOptions('status', 'CRM_STORE_BUSINESS_STATUS', '营业状态')"><text class="cv-label">营业状态 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('CRM_STORE_BUSINESS_STATUS', fieldwork.businessStatus) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
               <text v-if="fieldError('status').length > 0" class="cv-field-error">{{ fieldError('status') }}</text>
               <view v-if="fieldwork.businessStatus == 'TEMP_CLOSED' || fieldwork.businessStatus == 'CLOSED'" id="visit-status-reason" class="cv-input-block"><text class="cv-label">停业依据 <text class="cv-required">*</text></text><input class="cv-input" v-model="fieldwork.businessStatusReason" :disabled="busy" maxlength="500" placeholder="如现场告示、负责人确认" @input="saveDraft" /><text v-if="fieldError('status-reason').length > 0" class="cv-field-error">{{ fieldError('status-reason') }}</text></view>
-              <view id="visit-type" class="cv-field cv-field-last" hover-class="sw-pressed" @click="openOptions('type', 'STORE_BUSINESS_TYPE', '经营类型')"><text class="cv-label">经营类型 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('STORE_BUSINESS_TYPE', fieldwork.businessTypeCode) }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+              <view id="visit-type" class="cv-field cv-field-last" hover-class="sw-pressed" @click="openOptions('type', 'STORE_BUSINESS_TYPE', '经营类型')"><text class="cv-label">经营类型 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('STORE_BUSINESS_TYPE', fieldwork.businessTypeCode) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
               <text v-if="fieldError('type').length > 0" class="cv-field-error">{{ fieldError('type') }}</text>
             </view>
             <view class="cv-card">
@@ -52,7 +52,7 @@
               <view id="visit-outcome" class="cv-outcome"><button v-for="option in options('VISIT_CONTACT_OUTCOME')" :key="option.code" :class="outcome == option.code ? 'cv-outcome-button cv-chip-selected' : 'cv-outcome-button'" hover-class="sw-pressed" :disabled="busy" @click="chooseOutcome(option.code)">{{ outcome == option.code ? '✓ ' : '' }}{{ option.name }}</button></view>
               <text v-if="fieldError('outcome').length > 0" class="cv-field-error">{{ fieldError('outcome') }}</text>
               <template v-if="outcome == 'CONTACTED'">
-                <view id="visit-contacts" class="cv-field" hover-class="sw-pressed" @click="openPeople"><text class="cv-label">接待人 <text class="cv-required">*</text></text><text class="cv-field-value">{{ selectedPeople }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+                <view id="visit-contacts" class="cv-field" hover-class="sw-pressed" @click="openPeople"><text class="cv-label">接待人 <text class="cv-required">*</text></text><text class="cv-field-value">{{ selectedPeople }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
                 <input v-if="offlineMode && captureId.startsWith('offline-') && selected.length == 0" v-model="offlineName" class="cv-input" placeholder="没有已存联系人？填写现场接待人姓名" :maxlength="64" @blur="saveDraft" />
                 <text v-if="fieldError('contacts').length > 0" class="cv-field-error">{{ fieldError('contacts') }}</text>
 
@@ -65,7 +65,7 @@
                 <view id="visit-communication-note" class="cv-input-block"><text class="cv-label">沟通要点 <text class="cv-required">*</text></text><visit-note-input :initial-value="note" :disabled="busy" placeholder="例如：店长想先看报价，约好周五再联系" @edit="editNote" /><text v-if="fieldError('communication-note').length > 0" class="cv-field-error">{{ fieldError('communication-note') }}</text></view>
               </template>
               <template v-else-if="outcome.length > 0">
-                <view id="visit-reason" class="cv-field cv-field-last" hover-class="sw-pressed" @click="openOptions('reason', 'VISIT_NO_CONTACT_REASON', '未接触原因')"><text class="cv-label">未接触原因 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('VISIT_NO_CONTACT_REASON', fieldwork.noContactReason) }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+                <view id="visit-reason" class="cv-field cv-field-last" hover-class="sw-pressed" @click="openOptions('reason', 'VISIT_NO_CONTACT_REASON', '未接触原因')"><text class="cv-label">未接触原因 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('VISIT_NO_CONTACT_REASON', fieldwork.noContactReason) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
                 <text v-if="fieldError('reason').length > 0" class="cv-field-error">{{ fieldError('reason') }}</text>
                 <view v-if="fieldwork.noContactReason == 'OTHER'" id="visit-reason-detail" class="cv-input-block"><text class="cv-label">原因说明 <text class="cv-required">*</text></text><input class="cv-input" v-model="fieldwork.noContactDetail" :disabled="busy" maxlength="500" placeholder="请补充未接触原因" @input="saveDraft" /><text v-if="fieldError('reason-detail').length > 0" class="cv-field-error">{{ fieldError('reason-detail') }}</text></view>
               </template>
@@ -97,24 +97,24 @@
           <view id="visit-photos" class="cv-card">
             <view class="cv-section-title"><view class="cv-heading-row"><text v-if="!submitted" class="cv-section-number">03</text><text class="cv-heading">{{ submitted ? '现场材料' : '现场照片' }} <text v-if="!submitted" class="cv-required">*</text></text></view><text class="cv-small">{{ visiblePhotoCount }}张照片</text></view>
             <view class="cv-photos">
-              <view v-for="photo in media.photos" :key="photo.id" class="cv-photo-control"><image class="cv-photo" :src="photoPath(photo)" mode="aspectFill" aria-label="查看现场照片" @click="preview(photo)" /><text v-if="photo.withdrawPending == true" class="cv-photo-pending">待联网撤回</text><view v-else-if="photo.uploaded && !submitted" class="cv-photo-check"><image class="cv-photo-check-icon" src="/static/visits/check-white.svg" /></view><text v-else-if="!photo.uploaded" class="cv-photo-pending">{{ photo.captureSource == 'FILE_IMPORT' ? '历史导入' : photo.rejection != null ? '未同步' : '待同步' }}</text><template v-if="!submitted"><view class="cv-remove-badge"><text class="cv-remove-cross">×</text></view><button class="cv-remove-hit" aria-label="移除现场照片" :disabled="busy" @click.stop="removePhoto(photo)" /></template></view>
-              <view v-if="status == 'CHECKED_IN' && !submitted" class="cv-camera" hover-class="sw-pressed" aria-label="拍摄现场照片" @click="takePhoto"><image class="cv-camera-icon" src="/static/visits/camera.svg" /><text class="cv-muted cv-camera-label">{{ photoCaptureActive ? '处理中…' : '拍照' }}</text></view>
+              <view v-for="photo in media.photos" :key="photo.id" class="cv-photo-control"><work-image class="cv-photo" :src="photoPath(photo)" mode="aspectFill" aria-label="查看现场照片" @click="preview(photo)" /><text v-if="photo.withdrawPending == true" class="cv-photo-pending">待联网撤回</text><view v-else-if="photo.uploaded && !submitted" class="cv-photo-check"><work-image class="cv-photo-check-icon" src="/static/visits/check-white.svg" /></view><text v-else-if="!photo.uploaded" class="cv-photo-pending">{{ photo.captureSource == 'FILE_IMPORT' ? '历史导入' : photo.rejection != null ? '未同步' : '待同步' }}</text><template v-if="!submitted"><view class="cv-remove-badge"><text class="cv-remove-cross">×</text></view><button class="cv-remove-hit" aria-label="移除现场照片" :disabled="busy" @click.stop="removePhoto(photo)" /></template></view>
+              <view v-if="status == 'CHECKED_IN' && !submitted" class="cv-camera" hover-class="sw-pressed" aria-label="拍摄现场照片" @click="takePhoto"><work-image class="cv-camera-icon" src="/static/visits/camera.svg" /><text class="cv-muted cv-camera-label">{{ photoCaptureActive ? '处理中…' : '拍照' }}</text></view>
             </view>
             <text v-if="!submitted && visiblePhotoCount < requiredPhotos" class="cv-small cv-photo-hint">还差 {{ requiredPhotos - visiblePhotoCount }} 张门头照</text>
             <text v-if="media.photos.length == 0 && status == 'CHECKED_OUT'" class="cv-muted">{{ photoCount > 0 ? '照片已存档，本机暂无预览' : '暂无照片' }}</text>
             <text v-if="fieldError('photos').length > 0 && !submitted" class="cv-field-error">{{ fieldError('photos') }}</text>
-            <view v-if="submitted && captureId.length > 0" class="cv-audio-row"><image class="cv-icon" src="/static/visits/mic.svg" /><view class="cv-audio-copy"><text class="cv-label">录音与原文</text><text class="cv-small">{{ recordingStatus }}</text></view><button class="cv-text-action" hover-class="sw-pressed" @click="openEvidence">查看 ›</button></view>
+            <view v-if="submitted && captureId.length > 0" class="cv-audio-row"><work-image class="cv-icon" src="/static/visits/mic.svg" /><view class="cv-audio-copy"><text class="cv-label">录音与原文</text><text class="cv-small">{{ recordingStatus }}</text></view><button class="cv-text-action" hover-class="sw-pressed" @click="openEvidence">查看 ›</button></view>
             <view v-if="pendingMaterials > 0" class="cv-file-row"><text class="cv-muted sw-grow">{{ pendingMaterials }}项材料待同步</text><button class="cv-text-action" :disabled="busy || crmUploadState.busy" v-show="!offlineMode" @click="upload">{{ crmUploadState.busy ? '同步中' : '重试' }}</button></view>
           </view>
 
           <view id="visit-followup" class="cv-card cv-card-last">
             <view class="cv-section-title"><view class="cv-heading-row"><text v-if="!submitted" class="cv-section-number">04</text><text class="cv-heading">后续跟进</text></view><button v-if="!submitted && (fieldwork.nextAction.length > 0 || fieldwork.nextContactDate.length > 0)" class="cv-text-action" :disabled="busy" @click="clearFollowup">清除</button></view>
             <template v-if="!submitted">
-              <view class="cv-field" hover-class="sw-pressed" @click="openOptions('followup', 'VISIT_NEXT_ACTION', '跟进行动')"><text class="cv-label">下次行动 <text v-if="fieldwork.nextContactDate.length > 0" class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('VISIT_NEXT_ACTION', fieldwork.nextAction) }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
-              <view class="cv-field cv-field-last" hover-class="sw-pressed" @click="openFollowupDate"><text class="cv-label">跟进日期 <text v-if="fieldwork.nextAction.length > 0" class="cv-required">*</text></text><text class="cv-field-value">{{ followupDateLabel }}</text><image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+              <view class="cv-field" hover-class="sw-pressed" @click="openOptions('followup', 'VISIT_NEXT_ACTION', '跟进行动')"><text class="cv-label">下次行动 <text v-if="fieldwork.nextContactDate.length > 0" class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('VISIT_NEXT_ACTION', fieldwork.nextAction) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+              <view class="cv-field cv-field-last" hover-class="sw-pressed" @click="openFollowupDate"><text class="cv-label">跟进日期 <text v-if="fieldwork.nextAction.length > 0" class="cv-required">*</text></text><text class="cv-field-value">{{ followupDateLabel }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
               <text v-if="fieldError('followup').length > 0" class="cv-field-error">{{ fieldError('followup') }}</text>
               <view v-if="outcome != 'CONTACTED'" class="cv-notes"><text class="cv-label">补充记录 <text class="cv-small">选填</text></text><visit-note-input :initial-value="note" :disabled="busy" placeholder="记录沟通要点或后续安排" @edit="editNote" /></view>
-              <view v-if="draftSaved" class="cv-saved"><image class="cv-saved-icon" src="/static/visits/check.svg" /><text class="cv-small">草稿已保存在本机</text></view>
+              <view v-if="draftSaved" class="cv-saved"><work-image class="cv-saved-icon" src="/static/visits/check.svg" /><text class="cv-small">草稿已保存在本机</text></view>
             </template>
             <template v-else>
               <text v-if="fieldwork.nextAction.length == 0 && fieldwork.nextContactDate.length == 0" class="cv-muted">未安排后续跟进</text>

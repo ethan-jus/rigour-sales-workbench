@@ -1,6 +1,6 @@
 <template>
   <scroll-view class="sw-page" direction="vertical"><view class="me-content">
-    <view class="sync-heading"><image class="sync-icon" src="/static/profile/sync.svg" /><text class="me-title">{{ crmUploadState.busy ? '正在同步材料' : crmUploadState.pending > 0 ? '有材料待同步' : '材料已同步' }}</text><text class="me-note">{{ crmUploadState.pending > 0 ? crmUploadState.pending.toString() + ' 次拜访的材料等待完成' : '当前账号在本机没有待同步材料' }}</text></view>
+    <view class="sync-heading"><work-image class="sync-icon" src="/static/profile/sync.svg" /><text class="me-title">{{ crmUploadState.busy ? '正在同步材料' : crmUploadState.pending > 0 ? '有材料待同步' : '材料已同步' }}</text><text class="me-note">{{ crmUploadState.pending > 0 ? crmUploadState.pending.toString() + ' 次拜访的材料等待完成' : '当前账号在本机没有待同步材料' }}</text></view>
     <view class="me-panel"><text class="me-label">{{ crmUploadState.pending > 0 ? '材料保留在本机' : '同步完成后，继续查看拜访结果' }}</text><text class="me-note me-spacer">{{ crmUploadState.pending > 0 ? '保持网络连接和应用打开，完成同步前请勿卸载应用或清除数据。' : '材料同步不代表拜访已提交或核验通过，请以对应拜访的最终状态为准。' }}</text></view>
     <text v-if="message.length > 0" class="me-note me-spacer">{{ message }}</text>
     <button v-if="crmUploadState.pending > 0" class="me-primary" :disabled="busy || crmUploadState.busy" :loading="busy || crmUploadState.busy" @click="retry">{{ busy || crmUploadState.busy ? '正在同步…' : '重新同步' }}</button>

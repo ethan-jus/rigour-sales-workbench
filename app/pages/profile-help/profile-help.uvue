@@ -2,7 +2,7 @@
   <scroll-view class="sw-page" direction="vertical"><view class="me-content">
     <template v-if="view == 'help'">
       <text class="me-note me-spacer">常见问题与操作说明</text>
-      <view v-for="article in articles" :key="article.id" class="me-row" @click="open(article.id)"><text class="me-label sw-grow">{{ article.title }}</text><image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
+      <view v-for="article in articles" :key="article.id" class="me-row" @click="open(article.id)"><text class="me-label sw-grow">{{ article.title }}</text><work-image class="me-chevron" src="/static/home/chevron-right.svg" /></view>
     </template>
     <template v-else-if="view == 'permissions'">
       <text class="me-note me-spacer">按使用场景申请权限，可随时在手机系统设置中管理。</text>

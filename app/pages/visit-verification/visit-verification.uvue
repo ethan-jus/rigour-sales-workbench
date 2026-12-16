@@ -16,7 +16,7 @@
           <text v-if="result!.reason.length > 0" class="vr-body vr-reason">{{ result!.reason }}</text>
           <text v-if="result!.state == 'ERROR'" class="vr-muted vr-reason">系统处理未完成，请稍后刷新，原始录音已保留。</text></view>
       </template>
-      <view v-if="capture.length > 0" class="vr-row" hover-class="sw-pressed" @click="evidence"><text class="vr-body">录音与原文</text><text class="vr-value">{{ transcriptProgress || '查看' }}</text><image class="vr-arrow" src="/static/home/chevron-right.svg" /></view>
+      <view v-if="capture.length > 0" class="vr-row" hover-class="sw-pressed" @click="evidence"><text class="vr-body">录音与原文</text><text class="vr-value">{{ transcriptProgress || '查看' }}</text><work-image class="vr-arrow" src="/static/home/chevron-right.svg" /></view>
       <view v-if="appeals.length > 0" class="vr-form"><text class="vr-heading">申诉记录</text>
         <view v-for="item in appeals" :key="item.id" class="vr-history"><view class="vr-history-row"><view class="vr-history-dot" /><text class="vr-history-status">{{ item.status }}</text></view><text class="vr-time">{{ item.time }}</text><text class="vr-body vr-reason">{{ item.reason }}</text><text v-if="item.decision.length > 0" class="vr-heading vr-reason">{{ item.decision }}</text><text v-if="item.note.length > 0" class="vr-body vr-reason">{{ item.note }}</text></view>
       </view>
