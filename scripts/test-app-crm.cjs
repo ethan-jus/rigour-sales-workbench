@@ -282,7 +282,7 @@ function mediaFixture(storage = new Map(), visit = {}) {
   modules['./work-photo.uts'] = photoModule.exports
   modules['./field-media-upload.uts'] = uploader.exports
   vm.runInNewContext(compiled, ctx)
-  return { images, compressions, diagnostics, media: ctx.exports, storage, uploads, commands, copies, session, clip, starts, startErrors, delayed, protection, failingUploadFiles, responses, tick: () => { for (const { fn, delay } of [...intervals.values()]) if (delay === 100) fn() },
+  return { offline: modules["./offline-visit.uts"], crm, images, compressions, diagnostics, media: ctx.exports, storage, uploads, commands, copies, session, clip, starts, startErrors, delayed, protection, failingUploadFiles, responses, tick: () => { for (const { fn, delay } of [...intervals.values()]) if (delay === 100) fn() },
     recentLocation: value => { recentPoint = value == null ? null : object(value) },
     failedUpload: value => { uploadFails = value }, failedLocation: () => { locationFails = true }, cameras: () => cameras, ruleCalls: () => ruleCalls, locationCalls: () => locationCalls, camera: () => cameraRequest,
     saveRecording: (clipToSave = clip) => { state = { ...state, phase: 'saved', savedPath: '/files/' + clipToSave.fileName }; onChange(state) },
@@ -871,8 +871,12 @@ test('basement capture survives loss of session connectivity and restart, isolat
   const upload=async id=>uploads.push(fixture().remoteCapture(id))
   await assert.rejects(fixture().syncLocalVisit(v.capture,upload),/网络超时/)
   assert.equal(fixture().localVisit(v.capture).server,'real')
+  assert.equal(fixture().pendingLocalVisit('real').capture,v.capture)
+  assert.equal(fixture().pendingLocalVisit(v.capture).server,'real')
+  assert.equal(fixture().pendingLocalVisit(''),null)
   await fixture().syncLocalVisit(v.capture,upload)
   assert.equal(fixture().localVisits().length,0)
+  assert.equal(fixture().pendingLocalVisit('real'),null)
   assert.deepEqual(uploads,['real','real'])
   assert.equal(requests[0].body.location,null)
   assert.equal(requests[0].body.requestId,v.capture)
@@ -912,4 +916,72 @@ test('visit resamples a precise outlier, prefers reliable GPS, and rejects unres
   assert.equal((await locate({...network,gps:true},{...gps,gps:false,accuracy:8})).location.latitude,network.latitude)
   await assert.rejects(locate(network,{...gps,gps:false}),/定位不稳定/)
   await assert.rejects(locate({...network,conflict:true},new Error('超时')),/定位不稳定/)
+})
+
+
+function pendingMedia() {
+  const f = mediaFixture()
+  const draft = {capture:'offline-one',server:'remote',ended:123,message:''}
+  const mediaKey = 'rigour.crm.media.v1.tenant%3Aone.offline-one'
+  const queueKey = 'rigour.crm.upload.v1.tenant%3Aone'
+  f.storage.set(mediaKey, JSON.stringify({photos:[],recordings:[{clip:f.clip,uploaded:false}]}))
+  f.storage.set(queueKey, JSON.stringify([draft.capture]))
+  let saved = draft
+  Object.assign(f.offline, {
+    localVisits:()=>saved ? [saved] : [], localVisit:id=>saved?.capture===id ? saved : null,
+    saveLocalVisit:(owner,v)=>{assert.equal(owner,'tenant:one');saved=v},
+    removeLocalVisit:(owner,id)=>{assert.equal(owner,'tenant:one');assert.equal(id,draft.capture);saved=null},
+    syncLocalVisit:async(id,upload)=>{await upload(id);saved=null},remoteCapture:()=>draft.server
+  })
+  return {...f,draft,queueKey}
+}
+
+test('a rejected recording explains why the ended visit is pending and explicit retry really uploads',async()=>{
+  const f=pendingMedia()
+  f.responses.set(f.clip.fileName,{statusCode:400,data:JSON.stringify({code:'SALES_RECORDING_INVALID',message:'录音文件不是完整有效的AAC音频'})})
+  await f.media.crmRunUploadQueue()
+  assert.match(f.draft.message,/录音/)
+  await f.media.crmRunUploadQueue()
+  assert.equal(f.uploads.length,1)
+  f.responses.clear()
+  f.media.retryLocalUpload(f.draft.capture)
+  await new Promise(setImmediate)
+  assert.equal(f.uploads.length,2)
+  assert.equal(f.offline.localVisits().length,0)
+})
+
+test('pending cancellation needs a confirmed server receipt, keeps files and uses the mapped capture',async()=>{
+  const f=pendingMedia()
+  await assert.rejects(f.media.cancelPendingVisit(f.draft.capture),/未确认/)
+  assert.equal(f.offline.localVisits().length,1)
+  f.crm.crmCall=async(url,method)=>{assert.equal(url,'/sales/me/visits/remote/cancel');assert.equal(method,'POST');return object({data:{status:'CANCELLED'}})}
+  await f.media.cancelPendingVisit(f.draft.capture)
+  assert.equal(f.uploads.length,0)
+  assert.equal(f.offline.localVisits().length,0)
+  assert.equal(f.media.crmMedia(f.draft.capture).recordings[0].uploaded,false)
+  assert.deepEqual(JSON.parse(f.storage.get(f.queueKey)),[])
+  f.media.crmQueueUpload(f.draft.capture)
+  assert.deepEqual(JSON.parse(f.storage.get(f.queueKey)),[])
+})
+
+test('remote cancellation retires even a blocked draft without resubmitting, isolated across accounts',async()=>{
+  const f=pendingMedia()
+  f.draft.message='录音未通过核验'
+  f.crm.crmCall=async()=>object({data:{status:'CANCELLED'}})
+  await f.media.crmRunUploadQueue(true)
+  assert.equal(f.offline.localVisits().length,0)
+  assert.equal(f.uploads.length,0)
+  const switched=pendingMedia()
+  switched.crm.crmCall=async()=>{switched.session.userId='two';return object({data:{status:'CANCELLED'}})}
+  await switched.media.cancelPendingVisit(switched.draft.capture)
+  assert.equal(switched.offline.localVisits().length,1)
+})
+
+test('an already submitted visit is never submitted again on retry',async()=>{
+  const f=pendingMedia()
+  f.crm.crmCall=async()=>object({data:{status:'CHECKED_OUT',resultSubmittedAt:'2026-12-16T10:11:00Z'}})
+  f.offline.syncLocalVisit=async()=>assert.fail('duplicate completion')
+  await f.media.crmRunUploadQueue()
+  assert.equal(f.offline.localVisits().length,0)
+  assert.equal(f.uploads.length,1)
 })

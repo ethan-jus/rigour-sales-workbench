@@ -8,7 +8,7 @@ import { requireWorkBackgroundLocation } from './location.uts'
 import { parseVisitForm, VisitFieldworkForm } from './visit-fieldwork.uts'
 
 export type VisitKit = { minimumRecordingSeconds?: number, store: string, ownership: string, name: string, address: string, day: string, until: number, offset: number, rules: CaptureRules, form: VisitFieldworkForm, contacts: CrmContact[] }
-export type LocalVisit = { kit: VisitKit, capture: string, visit: string, server: string, started: number, ended: number, plan: string, result: string, message: string, fix?: string, observed?: number }
+export type LocalVisit = { kit: VisitKit, capture: string, visit: string, server: string, started: number, ended: number, plan: string, result: string, message: string, lastError?: string, fix?: string, observed?: number }
 export function localOwner(): string {
   return session.authenticated ? session.tenantId + ':' + session.userId : session.recoveryPending ? session.offlineOwner : ''
 }
@@ -49,6 +49,10 @@ export function localVisits(): LocalVisit[] {
   return rows
 }
 export function localVisit(capture: string): LocalVisit | null { return localVisits().find((v: LocalVisit): boolean => v.capture == capture) ?? null }
+export function pendingLocalVisit(id: string): LocalVisit | null {
+  if (id.length == 0) return null
+  return localVisits().find((v: LocalVisit): boolean => v.ended > 0 && (v.capture == id || v.server == id)) ?? null
+}
 export function saveLocalVisit(owner: string, row: LocalVisit): void {
   if (owner.length == 0 || owner != localOwner()) throw new Error('请切回原账号')
   const rows = localVisits().filter((v: LocalVisit): boolean => v.capture != row.capture)

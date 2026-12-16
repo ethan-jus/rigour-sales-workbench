@@ -21,7 +21,15 @@
         </view>
 
         <text v-if="offlineMode" class="cv-muted cv-notice">离线拜访 · 录音和照片保存在本机，联网后提交复核</text>
-        <view v-if="error.length > 0" id="visit-error" class="cv-error"><text class="cv-error-text">{{ error }}</text><button class="cv-text-action" :disabled="busy" @click="reload">重试</button></view>
+        <view v-if="pendingDraft != null" class="cv-card">
+          <text class="cv-heading">拜访已保存，待同步</text>
+          <text class="cv-paragraph">{{ pendingError.length > 0 ? pendingError : pendingDraft!.lastError ?? (pendingDraft!.message.length > 0 ? pendingDraft!.message : '联网后可重新同步，提交前请保留本机数据。') }}</text>
+          <view class="cv-footer-inner">
+            <button v-if="pendingDraft!.server.length > 0" class="cv-cancel" :disabled="busy || crmUploadState.busy" @click="confirmPendingCancel">取消拜访</button>
+            <button class="cv-complete cv-primary" :disabled="busy || crmUploadState.busy" @click="retryPending">{{ busy ? '取消中…' : crmUploadState.busy ? '同步中…' : '重新同步' }}</button>
+          </view>
+        </view>
+        <view v-else-if="error.length > 0" id="visit-error" class="cv-error"><text class="cv-error-text">{{ error }}</text><button class="cv-text-action" :disabled="busy" @click="reload">重试</button></view>
         <text v-if="loading" class="cv-muted cv-loading">正在加载拜访记录…</text>
         <view v-if="baseLoaded && !ready && !loading" class="cv-card"><text class="cv-heading">{{ status == 'CHECKED_IN' ? '拜访进行中' : '拜访已结束' }}</text><text v-if="note.length > 0" class="cv-paragraph">{{ note }}</text><button v-if="submitted && !cancelled" class="cv-result-link" @click="openVerification">查看核验详情与申诉 ›</button></view>
         <view v-if="ready && cancelled && captureId.length > 0" class="cv-card cv-card-last"><text class="cv-heading">现场材料</text><view class="cv-audio-row" hover-class="sw-pressed" @click="openEvidence"><work-image class="cv-icon" src="/static/visits/mic.svg" /><view class="cv-audio-copy"><text class="cv-label">录音与原文</text><text class="cv-small">查看已保存录音</text></view><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view></view>
@@ -175,7 +183,7 @@ import { recordWorkDiagnostic } from '../../services/work-diagnostics.uts'
 import { crmDeparture, ensureCrmDeparture, stopCrmDeparture } from '../../services/crm-departure.uts'
 import { workPermissionIssue, workLocationIssue, openWorkPermissionSettings } from '../../services/location.uts'
 import { openWorkVoiceEnrollment, takeEnrolledAction } from '../../services/voice-profile.uts'
-import { localVisit, LocalVisit, saveLocalVisit, removeLocalVisit, visitKits } from '../../services/offline-visit.uts'
+import { pendingLocalVisit, localVisit, LocalVisit, saveLocalVisit, removeLocalVisit, visitKits } from '../../services/offline-visit.uts'
 import { apiErrorMessage } from '../../services/api.uts'
 import { appEnvironment } from '../../services/config.uts'
 import { session } from '../../services/session.uts'
@@ -183,7 +191,7 @@ import { invalidateCustomerCache } from '../../services/customer-cache.uts'
 import { readVisitVerification, verificationLabel, VisitVerification } from '../../services/visit-verification.uts'
 import { crmCall, crmObject, crmContacts, crmReception, crmContact, crmRecentVisitLocation, CrmVisitLocation, crmLocationEvidence, workFixTimeoutReporter, crmId, crmMessage, crmOwner, crmVisitRecords, crmVisitReason, CrmVisitRecord, CrmContact } from '../../services/crm.uts'
 import { visitCaptureRules, emptyCaptureRules, CaptureRules } from '../../services/visit-policy.uts'
-import { crmUserPaused, crmPauseVisitRecording, crmContinueVisitRecording, crmEnsureAutomaticRecording, crmResumeAutomaticRecording, crmRefreshRecordingStatus, crmFinishRecording, crmCompleteRecording, crmEndingVisit, crmUploadState } from '../../services/crm-media.uts'
+import { crmRunUploadQueue, retryLocalUpload, cancelPendingVisit, crmUserPaused, crmPauseVisitRecording, crmContinueVisitRecording, crmEnsureAutomaticRecording, crmResumeAutomaticRecording, crmRefreshRecordingStatus, crmFinishRecording, crmCompleteRecording, crmEndingVisit, crmUploadState } from '../../services/crm-media.uts'
 import { attendance, attendanceClock } from '../../services/attendance.uts'
 import { crmMedia, crmRecoverVisitPhotos, crmPhotoPending, crmPhotoPath, crmTakePhoto, crmRemovePhoto, crmUpload, crmUploadPhotos, crmRecorder, crmRecording, crmStartRecording, crmStopRecording, crmRetryRecording, crmMediaOwner, CrmMedia, CrmPhoto, CrmAudio } from '../../services/crm-media.uts'
 import { loadVisitFieldwork, emptyVisitFieldwork, visitFieldworkDraft, visitFieldworkBody, validateVisitFieldwork, validVisitFollowupDate, visitFollowupTomorrow, visitOptions, visitOptionName, VisitFieldworkDraft, VisitFieldworkForm, VisitDictionary, VisitOption, VisitFieldError, VisitBusinessProgress, visitServerFieldError } from '../../services/visit-fieldwork.uts'
@@ -484,9 +492,44 @@ async function finishLocal(v: LocalVisit): Promise<void> {
   uni.showToast({title:'已保存，联网后自动提交复核',icon:'none'})
   uni.navigateBack()
 }
+const pendingDraft = ref<LocalVisit | null>(null)
+const pendingError = ref('')
+function retryPending(): void {
+  const draft = pendingDraft.value
+  if (draft == null || busy.value || crmUploadState.busy) return
+  pendingError.value = ''
+  try { retryLocalUpload(draft.capture) } catch (e) { pendingError.value = crmMessage(e) }
+}
+async function cancelSaved(draft: LocalVisit): Promise<void> {
+  const account = crmOwner()
+  if (!pageVisible || busy.value || owner != account || pendingDraft.value?.capture != draft.capture) return
+  busy.value = true; pendingError.value = ''
+  try {
+    await cancelPendingVisit(draft.capture)
+    if (account != crmOwner()) return
+    rememberVisitReceipt(draft.server,'CANCELLED','')
+    invalidateCustomerCache()
+    if (pageVisible) { uni.showToast({title:'拜访已取消',icon:'none'}); uni.navigateBack() }
+  } catch (e) { if (account == crmOwner()) pendingError.value = crmMessage(e) }
+  finally { busy.value = false }
+}
+function confirmPendingCancel(): void {
+  const draft = pendingDraft.value
+  if (draft == null || draft.server.length == 0 || busy.value || crmUploadState.busy) return
+  uni.showModal({title:'取消本次拜访？',content:'取消后不再提交这次拜访，不计为完成。录音和照片会保留。',confirmText:'确认取消',cancelText:'返回',
+    success:(r) => { if (r.confirm) cancelSaved(draft) } })
+}
 async function reload(): Promise<void> {
+  const pending = pendingLocalVisit(captureId.value)
+  pendingDraft.value = pending
+  if (pending != null) {
+    generation++; ready.value = false; baseLoaded.value = false; loading.value = false; offlineMode.value = false
+    pendingError.value = ''; error.value = ''; storeName.value = pending.kit.name; storeAddress.value = pending.kit.address
+    timeText.value = visitBoardTime(new Date(pending.started).toISOString(),new Date(pending.ended).toISOString())
+    crmRunUploadQueue(true)
+    return
+  }
   const local = localVisit(captureId.value)
-  if (local != null && local.ended > 0) { ready.value = false; error.value = '已保存到本机，等待同步'; return }
   if (local != null && (local.server.length == 0 || !session.authenticated || offlineMode.value)) { restoreOffline(local); return }
   offlineMode.value = false
   clearVisitDistance(); distanceTarget = null
@@ -803,7 +846,7 @@ function openEvidence(): void { uni.navigateTo({ url: '/pages/visit-evidence/vis
 onBackPress((): boolean => { if (sheet.value.length == 0) return false; closeSheet(); return true })
 onLoad((options) => { storeId.value = options['store'] ?? ''; visitId.value = options['visit'] ?? ''; captureId.value = options['capture'] ?? '' })
 function showPage(): void {
-  if (owner.length > 0 && owner != crmOwner() && localVisit(captureId.value) == null) { generation++; ready.value = false; baseLoaded.value = false; storeName.value = '门店拜访'; storeAddress.value = ''; timeText.value = ''; note.value = ''; contacts.value = []; selected.value = []; media.value = { photos: [], recordings: [] } as CrmMedia; error.value = '账号已变更，请从本人客户重新进入拜访'; return }
+  if (owner.length > 0 && owner != crmOwner() && localVisit(captureId.value) == null) { generation++; pendingDraft.value = null; ready.value = false; baseLoaded.value = false; storeName.value = '门店拜访'; storeAddress.value = ''; timeText.value = ''; note.value = ''; contacts.value = []; selected.value = []; media.value = { photos: [], recordings: [] } as CrmMedia; error.value = '账号已变更，请从本人客户重新进入拜访'; return }
   owner = crmOwner()
   // Camera return must keep the mounted photo list, regardless of onShow/capture callback order.
   if (photoReturnPending) {
@@ -815,7 +858,18 @@ function showPage(): void {
 }
 onShow(() => { pageVisible = true; refreshFollowupDay(); showPage(); refreshPermissions(); if (locationTimer == 0) locationTimer = setInterval(() => { refreshPermissions(); refreshFollowupDay(); remindPaused(Date.now()) }, 10000) })
 watch((): number => crmDeparture.completedRevision, (_value: number) => { if (pageVisible && crmDeparture.captureId == captureId.value) { saveDraft(); reload() } })
-watch((): boolean => crmUploadState.busy, (uploading: boolean) => { if (!uploading && pageVisible && ready.value) { refreshPhotoStatus(); refreshRecordingTime() } })
+watch((): boolean => crmUploadState.busy, (uploading: boolean) => {
+  if (uploading || !pageVisible || owner != crmOwner()) return
+  const previous = pendingDraft.value
+  if (previous != null && !busy.value) {
+    pendingDraft.value = localVisit(previous.capture)
+    if (pendingDraft.value == null) {
+      invalidateCustomerCache()
+      if (previous.server.length == 0) uni.navigateBack()
+      else { captureId.value = previous.server; visitId.value = previous.visit; reload() }
+    }
+  } else if (ready.value) { refreshPhotoStatus(); refreshRecordingTime() }
+})
 onHide(() => { pageVisible = false; clearVisitDistance(photoCaptureActive.value); if (locationTimer > 0) { clearInterval(locationTimer); locationTimer = 0 }; departureRevisionAtHide = crmDeparture.completedRevision; if (photoCaptureActive.value) photoReturnPending = true; saveDraft() })
 onUnload(() => {
   pageVisible = false; clearVisitDistance(); generation++
