@@ -13,7 +13,7 @@ import android.os.SystemClock
 // Independent foreground requests must not stop the workday's location listener.
 class FreshLocationRequest private constructor(
     private val manager: LocationManager,
-    private val point: (Number, Number, Number, Number) -> Unit
+    private val point: (Number, Number, Number, Number, Boolean) -> Unit
 ) : LocationListener {
     private val startedAt = SystemClock.elapsedRealtimeNanos()
     private var active = true
@@ -24,7 +24,7 @@ class FreshLocationRequest private constructor(
         if (!active || sampledAt < startedAt || ageNanos < 0 ||
             !location.hasAccuracy() || location.accuracy <= 0 || location.isFromMockProvider) return
         val observedAt = System.currentTimeMillis() - (ageNanos + 999_999L) / 1_000_000L
-        point(location.longitude, location.latitude, location.accuracy.toDouble(), observedAt.toDouble())
+        point(location.longitude, location.latitude, location.accuracy.toDouble(), observedAt.toDouble(), location.provider == LocationManager.GPS_PROVIDER)
     }
     override fun onLocationChanged(locations: MutableList<Location>) { locations.forEach { onLocationChanged(it) } }
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
@@ -40,7 +40,7 @@ class FreshLocationRequest private constructor(
         }
         @JvmStatic fun stop(key: String) { onMain { requests.remove(key)?.stop() } }
         @JvmStatic fun start(context: Context, key: String,
-            point: (Number, Number, Number, Number) -> Unit, failed: (String) -> Unit) {
+            point: (Number, Number, Number, Number, Boolean) -> Unit, failed: (String) -> Unit) {
             onMain {
                 requests.remove(key)?.stop()
                 val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager

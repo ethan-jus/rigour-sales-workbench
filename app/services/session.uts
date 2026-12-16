@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 
 export type SessionState = {
+  offlineOwner: string,
   authenticated: boolean,
   displayName: string,
   username: string,
@@ -24,7 +25,7 @@ export type SessionState = {
 
 // Access tokens stay in memory. Only refresh credentials use native secure storage.
 export const session = reactive({
-  authenticated: false, displayName: '', username: '', userId: '', tenantId: '',
+  authenticated: false, offlineOwner: '', displayName: '', username: '', userId: '', tenantId: '',
   tenantName: '', roles: [] as string[], permissions: [] as string[], accessToken: '', expiresAt: 0, revision: 0,
   tokenVersion: 0, restoring: false, refreshing: false, recoveryPending: false, loginNotice: '', loginError: '',
   logoutState: 'idle', logoutError: ''
@@ -33,6 +34,7 @@ export const session = reactive({
 export function clearSession(): void {
   session.revision += 1
   session.tokenVersion += 1
+  session.offlineOwner = ''
   session.authenticated = false
   session.displayName = ''
   session.username = ''

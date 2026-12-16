@@ -12,7 +12,7 @@ export type CrmWecomRelation = { employeeId: string, employeeName: string, statu
 export type CrmContact = { id: string, name: string, role: string, primary: boolean, status: string, revision: number, personRevision: number, methods: CrmMethod[], wecomRelations: CrmWecomRelation[], wecom: boolean, hasPhone: boolean, relationText: string }
 export type CrmPage = { items: CrmStore[], total: number, cursor: string }
 export type CrmVisit = { visitId: string, captureId: string, storeId: string, ownershipId: string }
-export type CrmVisitLocation = { owner: string, requestedAt: number, observedAt: number, receivedAt: number, location: UTSJSONObject }
+export type CrmVisitLocation = { gps?: boolean, conflict?: boolean, owner: string, requestedAt: number, observedAt: number, receivedAt: number, location: UTSJSONObject }
 export type CrmVisitRecord = { id: string, captureId: string, ownershipId: string, salespersonId: string, status: string, visitedAt: string, reviewReason: string }
 
 const mutationKeys = new Map<string, string>()
@@ -142,6 +142,7 @@ export function crmVisitStatus(value: string): string {
 }
 export function crmVisitReason(value: string): string {
   return value.split(',').map((code: string): string => {
+    if (code == 'OFFLINE_LOCATION_REVIEW') return '离线拜访，等待核对照片、录音和拜访时间'
     if (code == 'NO_SPEECH_LIMIT_EXCEEDED') return '无人声占比超过拜访规则上限'
     if (code == 'VOICE_ANALYSIS_PENDING') return '等待完整人声分析'
     if (code == 'RECORDING_TOO_SHORT') return '录音时长不足'
@@ -246,26 +247,40 @@ export function workFixTimeoutReporter(action: string, context: UTSJSONObject): 
 export async function crmLocationEvidence(maximumAccuracy: number | null = null, accuracyTimeoutMs: number = 12000, onTimeout: ((summary: UTSJSONObject) => void) | null = null, store: CrmStore | null = null, radius: number = 0, indoor: boolean = false): Promise<CrmVisitLocation> {
   const deadline = Date.now() + Math.max(15000, accuracyTimeoutMs)
   const first = await singleLocationEvidence(maximumAccuracy, accuracyTimeoutMs, onTimeout, 0, indoor)
-  if (store == null || store.longitude == null || store.latitude == null || store.coordinateSystem != 'GCJ02') return first
   const accuracy = first.location.getNumber('accuracyMeters')!
-  const distance = routeDistance(first.location.getNumber('latitude')!, first.location.getNumber('longitude')!, store.latitude!, store.longitude!)
-  if ((accuracy <= 30 && Math.abs(distance - radius) > accuracy) || deadline - Date.now() < 500) return first
-  try {
-    const next = await singleLocationEvidence(maximumAccuracy, 3000, null, Math.min(deadline, Date.now() + 3000), indoor)
-    if (first.owner != crmOwner()) throw new Error('账号已变更，请重新进入作业')
-    if (next.observedAt > first.observedAt && next.location.getNumber('accuracyMeters')! <= accuracy) return next
-  } catch (e) { if (first.owner != crmOwner()) throw e }
+  const gps = first.gps == true && accuracy <= 35
+  const lat = first.location.getNumber('latitude')!
+  const lng = first.location.getNumber('longitude')!
+  if (first.conflict != true) {
+    if (store == null || store.longitude == null || store.latitude == null || store.coordinateSystem != 'GCJ02') return first
+    if ((gps || accuracy <= 30) && routeDistance(lat, lng, store.latitude!, store.longitude!) + accuracy < radius) return first
+  }
+  let next: CrmVisitLocation | null = null
+  if (deadline - Date.now() >= 500) {
+    try { next = await singleLocationEvidence(maximumAccuracy, 3000, null, Math.min(deadline, Date.now() + 3000), indoor) }
+    catch (e) { if (first.owner != crmOwner()) throw e }
+  }
+  if (first.owner != crmOwner()) throw new Error('账号已变更，请重新进入作业')
+  if (next != null && next.observedAt > first.observedAt) {
+    const precision = next.location.getNumber('accuracyMeters')!
+    if (next.gps == true && precision <= 35) return next
+    if (gps) return first
+    const gap = routeDistance(lat, lng, next.location.getNumber('latitude')!, next.location.getNumber('longitude')!)
+    if (next.conflict == true || (accuracy <= 35 && precision <= 35 && gap > Math.max(120, (next.observedAt - first.observedAt) * 0.035 + accuracy + precision))) throw new Error('定位不稳定，请重新定位。')
+    if (first.conflict != true && precision <= accuracy) return next
+  }
+  if (first.conflict == true) throw new Error('定位不稳定，请重新定位。')
   return first
 }
 async function singleLocationEvidence(maximumAccuracy: number | null, accuracyTimeoutMs: number, onTimeout: ((summary: UTSJSONObject) => void) | null, deadlineMs: number, indoor: boolean): Promise<CrmVisitLocation> {
   const owner = crmOwner()
-  const point = await new Promise<DeviceLocation>((resolve, reject) => { requestDeviceLocation(resolve, (message) => reject(new Error(message)), accuracyTimeoutMs, maximumAccuracy, onTimeout, deadlineMs, indoor) })
+  const point = await new Promise<DeviceLocation>((resolve, reject) => { requestDeviceLocation(resolve, (message) => reject(new Error(message)), accuracyTimeoutMs, maximumAccuracy, onTimeout, deadlineMs, indoor, true) })
   if (owner.length == 0 || owner != crmOwner()) throw new Error('账号已变更，请重新进入作业')
   if (point.accuracy == null || point.accuracy! <= 0) throw new Error('未取得定位精度，请重新定位')
   if (maximumAccuracy != null && point.accuracy! > maximumAccuracy!) throw new Error('定位误差超过 ' + maximumAccuracy!.toString() + ' 米，请重新定位')
   const location = await normalizeFieldFix(point.longitude, point.latitude, point.coordinateSystem, point.accuracy!)
   if (!Number.isFinite(point.observedAt) || point.observedAt < point.requestedAt || Date.now() - point.observedAt > 30000 || point.observedAt > Date.now()) throw new Error('定位已过期，请重新定位')
-  return { owner, requestedAt: point.requestedAt, observedAt: point.observedAt, receivedAt: point.receivedAt,
+  return { owner, gps: point.gps, conflict: point.conflict, requestedAt: point.requestedAt, observedAt: point.observedAt, receivedAt: point.receivedAt,
     location } as CrmVisitLocation
 }
 export async function crmLocation(maximumAccuracy: number | null = null, accuracyTimeoutMs: number = 12000): Promise<UTSJSONObject> {

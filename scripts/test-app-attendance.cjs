@@ -61,6 +61,7 @@ function fixture(storage = new Map(), photo = {}) {
     }},
     vue:{reactive}, './session.uts':{session,hasPermission:()=>permission},
     './visit-policy.uts':{requestVisitMicrophone:async()=>{}}, './location.uts':{requireWorkBackgroundLocation:async()=>{}},
+    './field-permissions.uts':{confirmFieldPermissions:async()=>{}},
     './api.uts':{apiErrorMessage:code=>code},
     './crm.uts':{
       workFixTimeoutReporter:(action,identity)=>summary=>diagnostics.push([action,'FIX_REJECTED',{...identity,...summary}]), crmOwner:owner, crmToday:()=>phoneDate, crmId:()=> 'request-'+(++requestSequence), crmMessage:e=>e.message, crmSalesReady:async()=>{},

@@ -99,6 +99,10 @@
       }
     },
     {
+      "path": "pages/offline-visits/offline-visits",
+      "style": { "navigationBarTitleText": "离线拜访" }
+    },
+    {
       "path": "pages/crm-visit/crm-visit",
       "style": {
         "navigationBarTitleText": "拜访中"

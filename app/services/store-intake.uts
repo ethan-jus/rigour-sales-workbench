@@ -20,6 +20,8 @@ export function intakeStatus(state: string): string {
   return '公司已收录，暂不可认领'
 }
 function ownershipLabel(row: UTSJSONObject, state: string): string {
+  const released = row.getString('releasedAt') ?? ''
+  if (state == 'PUBLIC' && released.length > 0) return '公海 · ' + crmTime(released) + ' 释放'
   if (state != 'HELD') return intakeStatus(state)
   const ownership = row.getJSON('ownership')
   const name = ownership?.getString('ownerName') ?? ''
@@ -45,8 +47,8 @@ export function intakeAction(state: string): string {
   if (state == 'REVIEW') return '核实是否同店'
   return ''
 }
-export async function intakeCompanySearch(term: string, area: string, page: number, publicRead: boolean): Promise<CompanyMatch[]> {
-  const res = await crmCall('/crm/stores/intake/company-search?keyword=' + encodeURIComponent(term) + '&areaCode=' + encodeURIComponent(area) + '&page=' + page.toString() + '&view=' + (publicRead ? 'PUBLIC' : 'INTAKE'))
+export async function intakeCompanySearch(term: string, area: string, page: number, publicRead: boolean, recent: boolean = false): Promise<CompanyMatch[]> {
+  const res = await crmCall('/crm/stores/intake/company-search?keyword=' + encodeURIComponent(term) + '&areaCode=' + encodeURIComponent(area) + '&page=' + page.toString() + '&view=' + (publicRead ? 'PUBLIC' : 'INTAKE') + (recent ? '&recent=true' : ''))
   const rows = res.getArray<UTSJSONObject>('data')
   if (rows == null) throw new Error('门店归属查询未完成，请重试')
   return rows!.map((row: UTSJSONObject): CompanyMatch => ({

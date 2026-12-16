@@ -4,6 +4,7 @@ import { capturePunchPhoto, repairPunchPhoto, punchPhotoPath, discardPunchPhoto 
 import { uploadFieldFile } from './field-media-upload.uts'
 import { crmCall, crmObject, crmOwner, crmToday, crmId, crmLocationEvidence, workFixTimeoutReporter, normalizeFieldFix, crmSalesReady, crmMessage } from './crm.uts'
 import { requireWorkBackgroundLocation } from './location.uts'
+import { confirmFieldPermissions } from './field-permissions.uts'
 import { requestVisitMicrophone } from './visit-policy.uts'
 import { recordWorkDiagnostic } from './work-diagnostics.uts'
 import { workDiagnosticReason } from './work-diagnostic-reason.uts'
@@ -143,6 +144,7 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null,
     attendance.phase = '检查后台定位权限…'
     await requireWorkBackgroundLocation(); assertOwner(owner)
     let file = saved?.getString('photoFile') ?? ''
+    let actionFixAt = 0
     if (file.length == 0 || retake || saved?.getBoolean('requiresRetake') == true) {
       const previousFile = file
       const draftPath = resuming ? '/sales/work-days/' + day!.id + '/resume' : checkOut ? '/sales/work-days/' + day!.id + '/check-out' : '/sales/work-days/check-in'
@@ -163,6 +165,7 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null,
         if (owner != crmOwner()) { await discardPunchPhoto(capture.fileName); assertOwner(owner) }
         measurement['requestedAt'] = capture.requestedAt
         measurement['sampledAt'] = capture.sampledAt
+        actionFixAt = capture.sampledAt
         measurement['accuracyMeters'] = capture.rawFix.getNumber('accuracyMeters')
         file = capture.fileName
         saved!['photoFile'] = file; saved!['photoPrepared'] = true; saved!['rawFix'] = capture.rawFix
@@ -173,6 +176,7 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null,
         assertOwner(owner)
         measurement['requestedAt'] = fix.requestedAt
         measurement['sampledAt'] = fix.observedAt
+        actionFixAt = fix.observedAt
         measurement['accuracyMeters'] = fix.location.getNumber('accuracyMeters')
         draftCommand['location'] = fix.location
         draftCommand['clientOccurredAt'] = new Date(Date.now() + attendance.serverOffset).toISOString()
@@ -203,6 +207,10 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null,
       await writeFieldValue(scope, key, saved!)
     }
     assertOwner(owner)
+    if (actionFixAt > 0) {
+      try { await confirmFieldPermissions(actionFixAt) } catch (_) {}
+      assertOwner(owner)
+    }
     attendance.phase = file.length > 0 ? '提交照片…' : '提交中…'
     let data: UTSJSONObject
     if (file.length > 0) {

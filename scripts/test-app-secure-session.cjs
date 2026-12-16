@@ -274,3 +274,20 @@ test('unsupported platforms and Android before API 23 have asynchronous explicit
   f.api.clearSecureSession(f.success, f.fail); f.drain(); assert.equal(f.files.size, 1)
   f.storageApi.readSecurePayload('field:tenant:user', f.success, f.fail); f.drain(); assert.equal(JSON.parse(f.results.at(-1)).request, 'retry')
 })
+
+for (const ios of [false,true]) test((ios?'iOS':'Android') + ' opted-in login is encrypted and independent of session rotation and expiry', () => {
+  const f = fixture({ios}), saved = []
+  const read = () => f.api.readSavedLogin((account,secret)=>saved.push([account,secret]), f.fail)
+  f.api.saveLoginPassword(' seller ','fixture password', f.fail)
+  f.api.writeSecureSession(f.value(), f.success, f.fail); f.drain()
+  if (!ios) {
+    assert.equal(f.keys.size,2)
+    for (const ciphertext of f.files.values()) assert.equal(ciphertext.includes('fixture password'),false)
+  }
+  f.api.clearSecureSession(f.success, f.fail); read(); f.drain()
+  assert.deepEqual(saved.at(-1),['seller','fixture password'])
+  f.env.environment='other';read();f.drain()
+  assert.deepEqual(saved.at(-1),['',''])
+  f.env.environment='development';f.api.forgetLoginPassword(f.success,f.fail); read(); f.drain()
+  assert.deepEqual(saved.at(-1),['','']); assert.deepEqual(f.errors,[])
+})

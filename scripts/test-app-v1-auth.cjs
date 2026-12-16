@@ -81,6 +81,7 @@ function fixture({ ios = false, android = !ios, supported = android || ios, meta
     './workbench-installation.uts': { installInstanceId: () => 'app-crm-testphone-abcdef01' },
     './config.uts': config, './session.uts': sessionModule, './json.uts': parser,
     './secure-session.uts': {
+      forgetLoginPassword: done => done(),
       secureSessionSupported: () => supported,
       readSecureSession: (success, fail) => queue('read', null, success, fail),
       writeSecureSession: (value, success, fail) => queue('write', value, success, fail),
@@ -257,16 +258,17 @@ check('native lifecycle restores the company session on launch', () => {
   hooks.authChanged(false, true); assert.deepEqual(redirects, ['/pages/login/login'])
 })
 
-function loginPageFixture(initial = {}) {
+function loginPageFixture(initial = {}, vault = {}) {
   const session = { authenticated: false, restoring: false, loginError: '', logoutError: '', logoutState: 'idle', ...initial }
   const hooks = {}, watches = [], navigations = []
   let loginCount = 0, logoutCount = 0
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/login/login.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-  const page = runModule(source + '\nexports.view = { launching, logoutPending, errorText, passwordVisible, username, password }; exports.signIn = signIn; exports.home = home; exports.retryLogout = retryLogout; exports.remember = { rememberLogin, busy, toggleRememberLogin };', {
+  const page = runModule(source + '\nexports.view = { rememberPassword, useSaved, toggleSavePassword, clearUsernameError, launching, logoutPending, errorText, passwordVisible, username, password }; exports.signIn = signIn; exports.home = home; exports.retryLogout = retryLogout; exports.remember = { rememberLogin, busy, toggleRememberLogin };', {
     require: name => ({
+      '../../services/secure-session.uts': {readSavedLogin: done => done(vault.name ?? '',vault.secret ?? ''),forgetLoginPassword: done => {vault.name='';vault.secret='';done()},saveLoginPassword:(name,secret)=>Object.assign(vault,{name,secret})},
       '../../services/session.uts': { session },
       '../../services/mobile-release.uts': { releaseGate: {required: false}, showRequiredUpdate: () => {}, checkMobileRelease: () => ({ finally: done => done() }) },
-      '../../services/auth.uts': { beginCompanyLogin: (_username, _password, success) => { loginCount++; session.authenticated = true; success() }, cancelCompanyLogin: () => {}, logoutCompany: () => { logoutCount++ } },
+      '../../services/auth.uts': { beginCompanyLogin: (_username, _password, success) => { loginCount++; vault.submitted=[_username,_password]; session.authenticated = true; success() }, cancelCompanyLogin: () => {}, logoutCompany: () => { logoutCount++ } },
       '../../services/login-preferences.uts': { readLoginPreference: () => ({ username: '', rememberLogin: true }), saveLoginPreference: () => {} },
     })[name],
     ref: value => ({ value }), computed: getter => ({ get value() { return getter() } }),
@@ -484,6 +486,27 @@ check('cryptographic preparation and prior-credential clearing failures abort lo
   const f = fixture(); f.failRandom(); f.begin(); assert.equal(f.requests.length, 0); assert.match(f.errors[0], /安全登录请求/)
   const g = fixture(); g.begin(); g.performSecure('clear', true)
   assert.equal(g.requests.length, 0); assert.equal(g.session.authenticated, false); assert.match(g.errors[0], /本机登录凭据/)
+})
+
+check('native login shows precise IAM denial messages', () => {
+  for (const [code,message] of [['CREDENTIAL_LOCKED','账号已锁定，将于北京时间 12月15日 20:00:01 自动解锁。'],['INVALID_CREDENTIALS','密码错误，还可尝试 3 次。'],['PRINCIPAL_UNAVAILABLE','账号已停用，请联系管理员。'],['PRINCIPAL_LOCKED','账号已被管理员锁定，请联系管理员解锁。'],['PASSWORD_DISABLED','此账号已停用密码登录，请联系管理员。'],['TENANT_UNAVAILABLE','所在企业暂不可登录，请联系管理员。']]) {
+    const f=fixture(); f.respond(f.start(),{code,message},401)
+    assert.deepEqual(f.errors,[message]); assert.equal(f.requests.length,1)
+  }
+})
+check('saved passwords require explicit login and cannot be submitted under another account', () => {
+  const vault={}, f=loginPageFixture({},vault); f.hooks.ready()
+  assert.equal(f.page.view.rememberPassword.value,false)
+  f.page.view.username.value='alice'; f.page.view.password.value='fixture'
+  f.page.view.toggleSavePassword(); assert.equal(vault.secret,undefined); f.page.signIn()
+  assert.equal(vault.secret,'fixture')
+  const g=loginPageFixture({},vault);g.hooks.ready()
+  assert.equal(g.page.view.password.value,'');assert.equal(g.page.view.useSaved.value,true)
+  assert.equal(g.loginCount(),0);g.page.signIn();assert.deepEqual(vault.submitted,['alice','fixture'])
+  const h=loginPageFixture({},vault);h.hooks.ready()
+  h.page.view.username.value='bob';h.page.view.clearUsernameError();h.page.signIn()
+  assert.equal(h.loginCount(),0)
+  const k=loginPageFixture({},vault);k.hooks.ready();k.page.view.toggleSavePassword();assert.equal(vault.secret,'')
 })
 
 check('native auth statuses use fixed safe user messages and do not leak upstream details', () => {

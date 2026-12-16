@@ -13,7 +13,7 @@ object FreshIndoorLocation {
     private val clients = mutableMapOf<String, AMapLocationClient>()
 
     @JvmStatic fun start(context: Context, key: String,
-        point: (Number, Number, Number, Number, String) -> Unit) {
+        point: (Number, Number, Number, Number, String, Boolean) -> Unit) {
         val started = System.currentTimeMillis()
         val register = Runnable {
             try {
@@ -45,7 +45,7 @@ object FreshIndoorLocation {
                     }
                     if (fix.coordType == AMapLocation.COORD_TYPE_GCJ02 || fix.coordType == AMapLocation.COORD_TYPE_WGS84) {
                         android.util.Log.d("VisitLocation", "Live AMap fix type=" + fix.locationType + " accuracy=" + fix.accuracy)
-                        point(fix.longitude, fix.latitude, fix.accuracy.toDouble(), fix.time.toDouble(), fix.coordType)
+                        point(fix.longitude, fix.latitude, fix.accuracy.toDouble(), fix.time.toDouble(), fix.coordType, fix.locationType == AMapLocation.LOCATION_TYPE_GPS)
                     }
                 }
                 client.startLocation()

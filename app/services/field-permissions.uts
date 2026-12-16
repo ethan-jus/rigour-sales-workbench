@@ -105,3 +105,40 @@ export async function flushPermissionReports(): Promise<void> {
   } catch (_) { retryAt = Date.now() + 15000 }
   finally { sending = false }
 }
+export async function confirmFieldPermissions(fixAt: number = 0): Promise<void> {
+  observeFieldPermissions(fixAt)
+  retryAt = 0
+  await flushPermissionReports()
+}
+export async function reconcileServerPermissions(fixAt: number = 0): Promise<boolean> {
+  let sentAny = false
+  // #ifdef APP
+  const log = localLog()
+  if (log == null || log.day.length == 0 || log.segment.length == 0) return false
+  const now = Date.now() + log.offset
+  if (log.until > 0 && now >= log.until) return false
+  const snapshot = readDevicePermissions()
+  if (snapshot == null) return false
+  const usable = snapshot.enabled && snapshot.location == 'authorized' && fixAt > 0 && Math.abs(Date.now() - fixAt) <= 30000
+  const types: string[] = []
+  if (usable) {
+    types.push('LOCATION_SERVICE_DISABLED', 'LOCATION_PERMISSION_REVOKED', 'LOCATION_NOT_AUTHORIZED')
+    if (snapshot.scope == 'always') types.push('LOCATION_FOREGROUND_ONLY')
+  }
+  if (snapshot.microphone == 'authorized') types.push('MICROPHONE_PERMISSION_DENIED')
+  if (types.length == 0) return false
+  const at = new Date(now).toISOString()
+  for (const kind of types) {
+    try {
+      const token = 'reconcile:' + crmId()
+      await crmCall('/sales/work-days/' + log.day + '/interruptions', 'POST', {
+        idempotencyKey: token,
+        interruptionType: kind, locationSessionId: log.segment, episodeId: token,
+        startedAt: at, endedAt: at
+      } as UTSJSONObject)
+      sentAny = true
+    } catch (_) {}
+  }
+  // #endif
+  return sentAny
+}

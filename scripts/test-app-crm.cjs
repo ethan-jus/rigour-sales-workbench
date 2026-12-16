@@ -237,6 +237,7 @@ function mediaFixture(storage = new Map(), visit = {}) {
     './work-diagnostic-reason.uts': {workDiagnosticReason:()=> 'UNKNOWN'},
     './work-request-diagnostics.uts': {reportWorkRequest:()=>{}},
     vue: { reactive: v => v, watch: () => {} }, './customer-cache.uts': { refreshCustomerSnapshot: (_path, load) => load(), invalidateCustomerCache: () => {}, readCustomerSnapshot: () => null },
+    './offline-visit.uts': {localOwner:()=>session.authenticated ? session.tenantId+':'+session.userId : '',localVisit:()=>null,localVisits:()=>[],remoteCapture:id=>id},
     './session.uts': { session }, './crm.uts': crm, './attendance.uts': { attendance: { serverOffset: -120000, businessDate: '2026-12-05' }, refreshAttendance: async () => {} },
     './customer-nearby.uts': { customerNearbyVisitLocation: () => recentPoint },
     './recording-background.uts': { retainVisitRecording: () => protection.push('retain'), releaseVisitRecording: () => protection.push('release') },
@@ -814,4 +815,101 @@ test('oversize queued files reuse the old ID and never replace an already accept
     assert.equal(f.commands.at(-1).method,'DELETE')
     assert.equal(f.media.crmMedia('capture').photos.length,0)
   }
+})
+
+function offlineFixture(storage, session, requests, send) {
+  const modules = {
+    './session.uts': {session},
+    './crm.uts': {
+      crmId: () => 'crm-fixture-abc-12345', crmRecentVisitLocation: () => null,
+      crmOwner: () => session.authenticated ? session.userId : '',
+      crmObject: row => row, crmCall: async (url, method, body) => {
+        requests.push({url,method,body})
+        return object(await send(url, body))
+      },
+    },
+    './customer-nearby.uts': {customerNearbyVisitLocation: () => null},
+    './location.uts': {requireWorkBackgroundLocation:async()=>{}},
+    './attendance.uts': {attendance: {day: {id:'day',status:'ACTIVE'},captureUntil:Date.now()+3600000,serverOffset:0}},
+    './visit-policy.uts': {requestVisitMicrophone:async()=>{}},
+    './visit-fieldwork.uts': {parseVisitForm:data=>data},
+  }
+  const source=fs.readFileSync(path.join(__dirname,'../app/services/offline-visit.uts'),'utf8')
+  const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText
+  const ctx={exports:{},require:n=>modules[n],Error,JSON:{stringify:JSON.stringify,parse:s=>object(JSON.parse(s))},
+    uni:{setStorageSync:(k,v)=>storage.set(k,v),getStorageSync:k=>storage.get(k)??'',navigateTo:()=>{}}}
+  vm.runInNewContext(js,ctx)
+  return ctx.exports
+}
+
+test('basement capture survives loss of session connectivity and restart, isolates accounts and replays the same server capture',async()=>{
+  const storage=new Map(), requests=[], session={authenticated:true,tenantId:'T',userId:'A'}
+  let attempts=0
+  const server=async(url)=>{
+    if (url.endsWith('store-visits')) return {captureId:'real',visitId:'100'}
+    if (++attempts===1) throw new Error('网络超时')
+    return {resultSubmittedAt:'2026-12-15T03:02:01Z'}
+  }
+  const fixture=()=>offlineFixture(storage,session,requests,server)
+  const f=fixture()
+  f.cacheVisitKit({id:'12',revision:5,ownershipId:'77',pool:'PRIVATE',name:'球房',businessStatus:'OPEN'},object({}),[],{automaticRecording:true})
+  session.authenticated=false; session.offlineOwner='T:A'; session.recoveryPending=true
+  await fixture().startLocalVisit('12')
+  const v=fixture().localVisits()[0]
+  assert.equal(v.kit.rules.automaticRecording,true)
+  assert.equal(requests.length,0)
+  await fixture().startLocalVisit('12')
+  assert.equal(fixture().localVisits().length,1)
+  session.offlineOwner='T:B'
+  assert.equal(fixture().localVisits().length,0)
+  assert.equal(fixture().visitKits().length,0)
+  session.authenticated=true
+  v.ended=v.started+660000
+  v.result=JSON.stringify({result:{fieldwork:{storeRevision:5}},offlineEndedAt:new Date(v.ended).toISOString()})
+  f.saveLocalVisit('T:A',v)
+  const uploads=[]
+  const upload=async id=>uploads.push(fixture().remoteCapture(id))
+  await assert.rejects(fixture().syncLocalVisit(v.capture,upload),/网络超时/)
+  assert.equal(fixture().localVisit(v.capture).server,'real')
+  await fixture().syncLocalVisit(v.capture,upload)
+  assert.equal(fixture().localVisits().length,0)
+  assert.deepEqual(uploads,['real','real'])
+  assert.equal(requests[0].body.location,null)
+  assert.equal(requests[0].body.requestId,v.capture)
+  assert.equal(requests[1].body.result.fieldwork.storeRevision,6)
+  assert.equal(requests[2].body.result.fieldwork.storeRevision,6)
+  assert.equal(requests.length,3)
+  assert.equal(requests[2].url,'/sales/me/visits/real/complete')
+})
+
+test('permanent upload rejection is held locally and background sync does not submit it every 30 seconds',async()=>{
+  const f=mediaFixture()
+  const clip={...f.clip,clockOffsetMs:0}
+  const key='rigour.crm.media.v1.tenant%3Aone.capture'
+  f.storage.set(key,JSON.stringify({photos:[],recordings:[{clip,uploaded:false}]}))
+  f.storage.set('rigour.crm.upload.v1.tenant%3Aone',JSON.stringify(['capture']))
+  f.responses.set(clip.fileName,{statusCode:400,data:JSON.stringify({code:'SALES_RECORDING_INVALID',message:'录音时间无效'})})
+  await f.media.crmRunUploadQueue()
+  await f.media.crmRunUploadQueue()
+  assert.equal(f.uploads.length,1)
+  assert.equal(f.media.crmMedia('capture').recordings[0].rejected,true)
+  assert.equal(f.media.crmMedia('capture').recordings[0].uploaded,false)
+  await assert.rejects(f.media.crmUpload('capture'),/录音时间无效/)
+  assert.equal(f.uploads.length,2)
+})
+
+test('visit resamples a precise outlier, prefers reliable GPS, and rejects unresolved conflicts', async () => {
+  const stamp = Date.now() - 2000
+  const store = {longitude:120, latitude:30, coordinateSystem:'GCJ02'}
+  const network = {accuracy:15, latitude:30.00345, requestedAt:stamp, observedAt:stamp, gps:false}
+  const gps = {accuracy:32, latitude:30.00031, requestedAt:stamp, observedAt:stamp+740, gps:true}
+  const locate = (first,second) => {
+    const f = fixture(new Map(), Date, [first,second])
+    f.respond((_url,_method,body)=>({data:{longitude:body.longitude,latitude:body.latitude,coordinateSystem:'GCJ02'}}))
+    return f.crm.crmLocationEvidence(100,12000,null,store,200)
+  }
+  assert.equal((await locate(network,gps)).location.latitude,gps.latitude)
+  assert.equal((await locate({...network,gps:true},{...gps,gps:false,accuracy:8})).location.latitude,network.latitude)
+  await assert.rejects(locate(network,{...gps,gps:false}),/定位不稳定/)
+  await assert.rejects(locate({...network,conflict:true},new Error('超时')),/定位不稳定/)
 })

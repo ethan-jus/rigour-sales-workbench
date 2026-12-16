@@ -418,6 +418,18 @@ test('permission episodes persist offline, isolate accounts, and recover locatio
  assert.equal(sent.filter(e=>e.interruptionType==='LOCATION_FOREGROUND_ONLY').length,1)
  app.observeFieldPermissions(now);await app.flushPermissionReports()
  assert.equal(sent.at(-1).episodeId,limited.episodeId);assert.equal(sent.at(-1).endedAt,new Date(now).toISOString())
+ // confirmFieldPermissions closes an open location outage immediately using an action fix.
+ enabled=false; now+=1000; app.observeFieldPermissions(); await app.flushPermissionReports()
+ const outage=sent.at(-1); assert.equal(outage.interruptionType,'LOCATION_SERVICE_DISABLED'); assert.equal(outage.endedAt,null)
+ enabled=true; now+=2000; await app.confirmFieldPermissions(now)
+ assert.equal(sent.at(-1).episodeId,outage.episodeId); assert.equal(sent.at(-1).endedAt,new Date(now).toISOString())
+ // reconcileServerPermissions sends reconcile: recovery markers for all healthy permissions even when local open list is empty.
+ mic='authorized'; scope='always'; const beforeReconcile=sent.length
+ assert.equal(await app.reconcileServerPermissions(now),true)
+ const reconciled=sent.slice(beforeReconcile)
+ assert.deepEqual(reconciled.map(e=>e.interruptionType).sort(),[
+   'LOCATION_FOREGROUND_ONLY','LOCATION_NOT_AUTHORIZED','LOCATION_PERMISSION_REVOKED','LOCATION_SERVICE_DISABLED','MICROPHONE_PERMISSION_DENIED'])
+ assert.ok(reconciled.every(e=>e.episodeId.startsWith('reconcile:') && e.endedAt===new Date(now).toISOString()))
 })
 
 test('a late startup connectivity probe cannot override a newer OS connectivity event',async()=>{

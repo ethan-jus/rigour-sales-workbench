@@ -49,3 +49,25 @@ export function writeSecureSession(value: StoredSession, success: () => void, fa
 export function clearSecureSession(success: () => void, fail: (message: string) => void): void {
   clearSecurePayload(namespace(), success, (_message: string) => { fail('无法完全清除已保存的登录信息，请重试退出登录。') })
 }
+
+// Opt-in password and rotating session have separate lifetimes. Never place the secret in page state.
+type SavedLogin = { username: string, password: string }
+function loginKey(): string { return namespace() + '|saved-login-v1' }
+export function readSavedLogin(success: (username: string, password: string) => void, fail: (message: string) => void): void {
+  readSecurePayload(loginKey(), (raw: string | null) => {
+    if (raw == null) { success('', ''); return }
+    let data: UTSJSONObject | null = null
+    try { data = JSON.parseObject(raw!) } catch (_) {}
+    const name = data?.getString('username') ?? ''
+    const password = data?.getString('password') ?? ''
+    if (name.length == 0 || password.length == 0) { fail('保存的密码无法读取，请重新输入。'); return }
+    success(name, password)
+  }, (_) => { fail('暂时无法读取已保存的密码，请手动输入。') })
+}
+export function saveLoginPassword(username: string, password: string, fail: (message: string) => void): void {
+  const data: SavedLogin = { username: username.trim(), password }
+  writeSecurePayload(loginKey(), JSON.stringify(data), () => {}, (_) => { fail('密码未能安全保存，请下次手动输入。') })
+}
+export function forgetLoginPassword(done: () => void, fail: (message: string) => void): void {
+  clearSecurePayload(loginKey(), done, (_) => { fail('未能删除已保存的密码，请重试。') })
+}

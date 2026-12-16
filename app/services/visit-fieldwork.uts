@@ -18,6 +18,9 @@ export function visitOptions(dictionaries: VisitDictionary[], code: string): Vis
 export function visitOptionName(dictionaries: VisitDictionary[], dictionary: string, code: string): string { return visitOptions(dictionaries, dictionary).find((o: VisitOption): boolean => o.code == code)?.name ?? (code.length > 0 ? '原选项已停用，请重新选择' : '请选择') }
 export async function loadVisitFieldwork(store: string, visit: string): Promise<VisitFieldworkForm> {
   const data = crmObject(await crmCall('/crm/stores/' + store + '/visits/' + visit + '/fieldwork'))
+  return parseVisitForm(data)
+}
+export function parseVisitForm(data: UTSJSONObject): VisitFieldworkForm {
   const dictionaries: VisitDictionary[] = []; const raw = data.getJSON('dictionaries')
   const codes = ['CRM_STORE_BUSINESS_STATUS', 'STORE_BUSINESS_TYPE', 'BUSINESS_LINE', 'CUSTOMER_INTENTION_LEVEL', 'CUSTOMER_COOP_STATUS', 'VISIT_CONTACT_OUTCOME', 'VISIT_NO_CONTACT_REASON', 'VISIT_NEXT_ACTION', 'STORE_CONTACT_ROLE']
   codes.forEach((code: string) => { const items = raw?.getArray<UTSJSONObject>(code) ?? [] as UTSJSONObject[]; dictionaries.push({ code: code, options: items.map((item: UTSJSONObject): VisitOption => ({ code: item.getString('code') ?? '', name: item.getString('name') ?? '' } as VisitOption)) } as VisitDictionary) })

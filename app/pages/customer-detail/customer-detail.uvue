@@ -24,6 +24,7 @@
     <view v-if="own || publicStore" class="c-detail-footer">
     <text v-if="publicStore && canClaim && claimAvailableAt.length > 0" class="c-muted c-cooldown-until">可再次认领 {{ claimAvailableAt }}（北京时间）</text>
     <text v-if="own && canVisit && !activeVisit && !needsAttendance" class="c-muted">开始拜访需要定位和麦克风权限。录音前请告知在场人员并取得同意。</text>
+    <button v-if="kitReady && !activeVisit" class="c-control" :disabled="busy" @click="offlineEntry">地下室无信号 · 离线拜访</button>
     <view v-if="own && needsAttendance" class="c-intake-attendance"><text class="c-muted sw-grow">{{ attendance.day == null ? '签到后即可开始拜访' : '当天作业已结束，恢复后可继续拜访' }}</text></view><view class="c-bottom"><view v-if="own && canVisit" class="c-bottom-control"><image v-if="visitPhase.length == 0" class="c-bottom-icon" src="/static/home/visit.svg" @click="visit" /><button :class="busy || loading ? 'c-bottom-button c-visit-disabled' : 'c-bottom-button'" :loading="visitPhase.length > 0" :disabled="busy || loading || (workBlocked && !activeVisit)" @click="visit">{{ visitPhase.length > 0 ? visitPhase : activeVisit ? '继续拜访' : needsAttendance ? attendanceLabel : '开始拜访' }}</button></view><view v-if="own && canProducts" class="c-bottom-control c-bottom-gap"><image class="c-bottom-icon" src="/static/customers/bag-orange.svg" /><button class="c-bottom-button c-bottom-secondary" :disabled="busy || loading || workBlocked" @click="startOrder">下单</button></view><button v-if="publicStore && canClaim" :class="blocked.length > 0 ? 'c-bottom-button c-bottom-claim c-claim-button-disabled' : 'c-bottom-button c-bottom-claim'" :disabled="busy || loading || blocked.length > 0" @click="claim">{{ blocked == '本人冷却中' ? '冷却中，暂不可认领' : blocked.length > 0 ? '暂不可认领' : '认领' }}</button></view></view>
     <store-contact-sheet v-if="contactOpen && own && canVisit" :open="true" :in-visit="false" :store-id="id" @cancel="closeContact" @saving="setContactSaving" @saved="contactSaved" />
   </view>
@@ -42,7 +43,9 @@ import { customerOrders } from '../../services/customer-workbench.uts'
 import { workbenchMoney, parseWorkbenchRow, WorkbenchRow } from '../../services/workbench.uts'
 import { openWorkVoiceEnrollment, takeEnrolledAction } from '../../services/voice-profile.uts'
 import { requireWorkBackgroundLocation } from '../../services/location.uts'
+import { confirmFieldPermissions, reconcileServerPermissions } from '../../services/field-permissions.uts'
 import { currentVisitEntryPolicy, VisitEntryPolicy, validateLocationAccuracy, requestVisitMicrophone } from '../../services/visit-policy.uts'
+import { cacheVisitKit, rememberActiveCapture, forgetKit, localVisits, openLocalVisit, startLocalVisit } from '../../services/offline-visit.uts'
 import { appEnvironment } from '../../services/config.uts'
 type DetailVisit = { id: string, capture: string, state: string, label: string, time: string, reason: string }
 const admissionNotice = ref('')
@@ -84,10 +87,29 @@ type StoreProgressRow = { code: string, name: string, progress: string, cooperat
 const businessTypeLabel = ref(''); const businessProgress = ref<StoreProgressRow[]>([])
 function profileLabel(raw: UTSJSONObject, dictionary: string, code: string): string { return (raw.getArray<UTSJSONObject>(dictionary) ?? [] as UTSJSONObject[]).find((o: UTSJSONObject): boolean => o.getString('code') == code)?.getString('name') ?? '待核实' }
 let generation = 0; let orderGeneration = 0; let owner = ''
+let kitProfile: UTSJSONObject | null = null
+const kitReady = ref(false)
+async function prepareOffline(request: number): Promise<void> {
+  if (!own.value || !canVisit.value || !contactsLoaded.value || kitProfile == null || detail.value == null || workBlocked.value || activeVisit.value) return
+  try {
+    const policy = await getEntryPolicy()
+    const day = await refreshAttendance()
+    if (request != generation || day?.status != 'ACTIVE' || kitProfile == null || detail.value == null || activeVisit.value) return
+    cacheVisitKit(detail.value!,kitProfile!,people.value,policy.captureRules,policy.minimumRecordingSeconds)
+    kitReady.value = true
+  } catch (_) { kitReady.value = false }
+}
+async function offlineEntry(): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  try { await startLocalVisit(id.value,visitPlanId.value) } catch (e) { error.value = crmMessage(e) }
+  finally { busy.value = false }
+}
 async function loadFieldworkProfile(request: number): Promise<void> {
   try {
     const data = crmObject(await crmCall('/crm/stores/' + id.value + '/fieldwork-profile?view=MINE'))
     if (request != generation) return
+    kitProfile = data; prepareOffline(request)
     const dictionaries = data.getJSON('dictionaries') ?? {} as UTSJSONObject; const type = data.getString('businessTypeCode') ?? ''
     businessTypeLabel.value = type.length == 0 ? '' : profileLabel(dictionaries, 'STORE_BUSINESS_TYPE', type)
     businessProgress.value = (data.getArray<UTSJSONObject>('businesses') ?? [] as UTSJSONObject[]).map((row: UTSJSONObject): StoreProgressRow => {
@@ -106,13 +128,14 @@ function loadContactInfo(request: number): void {
   const latest = ++contactRequest; contactsError.value = ''
   crmContacts(id.value).then((contacts) => {
     if (request != generation || latest != contactRequest) return
-    people.value = contacts; contactsLoaded.value = true
+    people.value = contacts; contactsLoaded.value = true; prepareOffline(request)
   }).catch((e) => { if (request == generation && latest == contactRequest) contactsError.value = e instanceof Error ? e.message : '联系人加载失败，请重试' })
   wecomStoreCount(id.value).then((count) => {
     if (request == generation) wecomCount.value = count
   }).catch((e) => { if (request == generation) wecomError.value = e instanceof Error ? e.message : '企微计数加载失败，请重试' })
 }
 async function reload(): Promise<void> {
+  kitProfile = null; kitReady.value = false
   contactsLoaded.value = false; contactsError.value = ''; wecomError.value = ''
   const request = ++generation; loading.value = true; wecomCount.value = '—'; error.value = ''; detail.value = null; own.value = false; publicStore.value = false; phase.value = ''; deadline.value = ''; blocked.value = ''; people.value = []; visits.value = []; activeVisit.value = false; resumeVisit.value = null; businessTypeLabel.value = ''; businessProgress.value = []
   orderGeneration++; orderLoading.value = false; orderError.value = ''; orders.value = []; orderTotal.value = 0; amount.value = '—'; unpaid.value = '—'
@@ -143,6 +166,7 @@ async function reload(): Promise<void> {
       employee = context.getString('employeeId') ?? ''
       own.value = employee.length > 0 && store.ownerEmployeeId == employee
     }
+    if (!own.value || workBlocked.value) forgetKit(id.value)
     publicStore.value = store?.pool == 'PUBLIC'
     if (source.value == 'MINE' && publicStore.value) {
       invalidateCustomerCache(); source.value = 'PUBLIC'; admissionNotice.value = '该门店已回到公海，已从我的客户移除。'
@@ -169,6 +193,7 @@ async function reload(): Promise<void> {
         return { id: r.id, capture: r.captureId, state: state, label: label, time: crmTime(r.visitedAt), reason: crmVisitReason(r.reviewReason) } as DetailVisit
       })
       activeVisit.value = captureStatus == 'CHECKED_IN'
+      if (activeVisit.value) kitReady.value = false
       if (activeVisit.value && active != null) resumeVisit.value = { visitId: active.id, captureId: active.captureId, storeId: id.value, ownershipId: active.ownershipId } as CrmVisit
     }
     else tab.value = 'orders'
@@ -200,6 +225,8 @@ function phone(value: string): void { uni.makePhoneCall({ phoneNumber: value }) 
 function navigate(): void { const store = detail.value; if (store == null || store.longitude == null || store.latitude == null || store.coordinateSystem != 'GCJ02') { uni.showToast({ title: '门店定位待核实', icon: 'none' }); return }; uni.navigateTo({ url: '/pages/customer-location/customer-location?store=' + encodeURIComponent(store.id) + '&view=' + (store.pool == 'PUBLIC' ? 'PUBLIC' : 'MINE') }) }
 function openVisit(record: DetailVisit): void { if (record.capture.length > 0 && hasPermission('sales:visit:own:read')) uni.navigateTo({ url: '/pages/crm-visit/crm-visit?store=' + id.value + '&visit=' + record.id + '&capture=' + record.capture }) }
 async function visit(): Promise<void> {
+  const pending = localVisits().find((v): boolean => v.ended == 0)
+  if (pending != null) { openLocalVisit(pending); return }
   if (busy.value || loading.value || !own.value || !canVisit.value || (workBlocked.value && !activeVisit.value)) return
   busy.value = true; visitPhase.value = '准备拜访…'
   const version = ++visitGeneration; const account = crmOwner()
@@ -247,10 +274,24 @@ async function visit(): Promise<void> {
           visitPhase.value = '检查麦克风权限…'
           await requireWorkBackgroundLocation(); if (!current()) return
           await requestVisitMicrophone(); if (!current()) return
+          await confirmFieldPermissions(prepared.observedAt); if (!current()) return
         }
-        const result = activeVisit.value && resumeVisit.value != null ? resumeVisit.value! : await crmStartVisit(id.value, maximumAccuracy, prepared, (stage: string) => { if (current()) visitPhase.value = stage }, current, workDayId, visitPlanId.value, action)
+        let result: CrmVisit
+        if (activeVisit.value && resumeVisit.value != null) {
+          result = resumeVisit.value!
+        } else {
+          try {
+            result = await crmStartVisit(id.value, maximumAccuracy, prepared, (stage: string) => { if (current()) visitPhase.value = stage }, current, workDayId, visitPlanId.value, action)
+          } catch (startError) {
+            if (!current() || !crmMessage(startError).includes('权限已中断')) throw startError
+            const recovered = await reconcileServerPermissions(prepared?.observedAt ?? 0)
+            if (!current() || !recovered) throw startError
+            result = await crmStartVisit(id.value, maximumAccuracy, prepared, (stage: string) => { if (current()) visitPhase.value = stage }, current, workDayId, visitPlanId.value, action)
+          }
+        }
         if (!current()) return
         visitPhase.value = '正在进入…'
+        if (kitReady.value) rememberActiveCapture(result.storeId,result.captureId,result.visitId)
         if (appEnvironment.environment == 'development') console.log('[DEV VISIT ENTRY] navigationReadyMs=' + (Date.now() - attemptStartedAt).toString() + ' resume=' + (activeVisit.value && resumeVisit.value != null).toString())
         await new Promise<void>((resolve, reject) => { uni.navigateTo({ url: '/pages/crm-visit/crm-visit?store=' + result.storeId + '&visit=' + result.visitId + '&capture=' + result.captureId, success: (_) => resolve(), fail: (_) => reject(new Error('页面打开失败，请点击继续拜访重试')) }) })
         if (account == crmOwner()) {
@@ -262,6 +303,11 @@ async function visit(): Promise<void> {
       } catch (e) {
         if (!current()) return
         const message = crmMessage(e); visitPhase.value = ''
+        if (kitReady.value && !activeVisit.value && (fixTimedOut || lowAccuracy || message.includes('定位不稳定') || message.includes('网络') || message.includes('连接') || message.includes('无法获取定位'))) {
+          const proceed = await new Promise<boolean>((resolve) => { uni.showModal({ title: message.includes('定位不稳定') ? '定位不稳定' : '定位或网络不可用', content:'可离线录音、拍照并完成拜访。联网后自动提交复核。',confirmText:'离线拜访',cancelText:'返回',success:(r) => resolve(r.confirm),fail:(_) => resolve(false) }) })
+          if (proceed && current()) { busy.value = false; await offlineEntry() }
+          return
+        }
         entry['durationMs'] = Date.now() - attemptStartedAt
         entry['reason'] = workDiagnosticReason(message)
         recordWorkDiagnostic(action, 'FAILED', entry)
@@ -278,14 +324,14 @@ async function visit(): Promise<void> {
         if (outside && appEnvironment.environment == 'development') console.log('[DEV VISIT ENTRY] outsidePromptMs=' + (Date.now() - attemptStartedAt).toString() + ' located=' + located.toString())
         const inaccurate = lowAccuracy || message.includes('定位精度') || message.includes('定位误差')
         const noFix = fixTimedOut || message.includes('无法获取新位置') || message.includes('定位已过期') || message.includes('坐标转换未完成')
-        const retryFix = inaccurate || noFix
+        const retryFix = outside || inaccurate || noFix || message.includes('定位不稳定')
         let prompt = outside ? '不在门店拜访范围内，请到店后再试。' : message
-        if (retryFix) prompt = inaccurate ? '定位不够准确，请重新定位。' : '无法获取当前位置，请重新定位。'
+        if (inaccurate || noFix) prompt = inaccurate ? '定位不够准确，请重新定位。' : '无法获取当前位置，请重新定位。'
         let retryLabel = '重新定位'
         // #ifdef APP-ANDROID
         if (retryFix && !indoor) retryLabel = '用高德重试'
         // #endif
-        const retry = await new Promise<boolean>((resolve) => { uni.showModal({ title: '拜访提示', content: prompt, cancelText: outside ? '重新定位' : '稍后', confirmText: retryFix ? retryLabel : '知道了', showCancel: outside || retryFix, success: (r) => resolve(retryFix ? r.confirm : outside && r.cancel), fail: (_) => resolve(false) }) })
+        const retry = await new Promise<boolean>((resolve) => { uni.showModal({ title: '拜访提示', content: prompt, cancelText: '稍后', confirmText: retryFix ? retryLabel : '知道了', showCancel: retryFix, success: (r) => resolve(retryFix && r.confirm), fail: (_) => resolve(false) }) })
         if (!retry || !current()) return
         // #ifdef APP-ANDROID
         if (retryFix && !indoor) { indoor = true; uni.setStorageSync(indoorConsentKey, true) }

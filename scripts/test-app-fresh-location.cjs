@@ -9,10 +9,10 @@ function fixture(platform = 'APP', permission = true, enabled = true) {
     if (/^\s*\/\/ #endif/.test(line)) { active.pop(); return false }
     return active.at(-1)
   }).join('\n')
-  const native = { systemLocationEnabled: () => enabled, startIndoorLocation:(key,point)=>indoor.push(point), startFreshLocation: (key, point, fail) => requests.push({ key, point, fail }), stopFreshLocation: key => stopped.push(key), recentBackgroundLocation: () => ({ longitude: 113.616995, latitude: 23.285770, accuracy: 30, observedAt: now - 1000 }) }
+  const native = { recentAccurateGps: () => native.history ?? null, routeDistance: (a,b,x,y) => Math.hypot(a-x,b-y)*111000, systemLocationEnabled: () => enabled, startIndoorLocation:(key,point)=>indoor.push(point), startFreshLocation: (key, point, fail) => requests.push({ key, point, fail }), stopFreshLocation: key => stopped.push(key), recentBackgroundLocation: () => ({ longitude: 113.616995, latitude: 23.285770, accuracy: 30, observedAt: now - 1000 }) }
   const context = { exports: {}, require: () => native, Date: { now: () => now }, setTimeout, clearTimeout, uni: { getLocation: () => legacyRequests++, requestSystemPermission: o => o.success({grantedList: permission ? o.permissions : []}), getSystemSetting: () => ({ locationEnabled: enabled }), getAppAuthorizeSetting: () => ({ locationAuthorized: 'authorized' }) } }
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
-  return { indoor, requests, stopped, accepted, failures, summaries, advance: ms => now += ms, legacyRequests: () => legacyRequests, request: (maximum = 50, useIndoor = false) => context.exports.requestDeviceLocation(p => accepted.push(p), m => failures.push(m), 3000, maximum, data => summaries.push(data),0,useIndoor), sample: (i, age = 0, accuracy = 30) => requests[i].point(113.617138, 23.286655, accuracy, now - age) }
+  return { native, indoor, requests, stopped, accepted, failures, summaries, advance: ms => now += ms, legacyRequests: () => legacyRequests, request: (maximum = 50, useIndoor = false, preferGps = false) => context.exports.requestDeviceLocation(p => accepted.push(p), m => failures.push(m), 3000, maximum, data => summaries.push(data),0,useIndoor,preferGps), sample: (i, age = 0, accuracy = 30) => requests[i].point(113.617138, 23.286655, accuracy, now - age) }
 }
 test('an action waits for a new native sample and never accepts the shared or OS cache', context => {
   context.mock.timers.enable({ apis: ['setTimeout'] })
@@ -92,4 +92,36 @@ test('Android indoor fallback preserves the SDK coordinate system and must pass 
   point(116,39,30,100000,'GCJ02');f.sample(0)
   assert.equal(f.accepted.length,1);assert.equal(f.accepted[0].coordinateSystem,'GCJ02')
   assert.equal(f.stopped.length,1)
+})
+
+test('Changsha visit waits for accurate GPS even when the first network result claims 30 m precision', t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const f = fixture('APP-ANDROID'); f.request(200,true,true)
+  f.requests[0].point(113,28.00345,30,100000,false)
+  f.indoor[0](113,28.00345,18,100000,'GCJ02')
+  assert.equal(f.accepted.length,0)
+  f.advance(740); f.requests[0].point(113,28.00031,24.18,100740,true)
+  t.mock.timers.tick(3000)
+  assert.equal(f.accepted.length,1)
+  assert.equal(f.accepted[0].latitude,28.00031)
+  assert.equal(f.accepted[0].gps,true)
+})
+test('a fresh conflicting network point is flagged and the old GPS reference is never submitted',t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const f=fixture('APP-ANDROID');f.request(200,false,true)
+  f.native.history={latitude:28,longitude:113,observedAt:99000,accuracy:9}
+  f.requests[0].point(113,28.00345,30,100000,false)
+  t.mock.timers.tick(2200)
+  assert.equal(f.accepted.length,1)
+  assert.equal(f.accepted[0].latitude,28.00345)
+  assert.equal(f.accepted[0].conflict,true)
+})
+
+test('AMap GPS keeps its coordinate system and has priority over a nominally more precise network sample', t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const f=fixture('APP-ANDROID');f.request(100,true,true)
+  f.requests[0].point(113,28.00345,10,100000,false)
+  f.indoor[0](113,28,20,100000,'GCJ02',true)
+  assert.equal(f.accepted.length,1); assert.equal(f.accepted[0].coordinateSystem,'GCJ02')
+  assert.equal(f.accepted[0].gps,true)
 })

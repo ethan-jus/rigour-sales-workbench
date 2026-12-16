@@ -1,0 +1,127 @@
+import { customerNearbyVisitLocation } from './customer-nearby.uts'
+import { crmRecentVisitLocation } from './crm.uts'
+import { session } from './session.uts'
+import { CrmContact, CrmStore, crmId, crmCall, crmObject, crmOwner } from './crm.uts'
+import { CaptureRules, requestVisitMicrophone } from './visit-policy.uts'
+import { attendance } from './attendance.uts'
+import { requireWorkBackgroundLocation } from './location.uts'
+import { parseVisitForm, VisitFieldworkForm } from './visit-fieldwork.uts'
+
+export type VisitKit = { minimumRecordingSeconds?: number, store: string, ownership: string, name: string, address: string, day: string, until: number, offset: number, rules: CaptureRules, form: VisitFieldworkForm, contacts: CrmContact[] }
+export type LocalVisit = { kit: VisitKit, capture: string, visit: string, server: string, started: number, ended: number, plan: string, result: string, message: string, fix?: string, observed?: number }
+export function localOwner(): string {
+  return session.authenticated ? session.tenantId + ':' + session.userId : session.recoveryPending ? session.offlineOwner : ''
+}
+function storage(owner: string, kind: string): string { return 'rigour.crm.offline.v1.' + encodeURIComponent(owner) + '.' + kind }
+function read(owner: string, key: string): string {
+  if (owner.length == 0) return ''
+  const raw = uni.getStorageSync(storage(owner,key))
+  return typeof raw == 'string' ? raw as string : ''
+}
+export function visitKits(): VisitKit[] {
+  const raw = read(localOwner(),'kits')
+  const kits = raw.length == 0 ? [] as VisitKit[] : JSON.parse<VisitKit[]>(raw) ?? [] as VisitKit[]
+  return kits.filter((k: VisitKit): boolean => k.until > Date.now() + k.offset &&
+    (attendance.day == null || (attendance.day!.id == k.day && attendance.day!.status == 'ACTIVE')))
+}
+export function cacheVisitKit(store: CrmStore, profile: UTSJSONObject, people: CrmContact[], rules: CaptureRules, minimumRecordingSeconds: number = 0): void {
+  const day = attendance.day
+  if (day == null || day.status != 'ACTIVE' || !session.authenticated || store.pool != 'PRIVATE' || store.ownershipId.length == 0) return
+  profile['storeRevision'] = store.revision; profile['businessStatus'] = store.businessStatus
+  const contacts = people.filter((p: CrmContact): boolean => p.status == 'ACTIVE').map((p: CrmContact): CrmContact => ({
+    id:p.id, name:p.name, role:p.role, primary:p.primary, status:p.status, revision:p.revision, personRevision:p.personRevision,
+    methods:[], wecomRelations:[], wecom:false, hasPhone:false, relationText:''
+  } as CrmContact))
+  const kit = { store: store.id, ownership: store.ownershipId, name: store.name, address: store.displayAddress, day: day.id,
+    until: attendance.captureUntil, offset: attendance.serverOffset, minimumRecordingSeconds, rules, form: parseVisitForm(profile), contacts } as VisitKit
+  const kits = visitKits().filter((k: VisitKit): boolean => k.store != store.id)
+  kits.unshift(kit)
+  uni.setStorageSync(storage(localOwner(),'kits'),JSON.stringify(kits.slice(0,40)))
+}
+export function forgetKit(store: string): void {
+  if (localOwner().length > 0) uni.setStorageSync(storage(localOwner(),'kits'),JSON.stringify(visitKits().filter((k: VisitKit): boolean => k.store != store)))
+}
+export function localVisits(): LocalVisit[] {
+  const raw = read(localOwner(),'visits')
+  if (raw.length == 0) return []
+  const rows = JSON.parse<LocalVisit[]>(raw)
+  if (rows == null) throw new Error('本机拜访无法读取，请保留数据')
+  return rows
+}
+export function localVisit(capture: string): LocalVisit | null { return localVisits().find((v: LocalVisit): boolean => v.capture == capture) ?? null }
+export function saveLocalVisit(owner: string, row: LocalVisit): void {
+  if (owner.length == 0 || owner != localOwner()) throw new Error('请切回原账号')
+  const rows = localVisits().filter((v: LocalVisit): boolean => v.capture != row.capture)
+  rows.push(row)
+  uni.setStorageSync(storage(owner,'visits'),JSON.stringify(rows))
+}
+export function removeLocalVisit(owner: string, capture: string): void {
+  if (owner.length == 0 || owner != localOwner()) return
+  uni.setStorageSync(storage(owner,'visits'),JSON.stringify(localVisits().filter((v: LocalVisit): boolean => v.capture != capture)))
+}
+export function rememberActiveCapture(store: string, capture: string, visit: string): void {
+  if (localVisit(capture) != null) return
+  const kit = visitKits().find((k: VisitKit): boolean => k.store == store)
+  if (kit == null || capture.length == 0 || visit.length == 0) return
+  kit.form.storeRevision++
+  saveLocalVisit(localOwner(),{kit,capture,visit,server:capture,started:Date.now()+kit.offset,ended:0,plan:'',result:'',message:''} as LocalVisit)
+}
+export function openLocalVisit(v: LocalVisit): void {
+  uni.navigateTo({ url:'/pages/crm-visit/crm-visit?store=' + v.kit.store + '&visit=' + v.visit + '&capture=' + v.capture })
+}
+export async function startLocalVisit(store: string, plan: string = ''): Promise<void> {
+  const owner = localOwner()
+  const active = localVisits().find((v: LocalVisit): boolean => v.ended == 0)
+  if (active != null) { openLocalVisit(active); return }
+  const kit = visitKits().find((k: VisitKit): boolean => k.store == store)
+  if (kit == null || owner.length == 0) throw new Error('请在有网络时签到并打开本人客户，准备离线拜访')
+  await requireWorkBackgroundLocation()
+  await requestVisitMicrophone()
+  if (owner != localOwner() || kit.until <= Date.now() + kit.offset) throw new Error('请重新确认上班状态')
+  if (localVisits().some((v: LocalVisit): boolean => v.ended == 0)) throw new Error('已有进行中的拜访')
+  const v = { kit, capture:'offline-' + crmId(), visit:'', server:'', started:Date.now()+kit.offset, ended:0, plan, result:'', message:'' } as LocalVisit
+  if (session.authenticated) {
+    const point = customerNearbyVisitLocation()
+    const fix = crmRecentVisitLocation(point,kit.rules.maximumLocationAccuracyMeters)
+    if (point != null && fix != null) { v.fix = JSON.stringify(fix); v.observed = point.observedAt + kit.offset }
+  }
+  saveLocalVisit(owner,v)
+  openLocalVisit(v)
+}
+export function remoteCapture(capture: string): string {
+  if (!capture.startsWith('offline-')) return capture
+  const server = localVisit(capture)?.server ?? ''
+  if (server.length == 0) throw new Error('离线材料已保存在本机')
+  return server
+}
+export async function syncLocalVisit(capture: string, upload: (capture: string) => Promise<void>): Promise<void> {
+  const owner = localOwner(); const account = crmOwner(); const v = localVisit(capture)
+  if (v == null || v.ended == 0 || !session.authenticated) return
+  if (v.server.length == 0) {
+    const body = { requestId:v.capture, storeId:v.kit.store, ownershipId:v.kit.ownership, workDayId:v.kit.day,
+      visitPlanId:v.plan.length == 0 ? null : v.plan, location:v.fix == null ? null : JSON.parse<UTSJSONObject>(v.fix!),
+      sampledAt:v.observed == null ? null : new Date(v.observed!).toISOString(),
+      offlineStartedAt:new Date(v.started).toISOString(), offlineEndedAt:new Date(v.ended).toISOString() } as UTSJSONObject
+    const receipt = crmObject(await crmCall('/sales/work/store-visits','POST',body))
+    if (account != crmOwner()) return
+    v.server = receipt.getString('captureId') ?? ''; v.visit = receipt.getString('visitId') ?? ''
+    if (v.server.length == 0 || v.visit.length == 0) throw new Error('拜访同步未确认')
+    saveLocalVisit(owner,v)
+  }
+  await upload(capture)
+  if (account != crmOwner()) return
+  const completion = JSON.parse<UTSJSONObject>(v.result)
+  if (completion == null) throw new Error('拜访结果未保存，请重新填写')
+  const result = completion.getJSON('result')
+  const work = result?.getJSON('fieldwork')
+  if (result != null && work != null && v.capture.startsWith('offline-')) {
+    // CRM increments the summary revision once when creating the capture.
+    work['storeRevision'] = v.kit.form.storeRevision + 1
+    result['fieldwork'] = work
+    completion['result'] = result
+  }
+  const receipt = crmObject(await crmCall('/sales/me/visits/' + v.server + '/complete','POST',completion))
+  if (account != crmOwner()) return
+  if ((receipt.getString('resultSubmittedAt') ?? '').length == 0) throw new Error('拜访结果未确认')
+  removeLocalVisit(owner,capture)
+}

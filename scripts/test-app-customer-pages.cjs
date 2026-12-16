@@ -241,6 +241,7 @@ function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
     '../../services/api.uts': { apiErrorMessage: code => ({CRM_STORE_VISIT_OUTSIDE_RADIUS:'请到店后再开始拜访', CRM_STORE_OWNERSHIP_CHANGED:'门店归属已变化，请刷新客户状态。', FORBIDDEN:'暂无此功能或数据的权限，请联系管理员。', SALES_VOICE_PROFILE_REQUIRED:'开始拜访前请先登记本人声音'}[code] ?? code) },
     '../../services/customer-cache.uts': { invalidateCustomerCache: () => invalidations.push(true) },
     '../../services/config.uts': { appEnvironment: { environment: 'test' } },
+    '../../services/offline-visit.uts': {localVisits:()=>[],forgetKit:()=>{}},
     '../../services/session.uts': { hasPermission: () => true },
     '../../services/visit-return.uts': { signInForStore: (...args) => returns.push(args) },
     '../../services/attendance.uts': { attendance: {day:null}, refreshAttendance: async () => { checks.push('attendance'); return day }, checkInAttendance: async () => checks.push('checkin') },
@@ -251,6 +252,7 @@ function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
       crmContacts: contactReads.people ?? (async()=>[]),crmVisitRecords:async()=>records,crmTime:x=>x,crmStorePhase:()=>'',crmVisitStatus:x=>x,crmVisitReason:x=>x },
     '../../services/customer-workbench.uts': {}, '../../services/workbench.uts': {},
     '../../services/location.uts': { requireWorkBackgroundLocation:async()=>{} },
+    '../../services/field-permissions.uts': { confirmFieldPermissions:async()=>{}, reconcileServerPermissions:async()=>false },
     '../../services/visit-policy.uts': { currentVisitEntryPolicy: () => policyLoad(), validateLocationAccuracy: (a,m) => { if(a > m) throw new Error('定位误差超过范围') }, requestVisitMicrophone: async () => {
       checks.push('microphone')
       if (!microphoneGranted) throw new Error('开始拜访需要麦克风权限')
@@ -303,8 +305,8 @@ test('only a server outside-radius response shows the arrival retry prompt',asyn
  const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})
  const pending=f.visit();await flush()
  assert.equal(f.locationCalls.length,1);assert.equal(f.starts.length,1);assert.equal(f.modals[0].content,'不在门店拜访范围内，请到店后再试。')
- assert.equal(f.modals[0].cancelText,'重新定位');assert.equal(f.view.busy.value,true)
- await f.visit();assert.equal(f.starts.length,1);f.modals[0].success({confirm:true});await pending
+ assert.equal(f.modals[0].confirmText,'用高德重试');assert.equal(f.view.busy.value,true)
+ await f.visit();assert.equal(f.starts.length,1);f.modals[0].success({cancel:true,confirm:false});await pending;assert.equal(f.locationCalls.length,1)
 })
 test('地下门店精度不足后可以现场重试，第二次取得新坐标才发起拜访',async()=>{
  const f=visitEntryFixture()
@@ -326,18 +328,18 @@ test('no fresh fix explains location failure and never submits a visit',async()=
 test('each arrival tap takes another fresh fix before submitting another server decision request',async()=>{
  const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})
  const pending=f.visit();await flush();let finish
- f.setLocate(()=>new Promise(resolve=>finish=resolve));f.modals[0].success({cancel:true,confirm:false});await flush()
+ f.setLocate(()=>new Promise(resolve=>finish=resolve));f.modals[0].success({confirm:true,cancel:false});await flush()
  assert.equal(f.view.visitPhase.value,'更新位置…');assert.equal(f.starts.length,1);assert.equal(f.locationCalls.length,2)
  await f.visit();assert.equal(f.locationCalls.length,2)
  finish(f.origin);await flush();assert.equal(f.starts.length,2);assert.equal(f.modals.length,2)
- f.modals[1].success({confirm:true,cancel:false});await pending;assert.equal(f.view.busy.value,false)
+ f.modals[1].success({cancel:true,confirm:false});await pending;assert.equal(f.view.busy.value,false)
 })
 test('arrival retry opens the visit only after a fresh point is accepted by the server',async()=>{
  const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})
  const pending=f.visit();await flush()
  const fresh={owner:'fresh',requestedAt:Date.now(),observedAt:Date.now(),receivedAt:Date.now(),location:{getNumber:()=>10}}
  f.setPrepared(fresh);f.setStart(async()=>({storeId:'100',visitId:'visit',captureId:'capture'}))
- f.modals[0].success({cancel:true,confirm:false});await flush()
+ f.modals[0].success({confirm:true,cancel:false});await flush()
  assert.equal(f.locationCalls.length,2);assert.equal(f.starts.length,2);assert.equal(f.starts[1][2],fresh);assert.equal(f.navigations.length,1)
  f.navigations[0].success({});await pending
  assert.deepEqual(f.diagnostics.map(e=>[e.action,e.stage]),[['VISIT_START','STARTED'],['VISIT_START','FAILED'],['VISIT_ARRIVED','STARTED'],['VISIT_ARRIVED','SUCCEEDED']])
@@ -348,7 +350,7 @@ test('leaving or failed fresh positioning after arrival never submits a cached p
  for(const mode of ['leave','fail']) {
   const f=visitEntryFixture();f.setStart(async()=>{throw Error('请到店后再开始拜访')})
   const pending=f.visit();await flush();let finish,fail
-  f.setLocate(()=>new Promise((resolve,reject)=>{finish=resolve;fail=reject}));f.modals[0].success({cancel:true,confirm:false});await flush()
+  f.setLocate(()=>new Promise((resolve,reject)=>{finish=resolve;fail=reject}));f.modals[0].success({confirm:true,cancel:false});await flush()
   if(mode==='leave'){f.hooks.hide();finish(f.origin);await pending;assert.equal(f.modals.length,1)}
   else{fail(new Error('定位权限被拒绝'));await flush();assert.equal(f.modals.length,2);assert.equal(f.modals[1].showCancel,false);f.modals[1].success({confirm:true});await pending}
   assert.equal(f.starts.length,1);assert.equal(f.view.busy.value,false)

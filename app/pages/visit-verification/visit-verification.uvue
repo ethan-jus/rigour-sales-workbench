@@ -21,7 +21,7 @@
         <view v-for="item in appeals" :key="item.id" class="vr-history"><view class="vr-history-row"><view class="vr-history-dot" /><text class="vr-history-status">{{ item.status }}</text></view><text class="vr-time">{{ item.time }}</text><text class="vr-body vr-reason">{{ item.reason }}</text><text v-if="item.decision.length > 0" class="vr-heading vr-reason">{{ item.decision }}</text><text v-if="item.note.length > 0" class="vr-body vr-reason">{{ item.note }}</text></view>
       </view>
     </view></scroll-view>
-    <view v-if="result?.canAppeal == true" class="vr-footer"><view class="vr-footer-inner"><button class="vr-primary" hover-class="sw-pressed" :disabled="loading || error.length > 0" @click="openAppeal">发起申诉</button></view></view>
+    <view v-if="result?.canAppeal == true" class="vr-footer"><view class="vr-footer-inner"><button class="vr-primary" hover-class="sw-pressed" :disabled="loading || error.length > 0" @click="openAppeal">申请复核</button></view></view>
   </view>
 </template>
 <script setup lang="uts">

@@ -4,6 +4,7 @@
     <image class="login-launch-logo" src="/static/sales/logo.png" mode="aspectFit" />
     <template v-if="session.recoveryPending && !session.restoring">
       <text class="sw-muted login-error">{{ session.loginError }}</text>
+      <button v-if="session.offlineOwner.length > 0" class="sw-button" @click="offlineVisits">离线拜访</button>
       <button class="sw-button sw-primary login-submit" @click="retryRestore">重试恢复登录</button>
       <button class="sw-button login-submit" @click="switchAccount">切换账号</button>
     </template>
@@ -26,20 +27,29 @@
         <text v-if="usernameError.length > 0" class="sw-error login-field-error">{{ usernameError }}</text>
         <view :class="passwordError.length > 0 ? 'login-field-row login-field-error-row' : 'login-field-row'">
           <text class="login-label">密码</text>
-          <input v-model="password" class="login-input" :password="!passwordVisible" placeholder="请输入密码" :disabled="busy || session.restoring" :maxlength="1024" confirm-type="done" @confirm="signIn" @input="clearPasswordError" />
-          <view class="login-password-control">
+          <input v-model="password" class="login-input" :password="!passwordVisible" :placeholder="useSaved ? '已保存密码，点击登录' : '请输入密码'" :disabled="busy || session.restoring" :maxlength="1024" confirm-type="done" @confirm="signIn" @input="clearPasswordError" />
+          <view v-if="!useSaved" class="login-password-control">
             <image class="login-password-icon" :src="passwordVisible ? '/static/login/eye.svg' : '/static/login/eye-closed.svg'" mode="aspectFit" />
             <button class="login-password-toggle" hover-class="login-icon-pressed" :disabled="busy || session.restoring" @click="togglePassword">{{ passwordVisible ? '隐藏密码' : '显示密码' }}</button>
           </view>
         </view>
         <text v-if="passwordError.length > 0" class="sw-error login-field-error">{{ passwordError }}</text>
       </view>
-      <checkbox-group class="login-remember" @change="changeRememberLogin">
-        <view class="login-remember-label">
-          <checkbox value="remember" :checked="rememberLogin" :disabled="busy || session.restoring" color="#c64c1c" />
-          <text class="login-remember-text" @click="toggleRememberLogin">保持登录</text>
-        </view>
-      </checkbox-group>
+      <view class="login-options">
+        <checkbox-group class="login-remember" @change="changeRememberLogin">
+          <view class="login-remember-label">
+            <checkbox value="remember" :checked="rememberLogin" :disabled="busy || session.restoring" color="#c64c1c" />
+            <text class="login-remember-text" @click="toggleRememberLogin">保持登录</text>
+          </view>
+        </checkbox-group>
+        <checkbox-group class="login-remember" @change="changeSavePassword">
+          <view class="login-remember-label">
+            <checkbox value="save" :checked="rememberPassword" :disabled="busy || session.restoring" color="#c64c1c" />
+            <text class="login-remember-text" @click="toggleSavePassword">记住密码</text>
+          </view>
+        </checkbox-group>
+      </view>
+      <text v-if="rememberPassword" class="sw-muted">仅保存在本机，取消勾选或退出登录会清除。</text>
       <text v-if="session.loginNotice.length > 0 && errorText.length == 0" class="sw-secondary login-error">{{ session.loginNotice }}</text>
       <view v-if="errorText.length > 0" class="sw-error-panel login-error">
         <text class="sw-error">{{ errorText }}</text>
@@ -51,6 +61,8 @@
   </view>
 </template>
 <script setup lang="uts">
+function offlineVisits(): void { uni.navigateTo({url:'/pages/offline-visits/offline-visits'}) }
+import { readSavedLogin, saveLoginPassword, forgetLoginPassword } from '../../services/secure-session.uts'
 import { beginCompanyLogin, cancelCompanyLogin, logoutCompany, restoreCompanySession } from '../../services/auth.uts'
 import { session } from '../../services/session.uts'
 import { checkMobileRelease, releaseGate, showRequiredUpdate } from '../../services/mobile-release.uts'
@@ -64,6 +76,10 @@ const password = ref('')
 const usernameError = ref('')
 const passwordError = ref('')
 const passwordVisible = ref(false)
+const savedFor = ref('')
+const rememberPassword = ref(false)
+const useSaved = computed((): boolean => rememberPassword.value && savedFor.value.length > 0 && savedFor.value == username.value.trim() && password.value.length == 0)
+let savedRevision = 0
 let pageReady = false
 const releaseChecked = ref(false)
 let navigating = false
@@ -86,24 +102,76 @@ function retryRestore(): void { restoreCompanySession() }
 function switchAccount(): void { logoutCompany() }
 function retryLogout(): void { if (session.logoutState == 'failed') logoutCompany() }
 function togglePassword(): void { passwordVisible.value = !passwordVisible.value }
-function clearUsernameError(): void { usernameError.value = '' }
+function clearUsernameError(): void {
+  usernameError.value = ''
+  savedRevision++
+  if (savedFor.value.length > 0) rememberPassword.value = savedFor.value == username.value.trim()
+  password.value = ''
+}
 function clearPasswordError(): void { passwordError.value = '' }
 function changeRememberLogin(event: UniCheckboxGroupChangeEvent): void { rememberLogin.value = event.detail.value.includes('remember') }
 function toggleRememberLogin(): void { if (!busy.value && !session.restoring) rememberLogin.value = !rememberLogin.value }
+function forgetPassword(): void {
+  savedRevision++
+  savedFor.value = ''
+  rememberPassword.value = false
+  forgetLoginPassword(() => {}, (error: string) => { message.value = error })
+}
+function setSavePassword(value: boolean): void {
+  if (busy.value || session.restoring) return
+  savedRevision++
+  if (!value) { forgetPassword(); return }
+  rememberPassword.value = true
+}
+function toggleSavePassword(): void { setSavePassword(!rememberPassword.value) }
+function changeSavePassword(event: UniCheckboxGroupChangeEvent): void { setSavePassword(event.detail.value.includes('save')) }
+function submitPassword(account: string, secret: string, saved: boolean): void {
+  const remember = rememberPassword.value
+  beginCompanyLogin(account, secret, () => {
+    if (remember && !saved) saveLoginPassword(account, secret, (error: string) => { uni.showToast({title:error,icon:'none'}) })
+    if (!remember && savedFor.value.length > 0) forgetPassword()
+    busy.value = false; home()
+  }, (error) => { busy.value = false; message.value = error }, rememberLogin.value, () => {
+    if (saved || savedFor.value == account) forgetPassword()
+  })
+}
 function signIn(): void {
   if (busy.value || session.restoring || logoutPending.value) return
   usernameError.value = username.value.trim().length == 0 ? '请输入账号' : ''
-  passwordError.value = password.value.length == 0 ? '请输入密码' : ''
+  passwordError.value = !useSaved.value && password.value.length == 0 ? '请输入密码' : ''
   if (usernameError.value.length > 0 || passwordError.value.length > 0) return
   try { saveLoginPreference(username.value, rememberLogin.value) }
   catch (_) { message.value = '无法保存登录设置，请重试。'; return }
   busy.value = true; message.value = ''
+  savedRevision++
+  const account = username.value.trim()
+  if (useSaved.value) {
+    const current = savedRevision
+    readSavedLogin((name: string, secret: string) => {
+      if (!pageReady || current != savedRevision) return
+      if (account != name || secret.length == 0) {
+        busy.value = false; savedFor.value = ''; message.value = '请重新输入密码。'; return
+      }
+      submitPassword(account, secret, true)
+    }, (error: string) => { busy.value = false; savedFor.value = ''; message.value = error })
+    return
+  }
   const submittedPassword = password.value
   password.value = ''
-  beginCompanyLogin(username.value, submittedPassword, () => { busy.value = false; home() }, (error) => { busy.value = false; message.value = error }, rememberLogin.value)
+  passwordVisible.value = false
+  submitPassword(account, submittedPassword, false)
 }
 onReady(() => {
   pageReady = true
+  const current = savedRevision
+  if (!session.authenticated && !logoutPending.value && session.logoutState != 'done') {
+    readSavedLogin((name: string, _secret: string) => {
+      if (!pageReady || current != savedRevision || session.authenticated || name.length == 0 || password.value.length > 0) return
+      savedFor.value = name
+      if (username.value.length == 0) username.value = name
+      rememberPassword.value = name == username.value.trim()
+    }, (_) => {})
+  }
   checkMobileRelease().finally(() => { releaseChecked.value = true; updateEntry() })
 })
 onShow(() => { updateEntry() })
@@ -112,7 +180,7 @@ watch((): boolean => session.restoring, (restoring: boolean) => {
   if (pageReady && releaseChecked.value && !restoring && !session.authenticated) checkMobileRelease()
 })
 watch((): boolean => session.authenticated, (_authenticated: boolean) => { updateEntry() })
-onUnload(() => { password.value = ''; cancelCompanyLogin() })
+onUnload(() => { pageReady = false; savedRevision++; password.value = ''; cancelCompanyLogin() })
 </script>
 <style>
 @import "../../styles/workbench-ui.css";
@@ -130,6 +198,7 @@ onUnload(() => { password.value = ''; cancelCompanyLogin() })
 .login-password-icon { position: absolute; left: 13px; top: 13px; width: 22px; height: 22px; }
 .login-password-toggle { margin: 0; width: 48px; height: 48px; padding: 0; border-width: 0; border-radius: 8px; background-color: transparent; color: transparent; font-size: 10px; line-height: 48px; }
 .login-icon-pressed { background-color: rgba(98, 105, 112, 0.08); }
+.login-options { flex-direction: row; justify-content: space-between; }
 .login-remember { margin-top: 8px; align-self: flex-start; }
 .login-remember-label { flex-direction: row; align-items: center; min-height: 48px; }
 .login-remember-text { margin-left: 6px; color: var(--sw-muted); font-size: 14px; line-height: 22px; }

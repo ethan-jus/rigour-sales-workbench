@@ -24,6 +24,7 @@
       <view v-else class="c-header sw-grow"><text class="c-heading">{{ title }}</text><text class="c-muted">{{ periodLabel }}</text></view>
     </view>
     <view class="c-content c-list-header">
+      <button v-if="kind == 'MINE'" class="sw-button" @click="offlineVisits">离线拜访</button>
       <view class="c-search">
         <image class="c-icon" src="/static/customers/search.svg" />
         <input class="c-input" v-model="keyword" :placeholder="kind == 'PUBLIC' && canDevelop && canPublic ? '输入店名或地址，查找门店' : '搜索门店名称或地址'" confirm-type="search" @confirm="submitSearch" />
@@ -32,7 +33,8 @@
       </view>
       <view v-if="kind == 'PUBLIC'" class="pool-tools">
         <view class="pool-area-hit" hover-class="c-pressed" @click="openArea"><view class="pool-chip"><text class="c-region-label">{{ areaLabel }}</text><image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
-        <view v-if="canDevelop" class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'radius'"><view class="pool-chip"><text class="pool-chip-text">{{ radiusLabel }}</text><image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
+        <view v-if="canPublic" class="pool-tool-hit" hover-class="c-pressed" @click="toggleRecent"><view class="pool-chip"><text :class="recent ? 'c-orange' : 'pool-chip-text'">近7天释放</text></view></view>
+        <view v-if="canDevelop && !recent && !canPublic" class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'radius'"><view class="pool-chip"><text class="pool-chip-text">{{ radiusLabel }}</text><image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
         <view class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'filters'"><view class="pool-chip"><text class="pool-chip-text">{{ !finding && business.length > 0 ? '已筛选' : '筛选' }}</text><image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
         <view class="sw-grow" />
         <view v-if="canDevelop && canReadLeads" class="pool-tool-hit" hover-class="c-pressed" @click="myLeads"><view class="pool-leads"><text class="pool-chip-text">我的提报</text><image class="pool-down" src="/static/home/chevron-right.svg" /></view></view>
@@ -70,8 +72,9 @@
     </list-view>
     <view v-if="combinedEmpty" class="sw-grow">
       <view class="pool-empty c-list-content">
-        <text class="pool-empty-title">没有找到「{{ mapTerm }}」</text>
-        <text class="pool-empty-hint">{{ canDevelop ? '可核对店名和地区，或提报一家新门店。' : '当前授权地区内没有匹配门店，可换个店名或门牌再搜。' }}</text>
+        <text v-if="recent" class="pool-empty-title">近7天暂无匹配的释放门店</text>
+        <text v-else class="pool-empty-title">没有找到「{{ mapTerm }}」</text>
+        <text v-if="!recent" class="pool-empty-hint">{{ canDevelop ? '可核对店名和地区，或提报一家新门店。' : '当前授权地区内没有匹配门店，可换个店名或门牌再搜。' }}</text>
         <button v-if="canManual" class="sw-button sw-primary pool-add" @click="manual">新增门店</button>
       </view>
     </view>
@@ -106,6 +109,7 @@
         </scroll-view>
         <scroll-view v-else class="sw-grow" direction="vertical">
           <view v-if="canPublic && !finding" class="pool-filter-row" @click="chooseBusiness"><text class="c-text">公海经营状态</text><text class="pool-filter-action">{{ business == 'OPEN' ? '正常营业' : business == 'UNKNOWN' ? '待核实' : '全部' }} ›</text></view>
+          <view v-if="canDevelop && canPublic" class="pool-filter-row" @click="sheet = 'radius'"><text class="c-text">地图搜索范围</text><text class="pool-filter-action">{{ radiusLabel }}</text></view>
           <view v-if="canDevelop" class="pool-filter-row" @click="sheet = ''; picking = true"><text class="c-text">附近搜索位置</text><text class="pool-filter-value">{{ mapPoint == null ? '当前位置' : mapPoint!.address }}</text><text class="pool-filter-action">更改位置</text></view>
           <view v-if="canPublic" class="pool-filter-row"><view class="sw-grow"><text class="c-text">{{ nearDisplayed ? '公海按距离排序' : '公海按默认顺序' }}</text><text class="c-nearby-hint">{{ locationError.length > 0 ? locationError : nearChanged ? '位置已变化，可刷新距离' : locationTime.length > 0 ? '距离更新于 ' + locationTime : '' }}</text></view><button class="pool-control" :disabled="locationBusy || busy || loading" @click="refreshNearby">{{ locationBusy ? '更新距离…' : '刷新附近' }}</button></view>
         </scroll-view>
@@ -115,6 +119,7 @@
 </view>
 </template>
 <script setup lang="uts">
+function offlineVisits(): void { uni.navigateTo({url:'/pages/offline-visits/offline-visits'}) }
 import { appEnvironment } from '../../services/config.uts'
 import { apiErrorMessage } from '../../services/api.uts'
 import { session, hasPermission } from '../../services/session.uts'
@@ -166,9 +171,10 @@ const radii = distances.map((km: number): string => km.toString() + '公里'); c
 const radiusLabel = computed((): string => radii[radiusIndex.value])
 const mapBusy = ref(false); const mapDone = ref(false); const mapError = ref(''); const mapTerm = ref('')
 let useRadius = false; let mapGeneration = 0
-const showMapResults = computed((): boolean => kind.value == 'PUBLIC' && canDevelop.value && (mapDone.value || mapBusy.value || mapError.value.length > 0))
+const recent = ref(false)
+const showMapResults = computed((): boolean => kind.value == 'PUBLIC' && !recent.value && canDevelop.value && (mapDone.value || mapBusy.value || mapError.value.length > 0))
 const searchArea = computed((): string => county.value || city.value || province.value)
-const finding = computed((): boolean => kind.value == 'PUBLIC' && mapTerm.value.length > 0)
+const finding = computed((): boolean => kind.value == 'PUBLIC' && (recent.value || mapTerm.value.length > 0))
 const browseRows = computed((): CustomerRow[] => finding.value ? [] as CustomerRow[] : rows.value)
 const companyRows = ref<CompanyMatch[]>([]); const companyBusy = ref(false); const companyDone = ref(false)
 const companyError = ref(''); const companyMore = ref(false); let companyPage = 0
@@ -185,7 +191,7 @@ function comparableStoreName(name: string): string {
   return name.replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')').toLowerCase()
 }
 const canManual = computed((): boolean => {
-  if (!canDevelop.value || !searchComplete.value) return false
+  if (recent.value || !canDevelop.value || !searchComplete.value) return false
   const name = comparableStoreName(mapTerm.value)
   return !companyRows.value.some((m: CompanyMatch): boolean => comparableStoreName(m.name) == name) &&
     !mapRows.value.some((m: IntakeCandidate): boolean => comparableStoreName(m.poi.name) == name)
@@ -201,7 +207,7 @@ async function moreCompany(): Promise<void> {
   const request = mapGeneration; const account = crmOwner(); const page = companyPage + 1
   companyBusy.value = true; companyError.value = ''
   try {
-    const hits = await intakeCompanySearch(mapTerm.value, searchArea.value, page, canPublic.value)
+    const hits = await intakeCompanySearch(mapTerm.value, searchArea.value, page, canPublic.value,recent.value)
     if (request != mapGeneration || account != crmOwner()) return
     companyRows.value = page == 1 ? hits : companyRows.value.concat(hits)
     companyPage = page; companyMore.value = hits.length == 20; companyDone.value = true
@@ -215,9 +221,10 @@ async function moreCompany(): Promise<void> {
 }
 async function searchMap(): Promise<void> {
   clearMap()
-  if (!visible || kind.value != 'PUBLIC' || (!canPublic.value && !canDevelop.value) || submittedTerm.value.length == 0) return
+  if (!visible || kind.value != 'PUBLIC' || (!canPublic.value && !canDevelop.value) || (!recent.value && submittedTerm.value.length == 0)) return
   mapTerm.value = submittedTerm.value
   moreCompany()
+  if (recent.value) { mapDone.value = true; return }
   if (!canDevelop.value) return
   const request = mapGeneration; const account = crmOwner(); const term = submittedTerm.value
   mapBusy.value = true; mapTerm.value = term
@@ -311,6 +318,7 @@ async function load(append: boolean, preserveRows: boolean = false): Promise<voi
   } finally { if (request == generation) loading.value = false }
 }
 function search(): void { searchMap(); if (!cohort.value && nearCurrent.value != null) { nearAnchor.value = nearCurrent.value; nearChanged.value = false }; listRevision.value++; load(false) }
+function toggleRecent(): void { recent.value = !recent.value; submittedTerm.value = keyword.value.trim(); search() }
 function submitSearch(): void { submittedTerm.value = keyword.value.trim(); search() }
 function manual(): void { if (keyword.value.trim() != mapTerm.value) { submitSearch(); return }; if (canManual.value) intakeManual(null, mapTerm.value) }
 function changeRadius(index: number): void { sheet.value = ''; radiusIndex.value = index; useRadius = true; search() }
@@ -344,7 +352,7 @@ function resetNearby(): void { stopNearby(); nearDisplayed.value = false; nearAn
 function more(): void { if (!finding.value && !loading.value && cursor.value.length > 0) load(true) }
 function goBack(): void { uni.navigateBack({}) }
 function clearSearch(): void { keyword.value = ''; submitSearch() }
-async function switchView(value: string): Promise<void> { if (busy.value || value == kind.value) return; clearMap(); sheet.value = ''; generation++; loading.value = false; rows.value = []; total.value = null; cursor.value = ''; error.value = ''; locationGeneration++; locationBusy.value = false; kind.value = value; submittedTerm.value = ''; keyword.value = ''; phase.value = ''; protection.value = ''; relation.value = ''; business.value = ''; phaseTitle.value = '全部阶段'; protectionTitle.value = '保护状态'; if (value == 'PUBLIC') loadAreas(); if (!visible || kind.value != value) return; if (nearCurrent.value == null) nearCurrent.value = customerNearbyOriginSnapshot(); search(); refreshLocation(false) }
+async function switchView(value: string): Promise<void> { if (busy.value || value == kind.value) return; recent.value = false; clearMap(); sheet.value = ''; generation++; loading.value = false; rows.value = []; total.value = null; cursor.value = ''; error.value = ''; locationGeneration++; locationBusy.value = false; kind.value = value; submittedTerm.value = ''; keyword.value = ''; phase.value = ''; protection.value = ''; relation.value = ''; business.value = ''; phaseTitle.value = '全部阶段'; protectionTitle.value = '保护状态'; if (value == 'PUBLIC') loadAreas(); if (!visible || kind.value != value) return; if (nearCurrent.value == null) nearCurrent.value = customerNearbyOriginSnapshot(); search(); refreshLocation(false) }
 function openArea(): void {
   restoreAreaDraft()
   sheet.value = 'area'
@@ -407,7 +415,7 @@ onShow(() => {
   if (!session.authenticated) return
   if (kind.value == 'PUBLIC') {
     loadAreas()
-    if (submittedTerm.value.length > 0) searchMap()
+    if (recent.value || submittedTerm.value.length > 0) searchMap()
   }
   if (!cohort.value) {
     if (nearCurrent.value == null) nearCurrent.value = customerNearbyOriginSnapshot()

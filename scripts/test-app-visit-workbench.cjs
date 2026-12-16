@@ -77,7 +77,7 @@ test('historical capture summary survives a denied CRM customer-material request
  const state=Object.fromEntries(fields.map(k=>[k,{value:''}]))
  state.captureId.value='capture';state.storeId.value='old-store'
  let materialRequests=0,title=''
- const ctx={...state,exports:{},generation:0,distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=> 'owner',emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},visitId:{value:'visit'},
+ const ctx={...state,exports:{},generation:0,localVisit:()=>null,visitKits:()=>[],offlineMode:{value:false},distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=> 'owner',emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},visitId:{value:'visit'},
    visitCaptureRules:async()=>({automaticRecording:false,automaticCheckout:false}),
    crmCall:async()=>object({targetSnapshot:{storeName:'历史门店',storeAddress:'北京市朝阳区'},checkedInAt:'start',checkedOutAt:'end',status:'CHECKED_OUT',resultSubmittedAt:'submitted',resultNote:'真实历史摘要'}),
    crmObject:r=>r,visitBoardTime:()=> '10:00–10:20 · 20分钟',crmEndingVisit:()=>false,
@@ -98,13 +98,13 @@ function capturePageFixture(){
  const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
  const ast=ts.createSourceFile('visit.ts',source,ts.ScriptTarget.Latest,true)
  const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='reload')
- const fields=['loading','error','recordingProblem','ready','baseLoaded','interrupted','captureId','storeId','visitId','storeAddress','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending','reviewStatus','reviewReason','contacts','selected','receptionText','outcome','intention','minimumClipSeconds','recordingText','draftSaved','fieldwork','dictionaries','syncStatus','remoteRecordingTimes','confirmedRecordingTotal','recordingEstimated']
+ const fields=['loading','error','recordingProblem','ready','baseLoaded','interrupted','captureId','storeId','visitId','storeAddress','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending','reviewStatus','reviewReason','contacts','selected','receptionText','outcome','intention','minimumClipSeconds','recordingText','draftSaved','fieldwork','dictionaries','syncStatus','remoteRecordingTimes','minimumRecordingSeconds','confirmedRecordingTotal','recordingEstimated']
  const state=Object.fromEntries(fields.map(k=>[k,{value:''}]))
  state.captureId.value='capture';state.storeId.value='store';state.visitId.value='visit'
  const calls=[],recordings=[],photoRecoveries=[];let owner='owner'
  const load=key=>new Promise((resolve,reject)=>calls.push({key,resolve,reject,done:false}))
  const stored = new Map()
- const ctx={...state,exports:{},generation:0,editedNoteKey:'',owner,validationAttempted:{value:false},distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=>owner,emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},
+ const ctx={...state,exports:{},generation:0,localVisit:()=>null,visitKits:()=>[],offlineMode:{value:false},offlineName:{value:''},editedNoteKey:'',owner,validationAttempted:{value:false},distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=>owner,emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},
   emptyVisitFieldwork:()=>({storeRevision:0}),loadVisitFieldwork:()=>load('fieldwork'),visitCaptureRules:()=>load('rules'),crmCall:load,crmObject:r=>r,visitBoardTime:()=> '10:00',crmEndingVisit:()=>false,
   crmRecoverVisitPhotos:id=>photoRecoveries.push(id),crmEnsureAutomaticRecording:id=>recordings.push(id),ensureCrmDeparture:()=>load('departure'),
   crmContacts:()=>load('contacts'),crmReception:()=>load('reception'),crmVisitRecords:()=>load('visits'),

@@ -7,7 +7,7 @@ import { watch } from 'vue'
 import { session, hasPermission } from './session.uts'
 import { appEnvironment } from './config.uts'
 export type CaptureRules = { requireLocationOnOpen: boolean, maximumLocationAccuracyMeters: number | null, automaticRecording: boolean, automaticCheckout: boolean, allowPhotoImport: boolean, allowRecordingImport: boolean }
-export type VisitEntryPolicy = { id: string, radiusMeters: number, captureRules: CaptureRules }
+export type VisitEntryPolicy = { id: string, radiusMeters: number, minimumRecordingSeconds: number, captureRules: CaptureRules }
 export function emptyCaptureRules(): CaptureRules { return { requireLocationOnOpen: false, maximumLocationAccuracyMeters: null, automaticRecording: false, automaticCheckout: false, allowPhotoImport: false, allowRecordingImport: false } as CaptureRules }
 export function parseCaptureRules(value: UTSJSONObject): CaptureRules {
   return { requireLocationOnOpen: value.getBoolean('requireLocationOnOpen') ?? false, maximumLocationAccuracyMeters: value.getNumber('maximumLocationAccuracyMeters'), automaticRecording: value.getBoolean('automaticRecording') ?? false, automaticCheckout: value.getBoolean('automaticCheckout') ?? false, allowPhotoImport: value.getBoolean('allowPhotoImport') ?? false, allowRecordingImport: value.getBoolean('allowRecordingImport') ?? false } as CaptureRules
@@ -38,7 +38,7 @@ async function readCurrentPolicy(owner: string, version: number, read: number): 
     if (owner != alignPolicyOwner() || version != policyGeneration) throw new Error('账号已变更')
     const id = data.getString('id') ?? ''; const radius = data.getNumber('radiusMeters'); const rules = data.getJSON('captureRules')
     if (id.length == 0 || radius == null || !Number.isFinite(radius!) || radius! <= 0 || rules == null) throw new Error('拜访范围规则尚未加载，请重试')
-    const result = { id: id, radiusMeters: radius!, captureRules: parseCaptureRules(rules!) } as VisitEntryPolicy
+    const result = { id: id, radiusMeters: radius!, minimumRecordingSeconds: data.getBoolean('recordingEnabled') == false ? 0 : data.getNumber('minimumRecordingSeconds') ?? 0, captureRules: parseCaptureRules(rules!) } as VisitEntryPolicy
     if (read == currentRead) { currentPolicy = result; currentSavedAt = Date.now() }; return result
   } catch (e) { if (read == currentRead && owner == alignPolicyOwner() && version == policyGeneration) { currentPolicy = null; currentSavedAt = 0 }; throw e }
   finally { if (read == currentRead && owner == alignPolicyOwner() && version == policyGeneration) currentRequest = null }

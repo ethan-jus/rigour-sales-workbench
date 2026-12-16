@@ -17,6 +17,8 @@ let lastOtherFixAt = 0
 let lastFusedAt = 0
 let lastGpsAt = 0
 let lastGpsAccuracy = 0
+let previousGps: BackgroundPoint | null = null
+export function recentAccurateGps(): BackgroundPoint | null { return previousGps }
 let active = false
 let subscriptionVersion = 0
 let starting: Promise<void> | null = null
@@ -63,7 +65,7 @@ function stopLocation(): void {
   stopFieldFixes()
   setFieldBackgroundMode('location', false).catch((_) => console.warn('系统后台定位任务未能结束'))
   // #endif
-  active = false; lastFusedAt = 0; lastOtherFixAt = 0; lastGpsAt = 0; lastGpsAccuracy = 0
+  active = false; previousGps = null; lastFusedAt = 0; lastOtherFixAt = 0; lastGpsAt = 0; lastGpsAccuracy = 0
 }
 function deliverPoint(point: BackgroundPoint): void {
   if (consumers.size == 0 || !Number.isFinite(point.longitude) || !Number.isFinite(point.latitude) || Math.abs(point.longitude) > 180 || Math.abs(point.latitude) > 90 || !Number.isFinite(point.accuracy) || point.accuracy <= 0) return
@@ -72,6 +74,7 @@ function deliverPoint(point: BackgroundPoint): void {
   if (point.gps) {
     if (time <= lastGpsAt) return
     lastGpsAt = time; lastGpsAccuracy = point.accuracy
+    if (point.accuracy <= 35) previousGps = point
   } else if (point.fused == true) {
     if (time <= lastFusedAt) return
     lastFusedAt = time

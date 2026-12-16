@@ -5,7 +5,7 @@ import { installInstanceId } from './workbench-installation.uts'
 import { appEnvironment, environmentReady } from './config.uts'
 import { session, clearSession } from './session.uts'
 import { parseApiJson, rawJsonDataType } from './json.uts'
-import { secureSessionSupported, readSecureSession, writeSecureSession, clearSecureSession, StoredSession } from './secure-session.uts'
+import { forgetLoginPassword, secureSessionSupported, readSecureSession, writeSecureSession, clearSecureSession, StoredSession } from './secure-session.uts'
 
 // #ifdef APP-ANDROID
 import { workdayNetworkConnected } from '../uni_modules/rigour-location-service'
@@ -106,8 +106,13 @@ function tokenPair(body: UTSJSONObject | null): TokenPair | null {
   return { accessToken, refreshToken: nextRefresh, expiresAt: Date.now() + expiresIn * 1000 }
 }
 
-function loginMessage(status: number): string {
-  if (status == 401) return '账号或密码不正确，或账号暂不可用，请核对后重试。'
+function loginMessage(status: number, body: UTSJSONObject | null): string {
+  if (status == 401) {
+    const code = body?.getString('code') ?? ''
+    const message = body?.getString('message') ?? ''
+    if (['CREDENTIAL_LOCKED', 'INVALID_CREDENTIALS', 'PRINCIPAL_UNAVAILABLE', 'PRINCIPAL_LOCKED', 'TENANT_UNAVAILABLE', 'PASSWORD_DISABLED'].includes(code) && message.length > 0 && message.length <= 120) return message
+    return '账号或密码校验失败，请联系管理员确认登录状态。'
+  }
   if (status == 403) return '当前账号暂不可登录，请联系管理员检查账号状态。'
   if (status == 429) return '登录尝试较频繁，请稍后重试。'
   if (status == 400) return '登录请求未通过校验，请联系管理员检查 App 配置。'
@@ -207,7 +212,7 @@ function verifyAndPublish(tokens: TokenPair, expected: StoredSession | null, cur
   })
 }
 
-export function beginCompanyLogin(username: string, password: string, success: () => void, fail: (message: string) => void, rememberLogin: boolean = true): void {
+export function beginCompanyLogin(username: string, password: string, success: () => void, fail: (message: string) => void, rememberLogin: boolean = true, rejected: (() => void) | null = null): void {
   if (!environmentReady()) { fail('公司登录服务尚未配置，暂不能登录。'); return }
   if (!secureSessionSupported()) { fail('此系统的安全登录仍在接入中，请先使用 Android 内部测试版。'); return }
   if (username.trim().length == 0 || password.length == 0) { fail('请输入公司账号和密码。'); return }
@@ -231,7 +236,7 @@ export function beginCompanyLogin(username: string, password: string, success: (
   }
   clearSecureSession(() => {
     if (generation != current) return
-    // Password exists only in the native request. It is never stored or logged.
+    // Only an explicit sign-in sends the password. Renewal uses the refresh token.
     uni.request<string>({
       url: issuerPath('/api/v1/auth/native-app/login'), method: 'POST', timeout: 20000, dataType: rawJsonDataType(),
       header: { 'Content-Type': 'application/json', 'Accept-Language': 'zh-CN' },
@@ -243,7 +248,8 @@ export function beginCompanyLogin(username: string, password: string, success: (
         const body = response.data == null ? null : parseApiJson(response.data!)
         const result = body?.getJSON('data')
         if (response.statusCode != 200 || body?.getString('code') != 'OK' || result == null) {
-          failCurrent(loginMessage(response.statusCode)); return
+          if (response.statusCode == 401 && body?.getString('code') == 'INVALID_CREDENTIALS' && rejected != null) rejected!()
+          failCurrent(loginMessage(response.statusCode, body)); return
         }
         const code = result.getString('authorizationCode') ?? ''
         if (code.length == 0 || result.getString('state') != currentProof.state || (result.getNumber('expiresIn') ?? 0) <= 0) {
@@ -388,6 +394,7 @@ export function changeCompanyPassword(currentPassword: string, newPassword: stri
         if (response.statusCode == 204) {
           invalidateCompanySession('')
           session.loginNotice = '密码已修改，请使用新密码重新登录。'
+          forgetLoginPassword(() => {}, (message: string) => { session.loginNotice = message })
           return
         }
         if (response.statusCode == 401) { invalidateCompanySession('登录已失效，请重新登录。'); return }
@@ -431,6 +438,7 @@ export function restoreCompanySession(fromService: boolean = false): void {
       || saved.userId.length == 0 || saved.tenantId.length == 0 || saved.refreshToken.length == 0) {
       invalidateCompanySession('本机登录凭据已失效，请重新登录。'); return
     }
+    session.offlineOwner = saved.tenantId + ':' + saved.userId
     keepSignedIn = true
     // #ifdef APP-IOS
     rotateSession(saved, current, fromService || savedWorkday().length > 0)
@@ -462,7 +470,12 @@ export function logoutCompany(): void {
   const current = resetCompanySession('')
   session.logoutState = 'clearing'
   let remoteFailed = false
-  clearSecureSession(() => {
+  const clearFailed = (message: string): void => {
+    if (generation != current) return
+    session.logoutState = 'failed'
+    session.logoutError = message
+  }
+  const finishLogout = (): void => {
     if (generation != current) return
     try { markLogout('done') } catch (_) {
       session.logoutState = 'failed'
@@ -472,11 +485,8 @@ export function logoutCompany(): void {
     session.logoutState = 'done'
     session.logoutError = ''
     uni.showToast({ title: remoteFailed ? '本机已退出，服务端退出未确认。' : '本机已退出。', icon: 'none' })
-  }, (_) => {
-    if (generation != current) return
-    session.logoutState = 'failed'
-    session.logoutError = '本机登录凭据尚未清除，退出未完成，请重试退出。'
-  })
+  }
+  clearSecureSession(() => { forgetLoginPassword(finishLogout, clearFailed) }, (_) => { clearFailed('本机登录凭据尚未清除，退出未完成，请重试退出。') })
   if (!environmentReady() || token.length == 0) return
   const reportRemoteFailure = (): void => {
     if (generation != current) return
