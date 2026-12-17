@@ -77,7 +77,7 @@ test('historical capture summary survives a denied CRM customer-material request
  const state=Object.fromEntries(fields.map(k=>[k,{value:''}]))
  state.captureId.value='capture';state.storeId.value='old-store'
  let materialRequests=0,title=''
- const ctx={...state,exports:{},generation:0,pendingDraft:{value:null},pendingLocalVisit:()=>null,localVisit:()=>null,visitKits:()=>[],offlineMode:{value:false},distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=> 'owner',emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},visitId:{value:'visit'},
+ const ctx={...state,exports:{},generation:0,pendingDraft:{value:null},pendingLocalVisit:()=>null,localVisit:()=>null,visitKits:()=>[],checkRecordingEntry:()=>{},offlineMode:{value:false},distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=> 'owner',emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},visitId:{value:'visit'},
    visitCaptureRules:async()=>({automaticRecording:false,automaticCheckout:false}),
    crmCall:async()=>object({targetSnapshot:{storeName:'历史门店',storeAddress:'北京市朝阳区'},checkedInAt:'start',checkedOutAt:'end',status:'CHECKED_OUT',resultSubmittedAt:'submitted',resultNote:'真实历史摘要'}),
    crmObject:r=>r,visitBoardTime:()=> '10:00–10:20 · 20分钟',crmEndingVisit:()=>false,
@@ -94,7 +94,7 @@ test('historical capture summary survives a denied CRM customer-material request
  assert.match(state.error.value,/无权查看/)
 })
 
-function capturePageFixture(){
+function capturePageFixture(startOnEntry=true){
  const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
  const ast=ts.createSourceFile('visit.ts',source,ts.ScriptTarget.Latest,true)
  const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='reload')
@@ -104,7 +104,9 @@ function capturePageFixture(){
  const calls=[],recordings=[],photoRecoveries=[];let owner='owner'
  const load=key=>new Promise((resolve,reject)=>calls.push({key,resolve,reject,done:false}))
  const stored = new Map()
- const ctx={...state,exports:{},generation:0,pendingDraft:{value:null},pendingLocalVisit:()=>null,localVisit:()=>null,visitKits:()=>[],offlineMode:{value:false},offlineName:{value:''},editedNoteKey:'',owner,validationAttempted:{value:false},distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=>owner,emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},
+ const ctx={...state,exports:{},startOnEntry,pageVisible:true,userPaused:{value:false},recordingHere:{value:false},recordingActive:{value:false},
+  readVisitVerification:async()=>({state:'PENDING'}),visitFieldworkDraft:v=>v,crmContact:v=>v,
+  generation:0,pendingDraft:{value:null},pendingLocalVisit:()=>null,localVisit:()=>null,visitKits:()=>[],offlineMode:{value:false},offlineName:{value:''},editedNoteKey:'',owner,validationAttempted:{value:false},distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=>owner,emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},
   emptyVisitFieldwork:()=>({storeRevision:0}),loadVisitFieldwork:()=>load('fieldwork'),visitCaptureRules:()=>load('rules'),crmCall:load,crmObject:r=>r,visitBoardTime:()=> '10:00',crmEndingVisit:()=>false,
   crmRecoverVisitPhotos:id=>photoRecoveries.push(id),crmEnsureAutomaticRecording:id=>recordings.push(id),ensureCrmDeparture:()=>load('departure'),
   crmContacts:()=>load('contacts'),crmReception:()=>load('reception'),crmVisitRecords:()=>load('visits'),
@@ -112,7 +114,7 @@ function capturePageFixture(){
   crmMessage:e=>e.message,apiErrorMessage:()=> 'forbidden',uni:{setNavigationBarTitle:()=>{},getStorageSync:k=>stored.get(k)??'',setStorageSync:(k,v)=>stored.set(k,v)},
   JSON:{stringify:JSON.stringify,parse:s=>object(JSON.parse(s))}}
  const timing=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='applyRecordingTime')
- const edits=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['editNote','saveDraft'].includes(n.name.text))
+ const edits=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['editNote','saveDraft','checkRecordingEntry'].includes(n.name.text))
  vm.runInNewContext(compile([timing,node,...edits].map(n=>n.getText(ast)).join('\n')+'\nexports.reload=reload;exports.editNote=editNote;'),ctx)
  return {state,calls,recordings,photoRecoveries,stored,editNote:ctx.exports.editNote,reload:ctx.exports.reload,switchOwner:()=>{owner='other'},invalidate:()=>{ctx.generation++},
   resolve:(key,value)=>{const call=calls.find(c=>c.key===key&&!c.done);assert.ok(call,key);call.done=true;call.resolve(object(value))}}
@@ -218,5 +220,33 @@ test('history exposes each visit state and its label independently of verificati
   const row=response('short-visit',status).getArray('items')[0];row.reviewReason='RECORDING_TOO_SHORT'
   const parsed=f.service.parseVisitBoardRow(row)
   assert.equal(parsed.state,status);assert.equal(parsed.label,label);assert.equal(parsed.reason,'RECORDING_TOO_SHORT')
+ }
+})
+
+test('reading an existing active visit does not turn on the microphone',async()=>{
+ const f=capturePageFixture(false),pending=f.reload()
+ f.resolve('rules',{automaticRecording:true})
+ f.resolve('/sales/me/visits/capture',{status:'CHECKED_IN'});await flush()
+ assert.deepEqual(f.recordings,[])
+ assert.match(f.state.recordingProblem.value,/本机未在录音/)
+ f.resolve('fieldwork',{});f.resolve('/sales/me/visits/capture/fieldwork',{})
+ f.resolve('contacts',[]);f.resolve('reception',[]);f.resolve('visits',[])
+ f.resolve('/sales/me/visits/capture/evidence',{});f.resolve('/sales/me/visits/capture/recordings',{})
+ await pending
+ assert.equal(f.state.ready.value,true)
+})
+test('offline reception appears in history without duplicating the generated note or replacing a linked contact',async()=>{
+ for(const linked of [false,true]){
+  const f=capturePageFixture(),pending=f.reload()
+  f.resolve('rules',{automaticRecording:true})
+  const resultNote='现场接待人：小李\n测试记录'
+  f.resolve('/sales/me/visits/capture',{status:'CHECKED_OUT',resultSubmittedAt:'done',resultNote});await flush()
+  f.resolve('fieldwork',{});f.resolve('/sales/me/visits/capture/fieldwork',{data:{draft:{offlineReceptionName:'小李',contactOutcome:'CONTACTED',contactIds:[]},contacts:linked?[{name:'小王',role:'店长'}]:[]}})
+  f.resolve('/sales/me/visits/capture/evidence',{});f.resolve('/sales/me/visits/capture/recordings',{})
+  await pending
+  assert.equal(f.state.ready.value,true,f.state.error.value)
+  assert.deepEqual(f.recordings,[])
+  assert.equal(f.state.receptionText.value,linked?'小王 · 店长':'小李')
+  assert.equal(f.state.note.value,linked?resultNote:'测试记录')
  }
 })

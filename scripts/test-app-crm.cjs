@@ -817,7 +817,7 @@ test('oversize queued files reuse the old ID and never replace an already accept
   }
 })
 
-function offlineFixture(storage, session, requests, send) {
+function offlineFixture(storage, session, requests, send, confirm=true, routes=[]) {
   const modules = {
     './session.uts': {session},
     './crm.uts': {
@@ -837,7 +837,7 @@ function offlineFixture(storage, session, requests, send) {
   const source=fs.readFileSync(path.join(__dirname,'../app/services/offline-visit.uts'),'utf8')
   const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText
   const ctx={exports:{},require:n=>modules[n],Error,JSON:{stringify:JSON.stringify,parse:s=>object(JSON.parse(s))},
-    uni:{setStorageSync:(k,v)=>storage.set(k,v),getStorageSync:k=>storage.get(k)??'',navigateTo:()=>{}}}
+    uni:{setStorageSync:(k,v)=>storage.set(k,v),getStorageSync:k=>storage.get(k)??'',showModal:o=>o.success({confirm}),navigateTo:o=>routes.push(o.url)}}
   vm.runInNewContext(js,ctx)
   return ctx.exports
 }
@@ -1043,4 +1043,35 @@ test('a completion conflict is suspended until explicit retry or a terminal serv
  await f.media.crmRunUploadQueue(true)
  assert.equal(f.offline.localVisits().length,0)
  assert.equal(attempts,1)
+})
+
+test('only confirmed new offline visits request automatic recording, reopening a draft does not',async()=>{
+ const storage=new Map(), routes=[], session={authenticated:true,tenantId:'T',userId:'A'}
+ const make=confirm=>offlineFixture(storage,session,[],null,confirm,routes)
+ const f=make(false)
+ f.cacheVisitKit({id:'12',revision:5,ownershipId:'77',pool:'PRIVATE',name:'球房',businessStatus:'OPEN'},object({}),[],{automaticRecording:true})
+ await f.startLocalVisit('12')
+ assert.equal(f.localVisits().length,0)
+ await make(true).startLocalVisit('12')
+ await make(true).startLocalVisit('12')
+ assert.equal(f.localVisits().length,1)
+ assert.match(routes[0],/startedHere=1/)
+ assert.doesNotMatch(routes[1],/startedHere=1/)
+})
+test('a local cancellation never retires a mapped, ended, or different owner visit and keeps captured media',()=>{
+ const f=pendingMedia()
+ Object.assign(f.draft,{visit:'',result:'',ended:0})
+ const cancel=()=>f.media.cancelLocalCapture('tenant:one',f.draft.capture)
+ assert.throws(cancel,/状态/)
+ f.draft.server='';f.draft.ended=100
+ assert.throws(cancel,/状态/)
+ f.draft.ended=0
+ assert.throws(()=>f.media.cancelLocalCapture('other',f.draft.capture),/账号/)
+ assert.equal(f.offline.localVisits().length,1)
+ cancel()
+ assert.equal(f.offline.localVisits().length,0)
+ assert.equal(f.media.crmMedia(f.draft.capture).recordings.length,1)
+ f.media.crmQueueUpload(f.draft.capture)
+ assert.deepEqual(JSON.parse(f.storage.get(f.queueKey)),[])
+ assert.equal(f.uploads.length,0)
 })

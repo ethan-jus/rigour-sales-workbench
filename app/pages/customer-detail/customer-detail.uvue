@@ -277,7 +277,8 @@ async function visit(): Promise<void> {
           await confirmFieldPermissions(prepared.observedAt); if (!current()) return
         }
         let result: CrmVisit
-        if (activeVisit.value && resumeVisit.value != null) {
+        const resuming = activeVisit.value && resumeVisit.value != null
+        if (resuming) {
           result = resumeVisit.value!
         } else {
           try {
@@ -293,7 +294,7 @@ async function visit(): Promise<void> {
         visitPhase.value = '正在进入…'
         if (kitReady.value) rememberActiveCapture(result.storeId,result.captureId,result.visitId)
         if (appEnvironment.environment == 'development') console.log('[DEV VISIT ENTRY] navigationReadyMs=' + (Date.now() - attemptStartedAt).toString() + ' resume=' + (activeVisit.value && resumeVisit.value != null).toString())
-        await new Promise<void>((resolve, reject) => { uni.navigateTo({ url: '/pages/crm-visit/crm-visit?store=' + result.storeId + '&visit=' + result.visitId + '&capture=' + result.captureId, success: (_) => resolve(), fail: (_) => reject(new Error('页面打开失败，请点击继续拜访重试')) }) })
+        await new Promise<void>((resolve, reject) => { uni.navigateTo({ url: '/pages/crm-visit/crm-visit?store=' + result.storeId + '&visit=' + result.visitId + '&capture=' + result.captureId + (resuming ? '' : '&startedHere=1'), success: (_) => resolve(), fail: (_) => reject(new Error('页面打开失败，请点击继续拜访重试')) }) })
         if (account == crmOwner()) {
           entry['visitId'] = result.captureId
           entry['durationMs'] = Date.now() - attemptStartedAt

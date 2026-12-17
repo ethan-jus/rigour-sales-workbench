@@ -332,6 +332,14 @@ function retireCancelledVisit(owner: string, capture: string): void {
   crmUploadState.pending = queue.length
   crmRecorder.mediaRevision++
 }
+// Only a never-submitted local draft has no server receipt to reconcile.
+export function cancelLocalCapture(owner: string, capture: string): void {
+  if (owner.length == 0 || owner != crmMediaOwner()) throw new Error('请切回原账号')
+  const draft = localVisit(capture)
+  if (!capture.startsWith('offline-') || draft == null || draft.server.length > 0 || draft.visit.length > 0 || draft.ended != 0 || draft.result.length > 0) throw new Error('拜访状态已变化，请刷新')
+  if (crmRecorder.captureId == capture && crmRecording()) throw new Error('录音尚未保存，请稍后重试')
+  retireCancelledVisit(owner,capture)
+}
 export async function cancelPendingVisit(capture: string): Promise<void> {
   const owner = crmMediaOwner(); const account = crmOwner(); const draft = localVisit(capture)
   if (!session.authenticated || owner.length == 0) throw new Error('请联网登录后取消')

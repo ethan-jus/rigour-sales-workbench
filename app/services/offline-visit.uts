@@ -74,8 +74,8 @@ export function rememberActiveCapture(store: string, capture: string, visit: str
   kit.form.storeRevision++
   saveLocalVisit(localOwner(),{kit,capture,visit,server:capture,started:Date.now()+kit.offset,ended:0,plan:'',result:'',message:''} as LocalVisit)
 }
-export function openLocalVisit(v: LocalVisit): void {
-  uni.navigateTo({ url:'/pages/crm-visit/crm-visit?store=' + v.kit.store + '&visit=' + v.visit + '&capture=' + v.capture })
+export function openLocalVisit(v: LocalVisit, startedHere: boolean = false): void {
+  uni.navigateTo({ url:'/pages/crm-visit/crm-visit?store=' + v.kit.store + '&visit=' + v.visit + '&capture=' + v.capture + (startedHere ? '&startedHere=1' : '') })
 }
 export async function startLocalVisit(store: string, plan: string = ''): Promise<void> {
   const owner = localOwner()
@@ -83,6 +83,11 @@ export async function startLocalVisit(store: string, plan: string = ''): Promise
   if (active != null) { openLocalVisit(active); return }
   const kit = visitKits().find((k: VisitKit): boolean => k.store == store)
   if (kit == null || owner.length == 0) throw new Error('请在有网络时签到并打开本人客户，准备离线拜访')
+  const confirmed = await new Promise<boolean>((resolve) => {
+    uni.showModal({ title:'开始离线拜访？', content:kit.name + (kit.rules.automaticRecording ? '\n开始后会自动录音，请先告知在场人员并取得同意。' : '\n拜访材料将保存在本机。'),
+      confirmText:'开始拜访', cancelText:'返回', success:(result) => resolve(result.confirm), fail:(_) => resolve(false) })
+  })
+  if (!confirmed || owner != localOwner()) return
   await requireWorkBackgroundLocation()
   await requestVisitMicrophone()
   if (owner != localOwner() || kit.until <= Date.now() + kit.offset) throw new Error('请重新确认上班状态')
@@ -94,7 +99,7 @@ export async function startLocalVisit(store: string, plan: string = ''): Promise
     if (point != null && fix != null) { v.fix = JSON.stringify(fix); v.observed = point.observedAt + kit.offset }
   }
   saveLocalVisit(owner,v)
-  openLocalVisit(v)
+  openLocalVisit(v, true)
 }
 export function remoteCapture(capture: string): string {
   if (!capture.startsWith('offline-')) return capture
