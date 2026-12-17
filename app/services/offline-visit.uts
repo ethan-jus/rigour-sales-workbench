@@ -8,7 +8,7 @@ import { requireWorkBackgroundLocation } from './location.uts'
 import { parseVisitForm, VisitFieldworkForm } from './visit-fieldwork.uts'
 
 export type VisitKit = { minimumRecordingSeconds?: number, store: string, ownership: string, name: string, address: string, day: string, until: number, offset: number, rules: CaptureRules, form: VisitFieldworkForm, contacts: CrmContact[] }
-export type LocalVisit = { kit: VisitKit, capture: string, visit: string, server: string, started: number, ended: number, plan: string, result: string, message: string, lastError?: string, fix?: string, observed?: number }
+export type LocalVisit = { kit: VisitKit, capture: string, visit: string, server: string, started: number, ended: number, plan: string, result: string, message: string, lastError?: string, confirmedRevision?: number, fix?: string, observed?: number }
 export function localOwner(): string {
   return session.authenticated ? session.tenantId + ':' + session.userId : session.recoveryPending ? session.offlineOwner : ''
 }
@@ -49,6 +49,10 @@ export function localVisits(): LocalVisit[] {
   return rows
 }
 export function localVisit(capture: string): LocalVisit | null { return localVisits().find((v: LocalVisit): boolean => v.capture == capture) ?? null }
+export function needsStoreConfirmation(v: LocalVisit): boolean {
+  const reason = v.lastError ?? v.message
+  return v.visit.length > 0 && (reason.includes('门店资料已更新') || reason.includes('记录状态已变化') || reason.includes('版本'))
+}
 export function pendingLocalVisit(id: string): LocalVisit | null {
   if (id.length == 0) return null
   return localVisits().find((v: LocalVisit): boolean => v.ended > 0 && (v.capture == id || v.server == id)) ?? null
@@ -118,9 +122,9 @@ export async function syncLocalVisit(capture: string, upload: (capture: string) 
   if (completion == null) throw new Error('拜访结果未保存，请重新填写')
   const result = completion.getJSON('result')
   const work = result?.getJSON('fieldwork')
-  if (result != null && work != null && v.capture.startsWith('offline-')) {
+  if (result != null && work != null && (v.confirmedRevision != null || v.capture.startsWith('offline-'))) {
     // CRM increments the summary revision once when creating the capture.
-    work['storeRevision'] = v.kit.form.storeRevision + 1
+    work['storeRevision'] = v.confirmedRevision ?? (v.kit.form.storeRevision + 1)
     result['fieldwork'] = work
     completion['result'] = result
   }

@@ -80,7 +80,7 @@ export function visitBoardTime(start: string, end: string): string {
 }
 export function parseVisitBoardRow(row: UTSJSONObject): VisitBoardRow {
   const state = row.getString('status') ?? ''
-  return { id: row.getString('id') ?? '', storeId: row.getString('storeId') ?? '', captureId: row.getString('captureId') ?? '', name: row.getString('name') ?? '未提供门店名称', address: row.getString('address') ?? '', state: state, label: visitBoardLabel(state), time: visitBoardTime(row.getString('visitedAt') ?? '', row.getString('checkedOutAt') ?? ''), reason: row.getString('reviewReason') ?? '' } as VisitBoardRow
+  return { id: row.getString('id') ?? '', storeId: row.getString('storeId') ?? '', captureId: row.getString('captureId') ?? '', name: row.getString('name') ?? '未提供门店名称', address: row.getString('address') ?? '', state: state, label: row.getString('reviewReason') == 'OFFLINE_LOCATION_REVIEW' && (state == 'APPEALED' || state == 'PROCESSING') ? '离线待复核' : visitBoardLabel(state), time: visitBoardTime(row.getString('visitedAt') ?? '', row.getString('checkedOutAt') ?? ''), reason: row.getString('reviewReason') ?? '' } as VisitBoardRow
 }
 export function visitBoardQuery(from: string, to: string, kind: string, status: string, keyword: string, page: number): string {
   return '/sales/me/visit-workbench?from=' + from + '&to=' + to + '&kind=' + kind + '&status=' + status + '&keyword=' + encodeURIComponent(keyword.trim()) + '&page=' + page.toString() + '&size=20'

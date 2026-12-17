@@ -45,6 +45,7 @@ export function verificationLabel(state: string): string {
   if (state == 'FAILED') return '核验未通过'
   if (state == 'INSUFFICIENT') return '证据不足'
   if (state == 'ERROR') return '处理异常'
+  if (state == 'OFFLINE_REVIEW') return '离线待复核'
   if (state == 'APPEALED') return '申诉处理中'
   return '自动核验中'
 }
@@ -60,7 +61,8 @@ function normalize(data: UTSJSONObject): VisitVerification {
   if (state == null || revision == null || canAppeal == null) throw new Error('核验信息不完整，请刷新')
   const rows = (data['appeals'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
   const appeals = rows.map((row: UTSJSONObject): VisitAppeal => ({ id: row.getString('id') ?? '', status: row.getString('status') == 'PENDING' ? '处理中' : '已处理', reason: row.getString('reason') ?? '', decision: decisionLabel(row.getString('decision')), note: row.getString('reviewNote') ?? '', time: crmTime(row.getString('submittedAt') ?? '') } as VisitAppeal))
-  return { state: state!, label: verificationLabel(state!), reason: crmVisitReason(data.getString('reason') ?? ''), revision: revision!, canAppeal: canAppeal!, appeals } as VisitVerification
+  const display = data.getString('reason') == 'OFFLINE_LOCATION_REVIEW' && (state == 'APPEALED' || state == 'PROCESSING') ? 'OFFLINE_REVIEW' : state!
+  return { state: display, label: verificationLabel(display), reason: crmVisitReason(data.getString('reason') ?? ''), revision: revision!, canAppeal: canAppeal!, appeals } as VisitVerification
 }
 export async function readVisitVerification(store: string, visit: string): Promise<VisitVerification> { return normalize(crmObject(await crmCall('/crm/stores/' + store + '/visits/' + visit + '/verification'))) }
 export async function appealVisit(store: string, visit: string, revision: number, reason: string): Promise<VisitVerification> {

@@ -73,7 +73,7 @@ test('historical capture summary survives a denied CRM customer-material request
  const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
  const ast=ts.createSourceFile('visit.ts',source,ts.ScriptTarget.Latest,true)
  const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='reload')
- const fields=['loading','error','recordingProblem','ready','baseLoaded','interrupted','captureId','storeId','storeAddress','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending']
+ const fields=['loading','error','recordingProblem','ready','baseLoaded','interrupted','captureId','storeId','storeAddress','arrivalMs','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending']
  const state=Object.fromEntries(fields.map(k=>[k,{value:''}]))
  state.captureId.value='capture';state.storeId.value='old-store'
  let materialRequests=0,title=''
@@ -98,7 +98,7 @@ function capturePageFixture(){
  const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
  const ast=ts.createSourceFile('visit.ts',source,ts.ScriptTarget.Latest,true)
  const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='reload')
- const fields=['loading','error','recordingProblem','ready','baseLoaded','interrupted','captureId','storeId','visitId','storeAddress','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending','reviewStatus','reviewReason','contacts','selected','receptionText','outcome','intention','minimumClipSeconds','recordingText','draftSaved','fieldwork','dictionaries','syncStatus','remoteRecordingTimes','minimumRecordingSeconds','confirmedRecordingTotal','recordingEstimated']
+ const fields=['loading','error','recordingProblem','ready','baseLoaded','interrupted','captureId','storeId','visitId','storeAddress','arrivalMs','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','legacyIntention','note','rules','ending','reviewStatus','reviewReason','contacts','selected','receptionText','outcome','intention','minimumClipSeconds','recordingText','draftSaved','fieldwork','dictionaries','syncStatus','remoteRecordingTimes','minimumRecordingSeconds','confirmedRecordingTotal','recordingEstimated']
  const state=Object.fromEntries(fields.map(k=>[k,{value:''}]))
  state.captureId.value='capture';state.storeId.value='store';state.visitId.value='visit'
  const calls=[],recordings=[],photoRecoveries=[];let owner='owner'

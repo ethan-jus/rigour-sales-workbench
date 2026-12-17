@@ -24,7 +24,7 @@ function checkDrafts(): void {
 }
 function openDrafts(): void { uni.navigateTo({url:'/pages/offline-visits/offline-visits'}) }
 watch((): boolean => crmUploadState.busy, (running: boolean) => { if (!running) { message.value = crmUploadState.message; checkDrafts() } })
-async function retry(): Promise<void> { if (busy.value) return; busy.value = true; message.value = ''; try { await crmRunUploadQueue(); message.value = crmUploadState.message } catch (e) { message.value = crmMessage(e) } finally { busy.value = false } }
+async function retry(): Promise<void> { if (busy.value) return; busy.value = true; message.value = ''; try { await crmRunUploadQueue(true); message.value = crmUploadState.message } catch (e) { message.value = crmMessage(e) } finally { busy.value = false } }
 function help(): void { uni.navigateTo({ url: '/pages/profile-help/profile-help?view=sync' }) }
 function openHistory(): void { const today = visitToday(); showVisitRecords(today.substring(0,4) + '-01-01', today, 'all') }
 onShow(() => { if (requireSession()) { resumeCrmUploadQueue(); message.value = crmUploadState.message; checkDrafts() } })

@@ -8,7 +8,8 @@
         <text class="offline-hint">{{ v.ended == 0 ? '进行中' : v.lastError ?? (v.message.length > 0 ? v.message : '已保存，等待联网同步') }}</text>
         <button v-if="v.ended == 0" class="sw-button sw-primary" @click="resume(v)">继续拜访</button>
         <view v-else>
-          <button class="sw-button sw-primary" :disabled="crmUploadState.busy" @click="retry(v.capture)">{{ crmUploadState.busy ? '同步中…' : '重新同步' }}</button>
+          <button v-if="requiresConfirmation(v)" class="sw-button sw-primary" :disabled="crmUploadState.busy" @click="resume(v)">确认门店资料</button>
+          <button v-else class="sw-button sw-primary" :disabled="crmUploadState.busy" @click="retry(v.capture)">{{ crmUploadState.busy ? '同步中…' : '重新同步' }}</button>
           <button v-if="v.server.length > 0" class="sw-button" @click="resume(v)">查看详情或取消拜访</button>
         </view>
       </view>
@@ -26,10 +27,11 @@
 <script setup lang="uts">
 import { ref, watch } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
-import { visitKits, localVisits, openLocalVisit, startLocalVisit, LocalVisit, VisitKit, localOwner } from '../../services/offline-visit.uts'
+import { needsStoreConfirmation, visitKits, localVisits, openLocalVisit, startLocalVisit, LocalVisit, VisitKit, localOwner } from '../../services/offline-visit.uts'
 import { crmUploadState, retryLocalUpload, crmRunUploadQueue } from '../../services/crm-media.uts'
 const kits = ref<VisitKit[]>([]); const visits = ref<LocalVisit[]>([])
 const busy = ref(false); const message = ref('')
+function requiresConfirmation(v: LocalVisit): boolean { return needsStoreConfirmation(v) }
 function resume(v: LocalVisit): void { openLocalVisit(v) }
 function retry(id: string): void {
   try { retryLocalUpload(id) }

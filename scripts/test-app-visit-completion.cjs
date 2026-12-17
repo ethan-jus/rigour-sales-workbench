@@ -12,7 +12,7 @@ function fixture(storage=new Map()) {
   '../../services/crm.uts':{workFixTimeoutReporter:()=>()=>{},crmOwner:()=>owner,crmObject:r=>({getString:k=>r[k]??null,getNumber:k=>r[k]??null,getBoolean:k=>r[k]??null}),crmMessage:e=>e.message,crmId:()=> 'completion-'+(++commandSequence),crmLocation:async()=>{events.push('locate');return {longitude:120.1,latitude:30.2,accuracyMeters:10,source:'APP_NATIVE'}},crmRecentVisitLocation:p=>p?.location??null,crmLocationEvidence:async()=>{events.push('locate');return {observedAt:Date.now(),location:{longitude:120.1,latitude:30.2,accuracyMeters:10,source:'APP_NATIVE'}}},crmCall:(url,method,body)=>url.endsWith('/evidence')?Promise.resolve({storefrontPhotoCount:1,requiredStorefrontPhotoCount:1,storefrontPhotoSatisfied:true}):new Promise((resolve,reject)=>calls.push({url,method,body,resolve,reject}))},
   '../../services/visit-workbench.uts':{visitBoardTime:()=>'',rememberVisitReceipt:()=>{}},
   '../../services/customer-nearby.uts':{nearbyDistance:(lo,la,tl,ta)=>Math.hypot(lo-tl,la-ta)*111000,nearbyDistanceText:m=>Math.round(m)+'米'},
-  '../../services/offline-visit.uts':{pendingLocalVisit:()=>null,localVisit:()=>null,removeLocalVisit:()=>{},visitKits:()=>[]},
+  '../../services/offline-visit.uts':{needsStoreConfirmation:()=>false,pendingLocalVisit:()=>null,localVisit:()=>null,removeLocalVisit:()=>{},visitKits:()=>[]},
   '../../services/crm-media.uts':{crmPhotoPending:p=>!p.uploaded&&!p.rejection&&p.captureSource!=='FILE_IMPORT',crmTakePhoto:()=>{events.push('camera');return takePhoto()},crmMediaOwner:()=>owner,crmFinishRecording:()=>{events.push('stop');return finish()},crmUploadPhotos:()=>{events.push('photos');return photos()},crmUpload:()=>{throw Error('completion must not wait for the audio upload queue')},crmCompleteRecording:()=>events.push('queue'),crmEndingVisit:()=>true,crmRecorder:{},crmUserPaused:()=>true,crmRecording:()=>false,crmMedia:()=>({photos:[],recordings:[]})},
   '../../services/crm-departure.uts':{crmDeparture:{},stopCrmDeparture:()=>events.push('stop-monitor')},
   '../../services/visit-fieldwork.uts':{...fieldworkModule.exports,visitFieldworkBody:d=>d,validateVisitFieldwork:()=>[],visitServerFieldError:m=>m==='请在门店补拍现场照片'?{field:'photos',message:m}:m==='请选择接待人'?{field:'contacts',message:m}:null},
@@ -23,12 +23,12 @@ function fixture(storage=new Map()) {
  const source=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
    + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings, sheet, offlineMode, startRecording };'
    + '\nexports.followup = { openFollowupDate, closeSheet, firstFollowupDay, followupPickerDay, followupDateLabel, chooseNextDate, clearFollowup };'
- vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; owner=crmOwner(); exports.api={reload,retryPending,pendingDraft,confirmPendingCancel,minimumRecordingSeconds,confirmedRecordingTotal,remindPaused,visibleAgain:()=>{pageVisible=true},distanceLabel,refreshVisitDistance,setDistanceTarget:(t)=>{distanceTarget=t},media,visiblePhotoCount,pendingMaterials,takePhoto,photoCaptureActive,completeVisit,cancelVisit,interruptVisit,permissionMessage,interrupted,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
+ vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; owner=crmOwner(); exports.api={offlineName,selectedPeople,reload,retryPending,pendingDraft,confirmPendingCancel,minimumRecordingSeconds,confirmedRecordingTotal,remindPaused,visibleAgain:()=>{pageVisible=true},distanceLabel,refreshVisitDistance,setDistanceTarget:(t)=>{distanceTarget=t},media,visiblePhotoCount,pendingMaterials,takePhoto,photoCaptureActive,completeVisit,cancelVisit,interruptVisit,permissionMessage,interrupted,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
  const mediaModule = modules['../../services/crm-media.uts']
  mediaModule.crmStartRecording = id => events.push('start microphone ' + id)
  mediaModule.crmRefreshRecordingStatus = id => events.push('refresh microphone ' + id)
  const a=ctx.exports.api;a.audio={ ...ctx.exports.audio, recorder: mediaModule.crmRecorder };a.ready.value=true;a.status.value='CHECKED_IN';a.captureId.value='capture';a.photoCount.value=1;a.outcome.value='CONTACTED';a.fieldwork.value={businessStatus:'OPEN',nextAction:'PROPOSAL'}
- return{a,modals,mediaModule,offline:modules["../../services/offline-visit.uts"],followup:ctx.exports.followup,calls,events,diagnostics,storage,hooks,evidenceWith:f=>modules['../../services/crm.uts'].crmLocationEvidence=f,validityWith:f=>modules['../../services/crm.uts'].crmRecentVisitLocation=f,locationWith:f=>modules['../../services/crm.uts'].crmLocationEvidence=async()=>({observedAt:Date.now(),location:await f()}),mediaWith:f=>modules['../../services/crm-media.uts'].crmMedia=f,revokeGps:()=>{const rules=modules['../../services/location.uts'];rules.workPermissionIssue=rules.workLocationIssue=()=>'定位未授权'},leave:()=>hooks.unload(),delayTakePhoto:f=>takePhoto=f,delayFinish:f=>finish=f,delayPhotos:f=>photos=f,switchOwner:()=>owner='other',invalid:()=>modules['../../services/visit-fieldwork.uts'].validateVisitFieldwork=()=>[{field:'contacts',message:'请选择接待人'}]}
+ return{a,modals,mediaModule,fields:modules['../../services/visit-fieldwork.uts'],runtime:ctx,offline:modules["../../services/offline-visit.uts"],followup:ctx.exports.followup,calls,events,diagnostics,storage,hooks,evidenceWith:f=>modules['../../services/crm.uts'].crmLocationEvidence=f,validityWith:f=>modules['../../services/crm.uts'].crmRecentVisitLocation=f,locationWith:f=>modules['../../services/crm.uts'].crmLocationEvidence=async()=>({observedAt:Date.now(),location:await f()}),mediaWith:f=>modules['../../services/crm-media.uts'].crmMedia=f,revokeGps:()=>{const rules=modules['../../services/location.uts'];rules.workPermissionIssue=rules.workLocationIssue=()=>'定位未授权'},leave:()=>hooks.unload(),delayTakePhoto:f=>takePhoto=f,delayFinish:f=>finish=f,delayPhotos:f=>photos=f,switchOwner:()=>owner='other',invalid:()=>modules['../../services/visit-fieldwork.uts'].validateVisitFieldwork=()=>[{field:'contacts',message:'请选择接待人'}]}
 }
 test('optional follow-up picker opens at tomorrow without setting a date until confirmed',()=>{
  const {a,followup,events}=fixture()
@@ -293,7 +293,7 @@ test('offline pause reminders repeat only while paused and short recordings requ
 
 test('ended capture opens a recovery card and retries the original local ID, cancellation requires confirmation',async()=>{
  const {a,modals,offline,mediaModule,calls}=fixture()
- const pending={kit:{name:'球房',address:'4楼'},started:1000,ended:2000,server:'capture',capture:'offline-1',message:'录音未通过校验'}
+ const pending={kit:{name:'球房',address:'4楼'},started:1000,ended:2000,server:'capture',visit:'visit',capture:'offline-1',message:'录音未通过校验'}
  offline.pendingLocalVisit=id=>id==='capture'?pending:null
  const actions=[]
  mediaModule.crmUploadState={busy:false}
@@ -312,4 +312,61 @@ test('ended capture opens a recovery card and retries the original local ID, can
  await flush()
  assert.deepEqual(actions.at(-1),['cancel','offline-1'])
  assert.equal(calls.length,0)
+})
+
+test('online capture falling offline accepts a typed receptionist but rejects blank names',async()=>{
+ const f=fixture(), {a,offline}=f
+ const draft={capture:'capture',server:'capture',ended:0,kit:{offset:0}}
+ offline.localVisit=()=>draft
+ offline.saveLocalVisit=()=>{}
+ a.audio.offlineMode.value=true
+ f.invalid()
+ a.offlineName.value='   '
+ await a.completeVisit()
+ assert.equal(draft.ended,0)
+ a.offlineName.value=' 小李 '
+ assert.equal(a.selectedPeople.value,'小李')
+ await a.completeVisit()
+ assert.equal(JSON.parse(draft.result).result.fieldwork.offlineReceptionName,'小李')
+ assert.equal(a.submitted.value,true)
+})
+test('location timeout offers a retry before saving an offline review',async()=>{
+ const f=fixture(),{a,offline,modals}=f
+ const draft={capture:'capture',server:'capture',ended:0,kit:{offset:0}}
+ offline.localVisit=()=>draft
+ offline.saveLocalVisit=()=>{}
+ f.evidenceWith(async()=>{throw Error('无法获取定位')})
+ for(const confirm of [false,true]){
+   const pending=a.completeVisit();await flush()
+   assert.equal(draft.ended,0)
+   assert.equal(modals.at(-1).confirmText,'离线提交')
+   modals.pop().success({confirm})
+   await pending
+   assert.equal(a.submitted.value,confirm)
+ }
+ assert.ok(draft.ended>0)
+})
+
+test('a stale offline form requires confirmation before using the refreshed store revision',async()=>{
+ const {a,modals,mediaModule,fields,runtime,offline}=fixture()
+ const draft={kit:{store:'store'},started:1,ended:2,capture:'capture',visit:'visit',server:'capture',result:'original'}
+ a.pendingDraft.value=draft
+ offline.needsStoreConfirmation=()=>true
+ offline.pendingLocalVisit=()=>draft
+ fields.loadVisitFieldwork=async()=>({storeRevision:123,businessStatus:'CLOSED',businessTypeCode:'TYPE'})
+ fields.visitOptionName=(_dict,_field,code)=>code
+ runtime.JSON={parse:()=>({getJSON:()=>({getJSON:()=>({getString:k=>k==='businessStatus'?'OPEN':'TYPE'})})})}
+ mediaModule.crmUploadState={busy:false}
+ const actions=[]
+ offline.saveLocalVisit=(_,row)=>actions.push(row.confirmedRevision)
+ mediaModule.retryLocalUpload=id=>actions.push(id)
+ for(const confirm of [false,true]){
+   const attempt=a.retryPending();await flush()
+   assert.deepEqual(actions,[])
+   assert.match(modals.at(-1).content,/CLOSED.*\n.*OPEN/)
+   modals.pop().success({confirm})
+   await attempt
+ }
+ assert.deepEqual(actions,[123,'capture'])
+ assert.equal(draft.result,'original')
 })

@@ -874,6 +874,11 @@ test('basement capture survives loss of session connectivity and restart, isolat
   assert.equal(fixture().pendingLocalVisit('real').capture,v.capture)
   assert.equal(fixture().pendingLocalVisit(v.capture).server,'real')
   assert.equal(fixture().pendingLocalVisit(''),null)
+  const confirmed=fixture().localVisit(v.capture)
+  confirmed.lastError='门店资料已更新，请刷新后确认'
+  assert.equal(fixture().needsStoreConfirmation(confirmed),true)
+  confirmed.confirmedRevision=12
+  f.saveLocalVisit('T:A',confirmed)
   await fixture().syncLocalVisit(v.capture,upload)
   assert.equal(fixture().localVisits().length,0)
   assert.equal(fixture().pendingLocalVisit('real'),null)
@@ -881,7 +886,7 @@ test('basement capture survives loss of session connectivity and restart, isolat
   assert.equal(requests[0].body.location,null)
   assert.equal(requests[0].body.requestId,v.capture)
   assert.equal(requests[1].body.result.fieldwork.storeRevision,6)
-  assert.equal(requests[2].body.result.fieldwork.storeRevision,6)
+  assert.equal(requests[2].body.result.fieldwork.storeRevision,12)
   assert.equal(requests.length,3)
   assert.equal(requests[2].url,'/sales/me/visits/real/complete')
 })
@@ -984,4 +989,58 @@ test('an already submitted visit is never submitted again on retry',async()=>{
   await f.media.crmRunUploadQueue()
   assert.equal(f.offline.localVisits().length,0)
   assert.equal(f.uploads.length,1)
+})
+
+test('supplemental photos keep original shutter time and location on retry and fail closed without a fix', async()=>{
+ const f=mediaFixture()
+ const pending=f.media.crmTakePhoto('capture',true,100)
+ f.camera().success({tempFilePaths:['photo.jpg']})
+ await pending
+ const photo=f.media.crmMedia('capture').photos[0]
+ assert.deepEqual([photo.longitude,photo.latitude,photo.accuracyMeters],[120,30,10])
+ assert.ok(Date.parse(photo.capturedAt)>0)
+ await f.media.crmUploadPhotos('capture')
+ const body=f.uploads[0].formData
+ assert.deepEqual([body.longitude,body.latitude,body.accuracyMeters,body.capturedAt],['120','30','10',photo.capturedAt])
+ assert.equal(f.locationCalls(),1)
+ f.failedLocation()
+ const failed=f.media.crmTakePhoto('capture',true,100)
+ f.camera().success({tempFilePaths:['second.jpg']})
+ await assert.rejects(failed,/坐标转换失败/)
+ assert.equal(f.media.crmMedia('capture').photos.length,1)
+})
+test('offline verification has a system review label while a salesperson appeal keeps its label',async()=>{
+ const source=fs.readFileSync('app/services/visit-verification.uts','utf8')
+ const ctx={exports:{},require:()=>({crmVisitReason:v=>v})}
+ vm.runInNewContext(ts.transpileModule(source+'\nexports.normalize=normalize',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
+ const result=(state,reason)=>ctx.exports.normalize(object({state,reason,revision:1,canAppeal:false,appeals:[]}))
+ for (const state of ['PROCESSING','APPEALED']) assert.equal(result(state,'OFFLINE_LOCATION_REVIEW').label,'离线待复核')
+ assert.equal(result('APPEALED','NO_SPEECH_LIMIT_EXCEEDED').label,'申诉处理中')
+})
+
+test('manual synchronization stops an orphaned cancelled queue entry without altering the file', async()=>{
+ const f=mediaFixture()
+ const key='rigour.crm.media.v1.tenant%3Aone.capture'
+ const queue='rigour.crm.upload.v1.tenant%3Aone'
+ f.storage.set(key,JSON.stringify({photos:[],recordings:[{clip:f.clip,uploaded:false}]}))
+ f.storage.set(queue,JSON.stringify(['capture']))
+ f.crm.crmCall=async url=>{assert.equal(url,'/sales/me/visits/capture');return object({data:{status:'CANCELLED'}})}
+ f.offline.removeLocalVisit=()=>{}
+ await f.media.crmRunUploadQueue(true)
+ assert.deepEqual(JSON.parse(f.storage.get(queue)),[])
+ assert.equal(f.uploads.length,0)
+ assert.equal(JSON.parse(f.storage.get(key)).recordings[0].uploaded,false)
+})
+test('a completion conflict is suspended until explicit retry or a terminal server receipt',async()=>{
+ const f=pendingMedia()
+ let attempts=0
+ f.offline.syncLocalVisit=async()=>{attempts++;throw Error('记录状态已变化，请刷新后重试。')}
+ await f.media.crmRunUploadQueue()
+ await f.media.crmRunUploadQueue()
+ assert.equal(attempts,1)
+ assert.match(f.draft.message,/状态已变化/)
+ f.crm.crmCall=async()=>object({data:{status:'CANCELLED'}})
+ await f.media.crmRunUploadQueue(true)
+ assert.equal(f.offline.localVisits().length,0)
+ assert.equal(attempts,1)
 })

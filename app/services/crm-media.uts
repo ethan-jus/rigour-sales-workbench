@@ -7,7 +7,7 @@ import { retainVisitRecording, releaseVisitRecording } from './recording-backgro
 import { reactive, watch } from 'vue'
 import { localOwner, localVisit, localVisits, saveLocalVisit, removeLocalVisit, remoteCapture, syncLocalVisit } from './offline-visit.uts'
 import { session } from './session.uts'
-import { crmOwner, crmId, crmCall, crmObject } from './crm.uts'
+import { crmOwner, crmId, crmCall, crmObject, crmLocation } from './crm.uts'
 import { createVisitCaptureSession, loadSavedClips, savedClipPath, CaptureSession, CaptureState, SavedClip, CaptureBinding } from './capture.uts'
 
 export type CrmPhoto = { id: string, fileName: string, capturedAt: string, prepared?: boolean, attempted?: boolean, withdrawPending?: boolean, longitude?: number, latitude?: number, accuracyMeters?: number, uploaded: boolean, captureSource?: string, rejection?: string | null }
@@ -146,7 +146,16 @@ async function uploadPhotos(capture: string): Promise<void> {
         if (previousPath != crmPhotoPath(photo)) uni.getFileSystemManager().unlink({ filePath: previousPath })
         // #endif
       }
-      await uploadFieldFile('/sales/me/visits/' + remoteCapture(capture) + '/evidence/photos', crmPhotoPath(photo), form)
+      try { await uploadFieldFile('/sales/me/visits/' + remoteCapture(capture) + '/evidence/photos', crmPhotoPath(photo), form) }
+      catch (e) {
+        const reason = e instanceof Error ? e.message : ''
+        if (revision == crmOwner() && (reason.includes('补拍') || reason.includes('门头照拍摄时间') || reason.includes('定位精度'))) {
+          const rejected = readMedia(owner, capture)
+          const item = rejected.photos.find((p: CrmPhoto): boolean => p.id == photo.id)
+          if (item != null) { item.rejection = reason; saveMedia(owner, capture, rejected); crmRecorder.mediaRevision++ }
+        }
+        throw e
+      }
     }
     if (revision != crmOwner()) throw new Error('账号已变更')
     const latest = readMedia(owner, capture); const saved = latest.photos.find((p: CrmPhoto): boolean => p.id == photo.id)
@@ -368,7 +377,16 @@ export async function crmRunUploadQueue(checkBlocked: boolean = false): Promise<
           if (owner != crmMediaOwner() || localVisit(capture) != null) continue
           uni.removeStorageSync('rigour.crm.result.v1.' + encodeURIComponent(owner) + '.' + capture)
           uni.removeStorageSync('rigour.crm.complete.v1.' + encodeURIComponent(owner) + '.' + capture)
-        } else if (!capture.startsWith('offline-')) await crmUpload(capture,0,true)
+        } else if (!capture.startsWith('offline-')) {
+          // Older releases can leave a media index after the local visit has already been removed.
+          if (checkBlocked && draft == null) {
+            const account = crmOwner()
+            const detail = crmObject(await crmCall('/sales/me/visits/' + capture))
+            if (account != crmOwner()) return
+            if (detail.getString('status') == 'CANCELLED') { retireCancelledVisit(owner,capture); continue }
+          }
+          await crmUpload(capture,0,true)
+        }
         else if (draft != null) continue
         if (owner != crmMediaOwner()) return
         const media = readMedia(owner, capture)
@@ -382,7 +400,7 @@ export async function crmRunUploadQueue(checkBlocked: boolean = false): Promise<
         const failed = localVisit(capture)
         if (failed != null && failed.ended > 0) {
           failed.lastError = message
-          if (['被拒绝','归属','无权','已更新','已变更','时间无效','已结束','已停业','未关联','已到期','录音开始时间','录音结束时间','时间重叠','未通过','不在本人','请重新','变更','无法确认','请填写','请选择','请拍摄'].some((word: string): boolean => message.includes(word))) failed.message = message
+          if (['状态已变化','已提交','被拒绝','归属','无权','已更新','已变更','时间无效','已结束','已停业','未关联','已到期','录音开始时间','录音结束时间','时间重叠','未通过','不在本人','请重新','变更','无法确认','请填写','请选择','请拍摄'].some((word: string): boolean => message.includes(word))) failed.message = message
           saveLocalVisit(owner,failed)
         }
       }
@@ -649,12 +667,15 @@ export function resumeCrmUploadQueue(): void {
   }
   recoverUploadQueue()
 }
-export async function crmTakePhoto(capture: string): Promise<void> {
+export async function crmTakePhoto(capture: string, supplemental: boolean = false, maximumAccuracy: number | null = null): Promise<void> {
   // #ifdef APP
   const owner = crmMediaOwner(); const revision = crmOwner()
   const source = await new Promise<string>((resolve, reject) => { uni.chooseImage({ count: 1, sourceType: ['camera'], success: (result) => resolve(result.tempFilePaths[0]), fail: (_) => reject(new Error('拍照未完成')) }) })
   const capturedAt = new Date(Date.now() + (localVisit(capture)?.kit.offset ?? attendance.serverOffset)).toISOString()
   if (revision != crmOwner()) throw new Error('账号已变更，请返回原账号处理材料')
+  const fix = supplemental ? await crmLocation(maximumAccuracy) : null
+  if (supplemental && (fix?.getNumber('longitude') == null || fix?.getNumber('latitude') == null || fix?.getNumber('accuracyMeters') == null)) throw new Error('补拍需要获取当前位置，请重新定位')
+  if (revision != crmOwner()) throw new Error('账号已变更')
   const photo = await prepareWorkPhoto(source)
   const id = crmId(); const fileName = id + (photo.format == 'png' ? '.png' : '.jpg'); const directory = uni.env.USER_DATA_PATH + '/rigour-crm-evidence'
   const fs = uni.getFileSystemManager()
@@ -662,7 +683,13 @@ export async function crmTakePhoto(capture: string): Promise<void> {
   await new Promise<boolean>((resolve, reject) => { fs.copyFile({ srcPath: photo.path, destPath: directory + '/' + fileName, success: () => resolve(true), fail: (_) => reject(new Error('照片保存失败，请保留原始材料')) }) })
   if (revision != crmOwner()) throw new Error('账号已变更，请返回原账号处理材料')
   const media = readMedia(owner, capture)
-  media.photos.push({ id: id, fileName: fileName, capturedAt: capturedAt, prepared: true, attempted: false, uploaded: false, captureSource: 'APP_CAMERA' } as CrmPhoto)
+  const entry = { id: id, fileName: fileName, capturedAt: capturedAt, prepared: true, attempted: false, uploaded: false, captureSource: 'APP_CAMERA' } as CrmPhoto
+  if (fix != null) {
+    entry.longitude = fix.getNumber('longitude')!
+    entry.latitude = fix.getNumber('latitude')!
+    entry.accuracyMeters = fix.getNumber('accuracyMeters')!
+  }
+  media.photos.push(entry)
   saveMedia(owner, capture, media); crmQueueUpload(capture, owner)
   // #endif
   // #ifndef APP
