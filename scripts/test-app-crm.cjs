@@ -1009,13 +1009,26 @@ test('supplemental photos keep original shutter time and location on retry and f
  await assert.rejects(failed,/坐标转换失败/)
  assert.equal(f.media.crmMedia('capture').photos.length,1)
 })
-test('offline verification has a system review label while a salesperson appeal keeps its label',async()=>{
+test('uploaded visits wait for automatic verification without exposing obsolete offline tickets',()=>{
  const source=fs.readFileSync('app/services/visit-verification.uts','utf8')
- const ctx={exports:{},require:()=>({crmVisitReason:v=>v})}
+ const ctx={exports:{},require:()=>({crmVisitReason:v=>v,crmTime:v=>v})}
  vm.runInNewContext(ts.transpileModule(source+'\nexports.normalize=normalize',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
- const result=(state,reason)=>ctx.exports.normalize(object({state,reason,revision:1,canAppeal:false,appeals:[]}))
- for (const state of ['PROCESSING','APPEALED']) assert.equal(result(state,'OFFLINE_LOCATION_REVIEW').label,'离线待复核')
- assert.equal(result('APPEALED','NO_SPEECH_LIMIT_EXCEEDED').label,'申诉处理中')
+ const result=(state,reason,appeals=[])=>ctx.exports.normalize(object({state,reason,revision:1,canAppeal:false,appeals}))
+ const old={originalReason:'OFFLINE_LOCATION_REVIEW',reason:'离线拜访，请核对现场照片、录音和到离店时间，另有 VOICE_ANALYSIS_PENDING',status:'PENDING'}
+ for (const state of ['PROCESSING','APPEALED']) {
+   const view=result(state,'OFFLINE_LOCATION_REVIEW',[old])
+   assert.equal(view.label,'材料已上传，等待系统审核')
+   assert.equal(view.state,'PROCESSING')
+   assert.equal(view.appeals.length,0)
+   assert.equal(view.reason,'')
+ }
+ assert.equal(result('PROCESSING','VOICE_ANALYSIS_PENDING').label,'材料已上传，等待系统审核')
+ for (const code of ['RECORDING_PENDING','STOREFRONT_PHOTO_MISSING,VOICE_ANALYSIS_PENDING','RESULT_MISSING',''])
+   assert.doesNotMatch(result('PROCESSING',code).label,/已上传/)
+ const user=result('APPEALED','NO_SPEECH_LIMIT_EXCEEDED',[{...old,status:'RESOLVED',decision:'INVALID'},{reason:'请核对录音',status:'PENDING'}])
+ assert.equal(user.label,'申诉处理中')
+ assert.equal(user.appeals[1].reason,'请核对录音')
+ assert.doesNotMatch(JSON.stringify(user.appeals),/VOICE_ANALYSIS_PENDING/)
 })
 
 test('manual synchronization stops an orphaned cancelled queue entry without altering the file', async()=>{

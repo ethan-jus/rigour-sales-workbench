@@ -40,14 +40,24 @@ export async function readTranscriptProgress(capture: string): Promise<string> {
 }
 export type VisitAppeal = { id: string, status: string, reason: string, decision: string, note: string, time: string }
 export type VisitVerification = { state: string, label: string, reason: string, revision: number, canAppeal: boolean, appeals: VisitAppeal[] }
-export function verificationLabel(state: string): string {
+function verificationLabel(state: string): string {
   if (state == 'PASSED') return '核验通过'
   if (state == 'FAILED') return '核验未通过'
   if (state == 'INSUFFICIENT') return '证据不足'
   if (state == 'ERROR') return '处理异常'
-  if (state == 'OFFLINE_REVIEW') return '离线待复核'
   if (state == 'APPEALED') return '申诉处理中'
   return '自动核验中'
+}
+export function verificationTone(state: string): string {
+  if (state == 'PASSED') return 'vr-state vr-success'
+  if (['FAILED', 'ERROR', 'INSUFFICIENT', 'CANCELLED'].includes(state)) return 'vr-state vr-attention'
+  return 'vr-state vr-waiting'
+}
+export function verificationIcon(state: string): string {
+  const tone = verificationTone(state)
+  if (tone == 'vr-state vr-success') return '/static/visits/verified.svg'
+  if (tone == 'vr-state vr-attention') return '/static/visits/attention.svg'
+  return '/static/visits/review-clock.svg'
 }
 function decisionLabel(decision: string | null): string {
   if (decision == 'RISK_CLEARED') return '已排除录音风险'
@@ -60,9 +70,22 @@ function normalize(data: UTSJSONObject): VisitVerification {
   const state = data.getString('state'); const revision = data.getNumber('revision'); const canAppeal = data.getBoolean('canAppeal')
   if (state == null || revision == null || canAppeal == null) throw new Error('核验信息不完整，请刷新')
   const rows = (data['appeals'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
-  const appeals = rows.map((row: UTSJSONObject): VisitAppeal => ({ id: row.getString('id') ?? '', status: row.getString('status') == 'PENDING' ? '处理中' : '已处理', reason: row.getString('reason') ?? '', decision: decisionLabel(row.getString('decision')), note: row.getString('reviewNote') ?? '', time: crmTime(row.getString('submittedAt') ?? '') } as VisitAppeal))
-  const display = data.getString('reason') == 'OFFLINE_LOCATION_REVIEW' && (state == 'APPEALED' || state == 'PROCESSING') ? 'OFFLINE_REVIEW' : state!
-  return { state: display, label: verificationLabel(display), reason: crmVisitReason(data.getString('reason') ?? ''), revision: revision!, canAppeal: canAppeal!, appeals } as VisitVerification
+  const code = data.getString('reason') ?? ''
+  const legacy = code == 'OFFLINE_LOCATION_REVIEW' && (state == 'APPEALED' || state == 'PROCESSING')
+  const display = legacy ? 'PROCESSING' : state!
+  const appeals = [] as VisitAppeal[]
+  rows.forEach((row: UTSJSONObject) => {
+    const original = row.getString('originalReason') ?? ''
+    const reason = row.getString('reason') ?? ''
+    const pending = row.getString('status') == 'PENDING'
+    const system = original == 'OFFLINE_LOCATION_REVIEW' && reason.startsWith('离线拜访，请核对')
+    if (system && pending) return
+    appeals.push({ id: row.getString('id') ?? '', status: pending ? '处理中' : '已处理', reason: system ? '离线拜访历史复核' : reason, decision: decisionLabel(row.getString('decision')), note: row.getString('reviewNote') ?? '', time: crmTime(row.getString('submittedAt') ?? '') } as VisitAppeal)
+  })
+  // Only a completed upload awaiting analysis can claim that the materials arrived.
+  const uploaded = display == 'PROCESSING' && (legacy || code == 'VOICE_ANALYSIS_PENDING' || code == 'TRANSCRIPTION_PENDING' || code == 'AI_PENDING')
+  const label = uploaded ? '材料已上传，等待系统审核' : verificationLabel(display)
+  return { state: display, label, reason: legacy ? '' : crmVisitReason(code), revision: revision!, canAppeal: canAppeal!, appeals } as VisitVerification
 }
 export async function readVisitVerification(store: string, visit: string): Promise<VisitVerification> { return normalize(crmObject(await crmCall('/crm/stores/' + store + '/visits/' + visit + '/verification'))) }
 export async function appealVisit(store: string, visit: string, revision: number, reason: string): Promise<VisitVerification> {

@@ -1,0 +1,6 @@
+.vr-state { flex-direction: row; align-items: center; padding: 14px 16px; margin-top: 18px; background-color: var(--sw-surface); border-radius: 10px; }
+.vr-waiting { background-color: #fff7ef; border-width: 1px; border-style: solid; border-color: #f7dfca; border-radius: 14px; }
+.vr-status-icon { width: 28px; height: 28px; margin-right: 12px; }
+.vr-status-note { font-size: 13px; line-height: 20px; margin-top: 4px; color: #75604f; }
+.vr-success { background-color: #edf8f1; }
+.vr-attention { background-color: #fff1ef; }
