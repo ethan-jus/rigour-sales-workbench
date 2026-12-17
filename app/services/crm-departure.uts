@@ -14,6 +14,8 @@ let started = false
 let processing = false
 let completing = false
 let lastSampleAt = 0
+let nearAt = 0
+let outsideCount = 0
 let outsideSince = 0
 let outsideLastAt = 0
 let pending: UTSJSONObject | null = null
@@ -29,7 +31,7 @@ export function departureDistance(longitude: number, latitude: number, targetLon
 }
 function stopLocation(): void {
   releaseBackgroundLocation('departure')
-  started = false; outsideSince = 0; outsideLastAt = 0
+  started = false; lastSampleAt = 0; nearAt = 0; outsideCount = 0; outsideSince = 0; outsideLastAt = 0
 }
 export function stopCrmDeparture(capture: string): void {
   if (target?.captureId != capture) return
@@ -63,7 +65,7 @@ async function acceptLocation(point: BackgroundPoint): Promise<void> {
   const longitude = point.longitude; const latitude = point.latitude; const accuracy = point.accuracy
   const current = target; const account = owner; const revision = crmOwner(); const now = point.observedAt
   if (current == null || account != crmMediaOwner() || pending != null || processing || crmEndingVisit(current.captureId)) return
-  if (now - lastSampleAt < 10000) return
+  if (now <= lastSampleAt || (outsideSince == 0 && now - lastSampleAt < 10000)) return
   lastSampleAt = now
   if (!Number.isFinite(accuracy) || accuracy <= 0 || (current.maximumAccuracy != null && accuracy > current.maximumAccuracy!)) {
     outsideSince = 0; crmDeparture.message = '定位精度不足，暂不自动结束，请重新定位'; return
@@ -75,13 +77,21 @@ async function acceptLocation(point: BackgroundPoint): Promise<void> {
     const lng = location.getNumber('longitude'); const lat = location.getNumber('latitude')
     if (location.getString('coordinateSystem') != 'GCJ02' || lng == null || lat == null) throw new Error('坐标转换未完成')
     const distance = departureDistance(lng!, lat!, current.longitude, current.latitude)
-    if (distance - accuracy <= current.radius) {
+    const beyond = distance - accuracy - current.radius
+    if (beyond <= 0) nearAt = now
+    let eligible = true
+    // #ifdef APP-ANDROID
+    eligible = point.gps || point.fused == true
+    // #endif
+    if (!eligible || beyond <= 0 || beyond > 50 * (now - nearAt) / 1000) {
       outsideSince = 0; outsideLastAt = 0; crmDeparture.message = '离店监测中 · 超出 ' + current.radius.toString() + ' 米范围后自动结束'; return
     }
-    if (outsideSince == 0 || now - outsideLastAt > 60000) outsideSince = now
+    if (outsideSince == 0 || now - outsideLastAt > 60000) { outsideSince = now; outsideCount = 0 }
+    if (outsideCount > 0 && now - outsideLastAt < 10000) return
+    outsideCount++
     outsideLastAt = now
     crmDeparture.message = '正在确认已离开门店范围'
-    if (now - outsideSince < 15000) return
+    if (outsideCount < 3 || now - outsideSince < 45000) return
     const id = crmId()
     pending = { idempotencyKey: id, deviceEventId: id, clientOccurredAt: new Date(now + attendance.serverOffset).toISOString(), location: { longitude: lng!, latitude: lat!, accuracyMeters: accuracy, source: 'APP_NATIVE' } as UTSJSONObject } as UTSJSONObject
     uni.setStorageSync(pendingKey(account), JSON.stringify(pending)); stopLocation()
@@ -92,7 +102,7 @@ async function acceptLocation(point: BackgroundPoint): Promise<void> {
 function beginLocation(): void {
   if (started || target == null || owner != crmMediaOwner() || pending != null) return
   // #ifdef APP
-  started = true
+  started = true; nearAt = Date.now()
   const capture = target!.captureId; const account = owner
   acquireBackgroundLocation('departure', (point: BackgroundPoint) => { const age = Date.now() - point.observedAt; if (age >= 0 && age <= 30000) acceptLocation(point) }, (message: string) => { stopLocation(); crmDeparture.message = '离店监测定位失败，正在重试：' + message }).then(() => {
     if (started && target?.captureId == capture && owner == account) crmDeparture.message = '离店监测已开启，定位不可用时不会自动结束'

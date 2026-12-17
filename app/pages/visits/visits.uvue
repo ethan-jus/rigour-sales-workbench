@@ -45,8 +45,8 @@
         <view v-if="hasReturnStore" class="v-resume"><view class="sw-grow"><text class="v-name">{{ visitReturn.name }}</text><text class="v-small">{{ working ? '已签到，可返回门店开始拜访' : '签到后返回这家门店' }}</text></view><button class="v-field-records" @click="returnToStore">返回门店</button></view>
         <view class="v-daily-section">
           <text class="v-section-title">今日拜访</text>
-          <view v-if="active != null" class="v-resume" @click="start"><view class="sw-grow"><text class="v-name" :lines="1">{{ active!.name }}</text><text class="v-small">进行中 · {{ active!.time }}</text></view><text class="v-orange">继续</text><work-image class="v-arrow" src="/static/home/chevron-right.svg" /></view>
-          <button v-if="canCreate || active != null || recording" :class="visitDisabled ? 'v-main-action v-main-action-disabled' : 'v-main-action'" :disabled="visitDisabled" @click="start">{{ active != null || recording ? '继续拜访' : '开始拜访' }}</button>
+          <view v-if="active != null" class="v-resume" @click="start"><view class="sw-grow"><text class="v-name" :lines="1">{{ active!.name }}</text><text class="v-small">{{ activePending ? '待同步' : '进行中' }} · {{ active!.time }}</text></view><text class="v-orange">{{ activePending ? '处理' : '继续' }}</text><work-image class="v-arrow" src="/static/home/chevron-right.svg" /></view>
+          <button v-if="canCreate || active != null || recording" :class="visitDisabled ? 'v-main-action v-main-action-disabled' : 'v-main-action'" :disabled="visitDisabled" @click="start">{{ activePending ? '处理待同步拜访' : active != null || recording ? '继续拜访' : '开始拜访' }}</button>
           <view v-if="activeError.length > 0" class="v-error"><text class="v-error-text">{{ activeError }}</text><button class="sw-text-button" @click="loadCurrentVisit()">重试</button></view>
           <view v-if="crmUploadState.pending > 0" class="v-pending" @click="pending"><text class="v-small">待处理 {{ crmUploadState.pending }}</text><work-image class="v-arrow" src="/static/home/chevron-right.svg" /></view>
         </view>
@@ -61,7 +61,8 @@
 <script setup lang="uts">
 import { hasPermission, requireSession } from '../../services/session.uts'
 import { crmCall, crmObject, crmMessage, crmOwner } from '../../services/crm.uts'
-import { crmRecording, crmUploadState, crmRunUploadQueue } from '../../services/crm-media.uts'
+import { pendingLocalVisit } from '../../services/offline-visit.uts'
+import { crmRecording, crmUploadState } from '../../services/crm-media.uts'
 import { visitToday, visitReadKey } from '../../services/visits.uts'
 import { visitReturn, visitReturnReady, returnToVisitStore, clearVisitReturn } from '../../services/visit-return.uts'
 import { openWorkVoiceEnrollment, takeEnrolledAction } from '../../services/voice-profile.uts'
@@ -70,6 +71,7 @@ import { attendance, refreshAttendance, punchAttendance, resumeAttendance, workD
 import { visitRefresh, VisitBoardRow, VisitPlanRow, visitNavigation, parseVisitBoardRow, loadVisitBoard, openVisitBoardRow, showVisitRecords } from '../../services/visit-workbench.uts'
 const today = ref(visitToday()); const planDate = ref(today.value); const clockLabel = ref('—')
 const ready = ref(false); const attendanceLoading = ref(false); const attendanceError = ref(''); const visitConflict = ref(false)
+const activePending = ref(false)
 const active = ref<VisitBoardRow | null>(null); const activeError = ref('')
 const planBusy = ref(''); const plans = ref<VisitPlanRow[]>([]); const plansLoading = ref(false); const plansLoaded = ref(false); const planError = ref('')
 let visible = false; let timer = 0; let attendanceRequest = 0; let activeRequest = 0; let planRequest = 0; let navRevision = 0
@@ -131,12 +133,13 @@ async function loadAttendance(retry: boolean = true): Promise<void> {
 }
 async function loadCurrentVisit(retry: boolean = true): Promise<void> {
   clearTimeout(activeRetry)
-  const version = ++activeRequest; const owner = visitReadKey(); activeError.value = ''; active.value = null
+  const version = ++activeRequest; const owner = visitReadKey(); activeError.value = ''; active.value = null; activePending.value = false
   if (!canReadHistory.value) return
   try {
     const data = await loadVisitBoard(today.value, today.value, 'all', 'ALL', '', 1)
     if (version != activeRequest || owner != visitReadKey()) return
     const item = data.getJSON('active'); active.value = item == null ? null : parseVisitBoardRow(item!)
+    activePending.value = active.value != null && pendingLocalVisit(active.value!.captureId) != null
   } catch (e) {
     if (version != activeRequest || owner != visitReadKey()) return
     activeError.value = crmMessage(e)
@@ -258,7 +261,7 @@ function updateClock(): void {
     updateClock()
   }, 60000 - now % 60000)
 }
-function reset(): void { cancelRetries(); resumeOpen.value = false; resumeReason.value = '';  attendanceRequest++; activeRequest++; planRequest++; ready.value = false; attendanceLoading.value = false; attendanceError.value = ''; visitConflict.value = false; active.value = null; activeError.value = ''; plans.value = []; plansLoaded.value = false; plansLoading.value = false; planError.value = '' }
+function reset(): void { cancelRetries(); resumeOpen.value = false; resumeReason.value = '';  attendanceRequest++; activeRequest++; planRequest++; ready.value = false; attendanceLoading.value = false; attendanceError.value = ''; visitConflict.value = false; active.value = null; activePending.value = false; activeError.value = ''; plans.value = []; plansLoaded.value = false; plansLoading.value = false; planError.value = '' }
 onShow(() => {
   visible = true; if (!visitReturnReady()) clearVisitReturn(); if (!requireSession()) { reset(); return }
   const previousToday = today.value; today.value = visitToday(); if (planDate.value == previousToday) planDate.value = today.value
@@ -274,6 +277,9 @@ onShow(() => {
 onHide(() => { visible = false; clearTimeout(timer); cancelRetries() })
 onUnload(() => { visible = false; clearTimeout(timer); reset() })
 watch((): string => visitReadKey(), () => { reset(); if (visible && requireSession()) { loadAttendance(); loadCurrentVisit(); loadPlans() } })
+watch((): boolean => crmUploadState.busy, (uploading: boolean) => {
+  if (!uploading && visible && activePending.value && active.value != null && pendingLocalVisit(active.value!.captureId) == null) loadCurrentVisit()
+})
 watch((): number => visitRefresh.revision, (_revision: number) => { if (visible) loadCurrentVisit() })
 </script>
 <style>

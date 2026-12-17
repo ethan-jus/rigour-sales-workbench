@@ -32,7 +32,7 @@ function fixture(storage = new Map()) {
   const ctx={exports:{},require:n=>modules[n],uni,Date:Clock,Math,Number,Error,JSON:{parse:s=>object(JSON.parse(s)),stringify:JSON.stringify},setInterval:fn=>{intervals.push(fn);return intervals.length}}
   vm.runInNewContext(compiled,ctx)
   return {api:ctx.exports,requests,calls,storage,fail:value=>{failCheckout=value},remoteStatus:value=>{remoteStatus=value},permission:value=>{permission=value},switchAccount:()=>{account='tenant:other';revision++;accountChanged()},
-    point:async(longitude,accuracy=20,advance=20000)=>{now+=advance;onPoint?.({longitude,latitude:30,accuracy,observedAt:now}); await new Promise(resolve=>setImmediate(resolve))},
+    point:async(longitude,accuracy=20,advance=20000,gps=true)=>{now+=advance;onPoint?.({longitude,latitude:30,accuracy,gps,observedAt:now}); await new Promise(resolve=>setImmediate(resolve))},
     retry:async()=>{for(const fn of intervals)fn();await new Promise(resolve=>setImmediate(resolve))}}
 }
 test('departure ignores boundary jitter and poor accuracy, then stops before checkout and queues uploads',async()=>{
@@ -40,7 +40,7 @@ test('departure ignores boundary jitter and poor accuracy, then stops before che
  await f.point(120.0053,40); await f.point(120.02,200)
  assert.equal(f.calls.includes('stop'),false)
  await f.point(120.02); assert.equal(f.calls.includes('stop'),false)
- await f.point(120.02)
+ await f.point(120.02);await f.point(120.02);await f.point(120.02)
  assert.deepEqual(f.calls.slice(-4),['stop','checkout','queue','receipt'])
  assert.ok(f.calls.indexOf('stop')<f.calls.indexOf('checkout'))
  assert.equal(f.api.crmDeparture.completedRevision,1)
@@ -48,7 +48,7 @@ test('departure ignores boundary jitter and poor accuracy, then stops before che
 })
 test('failed automatic checkout survives restart with the same body and owner',async()=>{
  const f=fixture();f.api.startCrmDeparture();await f.api.ensureCrmDeparture('visit');f.fail(true)
- await f.point(120.02);await f.point(120.02)
+ for(let i=0;i<5;i++) await f.point(120.02)
  const first=f.requests.find(r=>r.url.endsWith('/auto-check-out')).body
  const next=fixture(f.storage);next.api.startCrmDeparture();await next.api.resumeCrmDeparture()
  assert.equal(JSON.stringify(next.requests.find(r=>r.url.endsWith('/auto-check-out')).body),JSON.stringify(first))
@@ -71,7 +71,7 @@ test('active visit reuses its subscription on a server refresh without a workday
 
 test('a pending offline departure stops retrying after the server closes the workday',async()=>{
  const f=fixture();f.api.startCrmDeparture();await f.api.ensureCrmDeparture('visit');f.fail(true)
- await f.point(120.02);await f.point(120.02)
+ for(let i=0;i<5;i++) await f.point(120.02)
  const attempts=f.calls.filter(c=>c==='checkout').length
  f.remoteStatus('PENDING_REVIEW');await f.retry();await f.retry()
  assert.equal(f.calls.filter(c=>c==='checkout').length,attempts)
@@ -79,4 +79,12 @@ test('a pending offline departure stops retrying after the server closes the wor
  assert.ok(f.calls.includes('queue'))
  assert.equal(f.storage.size,0)
  assert.equal(f.calls.includes('receipt'),false)
+})
+
+test('a brief GPS excursion, a network-only fix or an implausible jump cannot stop recording',async()=>{
+ const f=fixture();f.api.startCrmDeparture();await f.api.ensureCrmDeparture('visit')
+ await f.point(120);await f.point(120.009);await f.point(120.009,20,23000);await f.point(120,20,5000)
+ for(let i=0;i<5;i++) await f.point(120.3)
+ for(let i=0;i<5;i++) await f.point(120.01,20,20000,false)
+ assert.equal(f.calls.includes('stop'),false)
 })

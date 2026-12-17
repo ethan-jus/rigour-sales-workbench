@@ -23,7 +23,8 @@ export function apiErrorMessage(code: string, status: number): string {
     if (code == 'SALES_POLICY_NOT_FOUND') return '尚未配置生效的销售外勤规则，请联系管理员。'
     if (code == 'SALES_VISIT_POLICY_NOT_FOUND') return '尚未配置生效的拜访规则，请联系管理员。'
     if (code == 'SALES_WORK_DAY_ALREADY_ACTIVE') return '当前已上班签到，请刷新工作日状态。'
-    if (code == 'CONFLICT') return '记录状态已变化或不满足操作条件，请刷新后核实归属、版本和工作日。'
+    if (code == 'SALES_VISIT_INVALID_STATE') return '拜访状态已变化，请刷新拜访详情。'
+    return '记录状态已变化，请刷新后重试。'
   }
   if (status == 400 && code == 'VALIDATION_FAILED') return '填写内容不符合要求，请检查必填项和电话格式。'
   if (status == 404 && code == 'SALES_WORK_DAY_NOT_FOUND') return '当天尚未上班签到。'
