@@ -1,4 +1,4 @@
-import { crmCall, crmObject, crmValidateCount, crmValidatePage, crmMutation } from './crm.uts'
+import { crmRoleText, crmCall, crmObject, crmValidateCount, crmValidatePage, crmMutation } from './crm.uts'
 export type WecomSummary = { active: string, linked: string, pending: string, newly: string, status: string, syncedAt: string }
 export type WecomPerson = { id: string, contactId: string, name: string, linked: boolean, storeNames: string, relationText: string }
 export type WecomPage = { total: number, items: WecomPerson[], cursor: string }
@@ -17,7 +17,10 @@ export async function wecomPeople(pending: boolean, cursor: string = ''): Promis
     const stores = (row['stores'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
     const relations = (row['relations'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
     const linked = row.getBoolean('linked') ?? false
-    return { id: row.getString('id') ?? '', contactId: row.getString('contactId') ?? '', name: row.getString('name') ?? '', linked: linked, storeNames: stores.length > 0 ? stores.map((s: UTSJSONObject): string => s.getString('name') ?? '').join('、') : linked ? '已关联（当前无查看权限）' : '待关联门店', relationText: relations.map((r: UTSJSONObject): string => (r.getString('employeeName') ?? '') + ' · ' + (r.getString('addedAt') ?? '').substring(0, 10)).join('；') } as WecomPerson
+    return { id: row.getString('id') ?? '', contactId: row.getString('contactId') ?? '', name: row.getString('name') ?? '', linked: linked, storeNames: stores.length > 0 ? stores.map((s: UTSJSONObject): string => {
+      const text = crmRoleText(s)
+      return (s.getString('name') ?? '') + (text.length > 0 ? '（' + text + '）' : '')
+    }).join('、') : linked ? '已关联（当前无查看权限）' : '待关联门店', relationText: relations.map((r: UTSJSONObject): string => (r.getString('employeeName') ?? '') + ' · ' + (r.getString('addedAt') ?? '').substring(0, 10)).join('；') } as WecomPerson
   })
   return { total: data.getNumber('total') ?? 0, items: items, cursor: data.getString('nextCursor') ?? '' } as WecomPage
 }

@@ -7,6 +7,7 @@ import { crmContactsApi, type StoreContact } from '@/api/core/crm-contacts';
 vi.mock('@/api/core/crm-contacts', () => ({
   crmContactsApi: {
     list: vi.fn(),
+    roleOptions: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
     link: vi.fn(),
@@ -44,6 +45,14 @@ const person: StoreContact = {
 let page: VueWrapper;
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(crmContactsApi.roleOptions).mockResolvedValue(
+    response({
+      items: [
+        { dictionaryItemName: '老板', dictionaryItemCode: 'OWNER' },
+        { dictionaryItemName: '店长', dictionaryItemCode: 'MANAGER' },
+      ],
+    }),
+  );
   vi.mocked(crmContactsApi.list).mockResolvedValue(response([person]));
   vi.mocked(crmContactsApi.reception).mockResolvedValue(response([]));
   vi.mocked(crmContactsApi.saveReception).mockResolvedValue(response([]));
@@ -130,4 +139,46 @@ it('门店切换后权限失败清空上一门店资料并禁止提交接待人'
   await expect(
     (page.vm as unknown as { saveReception(): Promise<void> }).saveReception(),
   ).rejects.toThrow('无权限');
+});
+
+it('兼任角色按店展示，删除首项后保留第二项编码和版本', async () => {
+  const roles = [
+    { code: 'D_MANAGER', name: '店长' },
+    { code: 'D_OWNER', name: '老板' },
+  ];
+  vi.mocked(crmContactsApi.list).mockResolvedValue(response([{ ...person, roles }]));
+  await setup();
+  expect(page.find('article').text()).toContain('老板');
+  await button('编辑关系').trigger('click');
+  await flushPromises();
+  await button('店长').trigger('click');
+  await field('依据 / 原因', '已核实');
+  await button('保存').trigger('click');
+  await flushPromises();
+  expect(vi.mocked(crmContactsApi.update).mock.calls[0][2]).toMatchObject({
+    role: '老板',
+    roles: [roles[1]],
+    revision: 1,
+    personRevision: 1,
+  });
+});
+
+it('拜访内只能用字典，按点击顺序提交两个角色', async () => {
+  await setup({ visitId: '300' });
+  await button('新增联系人').trigger('click');
+  await flushPromises();
+  expect(button('添加')).toBeUndefined();
+  await field('姓名 / 称呼', '小李');
+  await field('电话', '13800000002');
+  await button('店长').trigger('click');
+  await button('老板').trigger('click');
+  await button('保存').trigger('click');
+  await flushPromises();
+  expect(vi.mocked(crmContactsApi.create).mock.calls[0][1]).toMatchObject({
+    role: '店长',
+    roles: [
+      { code: 'D_MANAGER', name: '店长' },
+      { code: 'D_OWNER', name: '老板' },
+    ],
+  });
 });

@@ -101,7 +101,7 @@ test('inline receptionist creation stays in place, preserves draft, selects resu
  a.ready.value=true;a.storeId.value='store';a.captureId.value='visit';a.note.value='已写好的沟通内容';a.outcome.value='CONTACTED';a.fieldwork.value=valid();a.dictionaries.value=[...dictionaries,{code:'STORE_CONTACT_ROLE',options:roles}]
  const props={inVisit:true,roles:a.contactRoles.value,storeId:'store',get open(){return a.sheet.value==='contact'}}
  const c=run(component.split('<script setup lang="uts">')[1].split('</script>')[0],
-   'contactName,contactRole,contactError,contactBusy,chooseRole,addContact,close',
+   'contactName,contactRole,selectedRoles,contactError,contactBusy,chooseRole,addContact,close',
    {...ctx,exports:{},onMounted:()=>{},onUnmounted:()=>{},defineProps:()=>props,defineEmits:()=> (event,value)=>{
      if(event==='cancel') a.closeSheet()
      if(event==='saving') a.contactBusy.value=value
@@ -110,16 +110,20 @@ test('inline receptionist creation stays in place, preserves draft, selects resu
  a.openPeople();assert.equal(a.sheet.value,'people');a.manageContacts();assert.equal(a.sheet.value,'contact')
  await c.addContact();assert.match(c.contactError.value,/姓名/);c.contactName.value='未保存称呼'
  await c.addContact();assert.match(c.contactError.value,/角色/);c.close();assert.equal(a.sheet.value,'people');a.manageContacts();assert.equal(c.contactName.value,'未保存称呼')
- const buttons=()=>renderRoles({rolesToShow:roles,inVisit:true,contactRole:c.contactRole.value,contactBusy:c.contactBusy.value,chooseRole:c.chooseRole},[]).children[0].children
+ const buttons=()=>renderRoles({rolesToShow:roles,inVisit:true,selectedRoles:c.selectedRoles.value,contactBusy:c.contactBusy.value,chooseRole:c.chooseRole},[]).children[0].children
  for (const [index,role] of roles.entries()) {
    if (index > 0) { a.openPeople(); a.manageContacts() }
    c.contactName.value='接待人'+index
    buttons()[(index+1)%roles.length].props.onClick()
    buttons()[index].props.onClick()
+   assert.equal(c.selectedRoles.value.length,2)
+   buttons()[(index+1)%roles.length].props.onClick()
    assert.deepEqual(buttons().map(b=>b.children),roles.map(r=>(r.code===role.code?'✓ ':'')+r.name))
+   buttons()[(index+1)%roles.length].props.onClick()
    const pending=c.addContact();await c.addContact();c.close()
    assert.equal(requests.length,index+1);assert.equal(a.contactBusy.value,true);assert.equal(a.sheet.value,'contact')
    assert.equal(requests[index][2].role,role.name)
+   assert.deepEqual(plain(requests[index][2].roles),[role,roles[(index+1)%roles.length]].map(r=>({code:'D_'+r.code,name:r.name})))
    finish(object({data:{id:'person-'+index,name:c.contactName.value,role:role.name}}));await pending
    assert.equal(a.selected.value.at(-1),'person-'+index);assert.equal(a.sheet.value,'');assert.equal(a.contactBusy.value,false)
  }
@@ -146,7 +150,7 @@ test('detail contact sheet keeps typed values on a rejected save and submits opt
  await a.addContact();assert.equal(a.contactError.value,'保存失败');assert.equal(a.contactName.value,' 小张 ')
  assert.equal(events.filter(([event])=>event==='saved').length,0)
  await a.addContact()
- assert.deepEqual(plain(writes[1]),['/crm/stores/s1/contacts','POST',{name:'小张',role:'区域经理',primary:true,phone:'010-12345678',wechatHint:'张经理'}])
+ assert.deepEqual(plain(writes[1]),['/crm/stores/s1/contacts','POST',{name:'小张',role:'区域经理',roles:[{code:null,name:'区域经理'}],primary:true,phone:'010-12345678',wechatHint:'张经理'}])
  assert.equal(events.filter(([event])=>event==='saved').length,1)
 })
 

@@ -5,12 +5,16 @@
       <view class="cv-section-title"><text class="cv-heading">{{ inVisit ? '新增接待人' : '新增联系人' }}</text><button class="cv-remove" :disabled="contactBusy" aria-label="关闭" @click="close">×</button></view>
       <scroll-view class="cv-sheet-scroll" direction="vertical">
         <text class="cv-label">姓名或称呼 <text class="cv-required">*</text></text><input class="cv-input" ref="nameInput" @input="editContactName" @blur="blurContactName" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="100" placeholder="如张店长、前台小李" :disabled="contactBusy" />
-        <text class="cv-label cv-input-label">门店角色 <text class="cv-required">*</text></text>
+        <text class="cv-label cv-input-label">门店角色（可多选，首项供旧版显示） <text class="cv-required">*</text></text>
         <view class="cv-role-options">
-          <button v-for="role in rolesToShow" :key="role.code" :class="contactRole == role.name ? 'cv-role-button cv-chip-selected' : 'cv-role-button'" hover-class="sw-pressed" :disabled="contactBusy" @click="chooseRole(role.name)">{{ contactRole == role.name ? '✓ ' : '' }}{{ role.name }}</button>
+          <button v-for="role in rolesToShow" :key="role.code" :class="selectedRoles.includes(role.name) ? 'cv-role-button cv-chip-selected' : 'cv-role-button'" hover-class="sw-pressed" :disabled="contactBusy" @click="chooseRole(role.name)">{{ selectedRoles.includes(role.name) ? '✓ ' : '' }}{{ role.name }}</button>
           <button v-if="!inVisit && rolesToShow.length > 0" class="cv-role-button" :disabled="contactBusy" @click="customRole = true">自填</button>
         </view>
         <input v-if="!inVisit && (customRole || rolesToShow.length == 0)" class="cv-input" v-model="contactRole" maxlength="50" placeholder="填写门店角色" @focus="customRole = true" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" :disabled="contactBusy" />
+        <button v-if="!inVisit && contactRole.trim().length > 0" class="cv-role-button" :disabled="contactBusy" @click="addCustomRole">添加角色</button>
+        <view class="cv-role-options">
+          <button v-for="value in selectedRoles" :key="value" class="cv-role-button cv-chip-selected" :disabled="contactBusy" @click="chooseRole(value)">{{ value }} ×</button>
+        </view>
         <text class="cv-label cv-input-label">电话 <text class="cv-small">选填</text></text><input class="cv-input" ref="phoneInput" @input="editContactPhone" @blur="blurContactPhone" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" type="tel" maxlength="32" placeholder="填写电话号码" :disabled="contactBusy" />
         <button class="cv-more" :disabled="contactBusy" @click="more = !more">{{ more ? '收起更多信息' : '更多信息' }}</button>
         <view v-if="more">
@@ -28,6 +32,7 @@ import { VisitOption } from '../../services/visit-fieldwork.uts'
 const props = defineProps<{ storeId: string, open: boolean, inVisit: boolean, roles?: VisitOption[] }>()
 const emit = defineEmits<{ (event: 'saved', person: CrmContact): void; (event: 'cancel'): void; (event: 'saving', busy: boolean): void }>()
 const contactName = ref(''); const contactPhone = ref(''); const contactWechat = ref(''); const contactRole = ref('')
+const selectedRoles = ref<string[]>([])
 const more = ref(false); const customRole = ref(false); const initialWechat = ref('')
 const primary = ref(false); const contactError = ref(''); const contactBusy = ref(false); const keyboardHeight = ref(0)
 const nameInput = ref<UniElement | null>(null); const phoneInput = ref<UniElement | null>(null); const wechatInput = ref<UniElement | null>(null)
@@ -40,7 +45,7 @@ async function loadDetailRoles(): Promise<void> {
   try {
     const data = crmObject(await crmCall('/business-settings/dictionaries/effective?dictionaryCode=STORE_CONTACT_ROLE'))
     const items = data.getArray<UTSJSONObject>('items') ?? [] as UTSJSONObject[]
-    if (active) detailRoles.value = items.map((item: UTSJSONObject): VisitOption => ({ code: item.getString('dictionaryItemCode') ?? '', name: item.getString('dictionaryItemName') ?? '' } as VisitOption))
+    if (active) detailRoles.value = items.filter((item: UTSJSONObject): boolean => item.getBoolean('enabled') != false && item.getString('canonicalItemCode') == null).map((item: UTSJSONObject): VisitOption => ({ code: item.getString('dictionaryItemCode') ?? '', name: item.getString('dictionaryItemName') ?? '' } as VisitOption))
   } catch (e) { if (active) contactError.value = '角色选项加载失败，可以手动填写' }
 }
 onMounted(() => { loadDetailRoles() })
@@ -61,7 +66,18 @@ function editContactWechat(event: UniInputEvent): void { contactWechat.value = e
 function blurContactWechat(event: UniInputBlurEvent): void { contactWechat.value = event.detail.value }
 watch(more, () => { initialWechat.value = contactWechat.value })
 function changePrimary(event: UniSwitchChangeEvent): void { primary.value = event.detail.value }
-function chooseRole(name: string): void { if (!contactBusy.value) { customRole.value = false; contactRole.value = name; contactError.value = '' } }
+function chooseRole(name: string): void {
+  if (contactBusy.value) return
+  const index = selectedRoles.value.indexOf(name)
+  if (index >= 0) selectedRoles.value.splice(index, 1)
+  else selectedRoles.value.push(name)
+  contactError.value = ''
+}
+function addCustomRole(): void {
+  const name = contactRole.value.trim()
+  if (!props.inVisit && name.length > 0 && !selectedRoles.value.includes(name)) chooseRole(name)
+  contactRole.value = ''
+}
 function onSheetKeyboard(event: UniInputKeyboardHeightChangeEvent): void { keyboardHeight.value = Math.max(0, event.detail.height) }
 function close(): void {
   if (contactBusy.value) return
@@ -70,18 +86,25 @@ function close(): void {
 }
 async function addContact(): Promise<void> {
   if (!props.open || contactBusy.value) return
-  const name = contactName.value.trim(); const role = contactRole.value.trim()
+  const name = contactName.value.trim()
   if (name.length == 0) { contactError.value = '请填写姓名或称呼'; return }
-  if (role.length == 0 || (props.inVisit && !rolesToShow.value.some((item: VisitOption): boolean => item.name == role))) { contactError.value = '请选择门店角色'; return }
+  if (!props.inVisit) addCustomRole()
+  const roles: UTSJSONObject[] = []
+  for (const value of selectedRoles.value) {
+    const option = rolesToShow.value.find((item: VisitOption): boolean => item.name == value)
+    if (option == null && props.inVisit) { contactError.value = '请重新选择门店角色'; return }
+    roles.push({ code: option == null ? null : 'D_' + option.code.toUpperCase(), name: value } as UTSJSONObject)
+  }
+  if (roles.length == 0) { contactError.value = '请选择门店角色'; return }
   const account = crmOwner(); const store = props.storeId
   const phone = contactPhone.value.trim(); const wechat = contactWechat.value.trim()
   contactBusy.value = true; contactError.value = ''; emit('saving', true)
   try {
-    const result = await crmMutation('/crm/stores/' + encodeURIComponent(store) + '/contacts', 'POST', { name: name, role: role, primary: primary.value, phone: phone.length > 0 ? phone : null, wechatHint: wechat.length > 0 ? wechat : null } as UTSJSONObject)
+    const result = await crmMutation('/crm/stores/' + encodeURIComponent(store) + '/contacts', 'POST', { name: name, role: selectedRoles.value[0], roles: roles, primary: primary.value, phone: phone.length > 0 ? phone : null, wechatHint: wechat.length > 0 ? wechat : null } as UTSJSONObject)
     if (!active || account != crmOwner() || store != props.storeId) return
     const person = crmContact(crmObject(result))
     if (person.id.length == 0) throw new Error('联系人保存结果不完整，请返回刷新')
-    contactName.value = ''; contactRole.value = ''; contactPhone.value = ''; contactWechat.value = ''; initialWechat.value = ''; more.value = false; customRole.value = false; primary.value = false
+    contactName.value = ''; contactRole.value = ''; selectedRoles.value = []; contactPhone.value = ''; contactWechat.value = ''; initialWechat.value = ''; more.value = false; customRole.value = false; primary.value = false
     emit('saved', person)
   } catch (e) { if (active && account == crmOwner()) contactError.value = crmMessage(e) }
   finally { contactBusy.value = false; if (active) emit('saving', false) }

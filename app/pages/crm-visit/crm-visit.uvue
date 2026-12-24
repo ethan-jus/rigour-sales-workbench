@@ -143,7 +143,7 @@
           <text class="cv-muted">选择本次实际接待人员，可多选</text>
           <input v-if="offlineMode && selected.length == 0" v-model="offlineName" class="cv-input" placeholder="可直接填写现场接待人姓名" :maxlength="64" @blur="saveDraft" />
           <text v-if="!offlineMode && contacts.length == 0" class="cv-muted cv-loading">暂无接待人，请先新增</text>
-          <button v-for="person in contacts" :key="person.id" :class="selected.includes(person.id) ? 'cv-person cv-person-selected' : 'cv-person'" hover-class="sw-pressed" :disabled="busy || person.status != 'ACTIVE'" @click="toggle(person.id)">{{ selected.includes(person.id) ? '✓  ' : '' }}{{ person.name }} · {{ person.role }}</button>
+          <button v-for="person in contacts" :key="person.id" :class="selected.includes(person.id) ? 'cv-person cv-person-selected' : 'cv-person'" hover-class="sw-pressed" :disabled="busy || person.status != 'ACTIVE'" @click="toggle(person.id)">{{ selected.includes(person.id) ? '✓  ' : '' }}{{ person.name }} · {{ person.roleText ?? person.role }}</button>
           <button v-if="!offlineMode" class="cv-text-action" :disabled="busy" @click="manageContacts">＋ 新增接待人</button>
           <button class="cv-complete cv-contact-save" :disabled="busy || (selected.length == 0 && (!offlineMode || offlineName.trim().length == 0))" @click="closeSheet">确定</button>
         </template>
@@ -269,7 +269,7 @@ const inputWarning = computed((): string => {
 const selectedPeople = computed((): string => {
   if (offlineMode.value && selected.value.length == 0 && offlineName.value.trim().length > 0) return offlineName.value.trim()
   if (submitted.value) return receptionText.value.length > 0 ? receptionText.value : '未关联联系人'
-  const names = contacts.value.filter((c: CrmContact): boolean => selected.value.includes(c.id)).map((c: CrmContact): string => c.name + ' · ' + c.role).join('、')
+  const names = contacts.value.filter((c: CrmContact): boolean => selected.value.includes(c.id)).map((c: CrmContact): string => c.name + ' · ' + (c.roleText ?? c.role)).join('、')
   return names.length > 0 ? names : '选择接待人'
 })
 const minimumRecordingSeconds = ref(0)
@@ -625,7 +625,7 @@ async function reload(): Promise<void> {
     ])
     if (!current()) return
     reviewReason.value = crmVisitReason(visit?.reviewReason ?? '')
-    contacts.value = people; selected.value = reception.map((c: CrmContact): string => c.id); receptionText.value = reception.map((c: CrmContact): string => c.name + '（' + c.role + '）').join('、')
+    contacts.value = people; selected.value = reception.map((c: CrmContact): string => c.id); receptionText.value = reception.map((c: CrmContact): string => c.name + '（' + (c.roleText ?? c.role) + '）').join('、')
     outcome.value = detail.getString('contactOutcome') ?? ''
     dictionaries.value = form!.dictionaries; syncStatus.value = form!.syncStatus
     const activeLocal = localVisit(captureId.value)
@@ -644,7 +644,7 @@ async function reload(): Promise<void> {
       selected.value = fieldwork.value.contactIds
       outcome.value = fieldwork.value.contactOutcome
       contacts.value = (accepted!.getArray<UTSJSONObject>('contacts') ?? [] as UTSJSONObject[]).map((row: UTSJSONObject): CrmContact => crmContact(row))
-      receptionText.value = contacts.value.map((c: CrmContact): string => c.name + ' · ' + c.role).join('、')
+      receptionText.value = contacts.value.map((c: CrmContact): string => c.name + ' · ' + (c.roleText ?? c.role)).join('、')
       const name = (draft.getString('offlineReceptionName') ?? '').trim()
       if (submitted.value && outcome.value == 'CONTACTED' && contacts.value.length == 0 && name.length > 0) {
         receptionText.value = name

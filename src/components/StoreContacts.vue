@@ -6,6 +6,8 @@ import { crmCustomersApi, type CrmCustomer } from '@/api/core/crm-customers';
 import { createIdempotencyKey } from '@/utils/id';
 import { normalizeError } from '@/api/core/error';
 
+import type { ContactRole } from '@/api/core/crm-contacts';
+
 const props = withDefaults(
   defineProps<{ storeId: string; visitId?: string; submitted?: boolean; editable?: boolean }>(),
   { visitId: '', editable: true },
@@ -77,6 +79,53 @@ async function load() {
     if (version === generation) loading.value = false;
   }
 }
+const roleOptions = ref<ContactRole[]>([]);
+const selectedNames = ref<string[]>([]);
+function contactRoles(person: StoreContact): ContactRole[] {
+  return person.roles?.length ? person.roles : [{ name: person.role }];
+}
+function roleText(person: StoreContact) {
+  return contactRoles(person)
+    .map((item) => item.name)
+    .join(' · ');
+}
+let roleRequest = 0;
+async function loadRoles() {
+  const request = ++roleRequest;
+  roleOptions.value = [];
+  try {
+    const data = (await crmContactsApi.roleOptions()).data;
+    if (request === roleRequest)
+      roleOptions.value = data.items
+        .filter((item) => item.enabled !== false && !item.canonicalItemCode)
+        .map((item) => ({
+          code: 'D_' + item.dictionaryItemCode.toUpperCase(),
+          name: item.dictionaryItemName,
+        }));
+  } catch {
+    // Keep historical values editable when the dictionary is unavailable.
+  }
+}
+function changeRoleStatus() {
+  const person = current.value;
+  if (!person) return;
+  // Do not silently restore a former employee's secondary duties.
+  selectedNames.value =
+    status.value === 'ACTIVE' && person.status === 'LEFT'
+      ? []
+      : contactRoles(person).map((item) => item.name);
+  role.value = '';
+}
+function selectedRoles() {
+  const old = current.value ? contactRoles(current.value) : [];
+  if (status.value === 'LEFT') return old;
+  const names = [...new Set(selectedNames.value.map((value) => value.trim()).filter(Boolean))];
+  return names.map(
+    (name) =>
+      old.find((item) => item.name === name) ??
+      roleOptions.value.find((item) => item.name === name) ?? { name },
+  );
+}
 function open(
   mode: string,
   person: StoreContact | null = null,
@@ -85,7 +134,9 @@ function open(
   current.value = person;
   method.value = channel;
   name.value = person?.name ?? '';
-  role.value = person?.role ?? '';
+  role.value = '';
+  selectedNames.value = person ? contactRoles(person).map((item) => item.name) : [];
+  if (['create', 'edit', 'link'].includes(mode)) void loadRoles();
   primary.value = person?.primary ?? false;
   status.value = person?.status ?? 'ACTIVE';
   phone.value = '';
@@ -102,11 +153,24 @@ function open(
   history.value = [];
   dialog.value = mode;
 }
+function toggleRole(value: string) {
+  if (busy.value || status.value === 'LEFT') return;
+  selectedNames.value = selectedNames.value.includes(value)
+    ? selectedNames.value.filter((item) => item !== value)
+    : [...selectedNames.value, value];
+}
+function addRole() {
+  const value = role.value.trim();
+  if (!props.visitId && value && !selectedNames.value.includes(value)) toggleRole(value);
+  role.value = '';
+}
 async function save() {
+  addRole();
+  const roles = selectedRoles();
   if (busy.value) return;
   if (
     ['create', 'edit', 'link'].includes(dialog.value) &&
-    (!role.value.trim() || (dialog.value !== 'link' && !name.value.trim()))
+    (!roles.length || (dialog.value !== 'link' && !name.value.trim()))
   ) {
     showToast('请填写姓名或称呼与门店角色');
     return;
@@ -126,7 +190,8 @@ async function save() {
     if (dialog.value === 'create') {
       const body = {
         name: name.value.trim(),
-        role: role.value.trim(),
+        role: roles[0].name,
+        roles,
         primary: primary.value,
         phone: phone.value.trim(),
         wechatHint: wechat.value.trim(),
@@ -138,7 +203,8 @@ async function save() {
     } else if (dialog.value === 'edit' && person) {
       const body = {
         name: name.value.trim(),
-        role: role.value.trim(),
+        role: roles[0].name,
+        roles,
         primary: status.value === 'ACTIVE' && primary.value,
         status: status.value,
         reason: reason.value.trim(),
@@ -176,7 +242,8 @@ async function save() {
       const body = {
         sourceStoreId: sourceId.value,
         contactId: sourceContact.value,
-        role: role.value.trim(),
+        role: roles[0].name,
+        roles,
         primary: primary.value,
         reason: reason.value.trim(),
       };
@@ -237,7 +304,17 @@ async function showHistory(person: StoreContact) {
     showToast(normalizeError(e).message);
   }
 }
-watch(() => [props.storeId, props.visitId], load, { immediate: true });
+watch(
+  () => [props.storeId, props.visitId],
+  () => {
+    dialog.value = '';
+    current.value = null;
+    requests.clear();
+    snapshots.value = [];
+    load();
+  },
+  { immediate: true },
+);
 defineExpose({ saveReception, changed });
 </script>
 
@@ -256,7 +333,9 @@ defineExpose({ saveReception, changed });
     <template v-else>
       <p v-if="!contacts.length" class="contacts-help">暂无联系人</p>
       <p v-if="submitted && visitId" class="contacts-help">
-        本次接待：{{ snapshots.map((c) => `${c.name}（${c.role}）`).join('、') || '未关联联系人' }}
+        本次接待：{{
+          snapshots.map((c) => `${c.name}（${roleText(c)}）`).join('、') || '未关联联系人'
+        }}
       </p>
       <van-checkbox-group v-if="visitId && !submitted" v-model="selected">
         <van-checkbox
@@ -264,12 +343,14 @@ defineExpose({ saveReception, changed });
           :key="person.id"
           :name="person.id"
           class="contact-select"
-          >{{ person.name }} · {{ person.role }}</van-checkbox
+          >{{ person.name }} · {{ roleText(person) }}</van-checkbox
         >
       </van-checkbox-group>
       <article v-for="person in contacts" :key="person.id" class="contact-row">
         <strong>{{ person.name }}</strong
-        ><span> · {{ person.role }}</span>
+        ><van-tag v-for="item in contactRoles(person)" :key="item.name" plain>{{
+          item.name
+        }}</van-tag>
         <van-tag v-if="person.primary" plain type="primary">主要联系人</van-tag
         ><van-tag v-if="person.status === 'LEFT'" plain>已离职 / 关系失效</van-tag>
         <div v-for="channel in person.methods" :key="channel.id" class="contact-method">
@@ -347,7 +428,7 @@ defineExpose({ saveReception, changed });
               :key="item.id"
               :name="item.id"
               class="contact-select"
-              >{{ item.name }} · {{ item.role }}</van-radio
+              >{{ item.name }} · {{ roleText(item) }}</van-radio
             ></van-radio-group
           >
         </template>
@@ -358,14 +439,44 @@ defineExpose({ saveReception, changed });
           required
           maxlength="100"
         />
-        <van-field
-          v-if="['create', 'edit', 'link'].includes(dialog)"
-          v-model="role"
-          label="本店角色"
-          required
-          maxlength="50"
-          placeholder="例如：老板、店长、前台"
-        />
+        <template v-if="['create', 'edit', 'link'].includes(dialog)">
+          <van-cell title="本店角色（可多选，首项供旧版显示）" />
+          <van-space wrap class="role-options">
+            <van-button
+              v-for="item in roleOptions"
+              :key="item.name"
+              size="small"
+              :type="selectedNames.includes(item.name) ? 'primary' : 'default'"
+              :disabled="busy || status === 'LEFT'"
+              @click="toggleRole(item.name)"
+              >{{ item.name }}</van-button
+            >
+            <van-tag
+              v-for="item in selectedNames"
+              :key="'selected-' + item"
+              type="primary"
+              size="large"
+              :closeable="!busy && status !== 'LEFT'"
+              @close="toggleRole(item)"
+              >{{ item }}</van-tag
+            >
+          </van-space>
+          <van-field
+            v-if="!visitId"
+            v-model="role"
+            label="本店角色"
+            maxlength="50"
+            :disabled="busy || status === 'LEFT'"
+            placeholder="自填一个角色"
+          >
+            <template #button
+              ><van-button size="small" :disabled="busy || status === 'LEFT'" @click="addRole"
+                >添加</van-button
+              ></template
+            >
+          </van-field>
+          <van-cell v-else-if="!roleOptions.length" title="未加载到角色选项，可关闭后重试" />
+        </template>
         <van-field
           v-if="dialog === 'create'"
           v-model="phone"
@@ -385,7 +496,7 @@ defineExpose({ saveReception, changed });
           <van-checkbox v-model="primary">设为本店主要联系人</van-checkbox>
         </div>
         <div v-if="dialog === 'edit'" class="editor-options">
-          <van-radio-group v-model="status" direction="horizontal"
+          <van-radio-group v-model="status" @change="changeRoleStatus" direction="horizontal"
             ><van-radio name="ACTIVE">在职 / 有效</van-radio
             ><van-radio name="LEFT">离职 / 关系失效</van-radio></van-radio-group
           >
@@ -445,6 +556,9 @@ defineExpose({ saveReception, changed });
 </template>
 
 <style scoped>
+.role-options {
+  padding: 8px 16px;
+}
 .contacts {
   padding: 16px;
   background: var(--van-background-2);

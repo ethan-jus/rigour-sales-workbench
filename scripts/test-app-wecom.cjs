@@ -49,3 +49,21 @@ test('manual WeChat hints do not create an official WeCom badge; phone and WeCom
 test('account changes discard a delayed WeCom response instead of displaying another user data',async()=>{
   const f=fixture();let resolve;f.respond(()=>new Promise(r=>{resolve=r}));const request=f.api.wecomSummary();await Promise.resolve();f.session.userId='other';resolve({data:stats});await assert.rejects(request,/账号已变更/)
 })
+
+test('old snapshots keep the entire text and new roles stay scoped to the displayed store',async()=>{
+  const f=fixture()
+  const roles=[{code:'D_OWNER',name:'老板'},{code:'D_MANAGER',name:'店长'}]
+  const legacy=f.crm.crmContact(object({role:'老板、采购'}))
+  assert.equal(legacy.roleText,'老板、采购')
+  assert.equal(legacy.roles.length,1)
+  assert.equal(f.crm.crmContact(object({role:'老板',roles})).roleText,'老板 · 店长')
+  f.respond(()=>({data:{total:1,items:[{id:'1',stores:[{name:'甲',role:'老板',roles},{name:'乙',role:'前台'}]}]}}))
+  assert.equal((await f.api.wecomPeople(false)).items[0].storeNames,'甲（老板 · 店长）、乙（前台）')
+  let attempts=0
+  f.respond(()=>{if(attempts++===0)throw Error('offline');return {data:{}}})
+  const send=items=>f.crm.crmMutation('/crm/stores/1/contacts','POST',{role:items[0].name,roles:items})
+  await assert.rejects(send(roles),/offline/)
+  await send(roles)
+  assert.equal(f.requests[1].body.requestId,f.requests[2].body.requestId)
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests[2].body.roles)),roles)
+})

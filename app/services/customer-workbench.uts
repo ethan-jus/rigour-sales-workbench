@@ -1,12 +1,12 @@
-import { crmCall, crmObject, crmDisplayRead, crmValidateCount, crmValidatePage, crmTime, crmClaimMessage, crmPoolReviewAt, crmVisitStatus, crmStorePhase, CrmStore } from './crm.uts'
+import { crmRoleText, crmCall, crmObject, crmDisplayRead, crmValidateCount, crmValidatePage, crmTime, crmClaimMessage, crmPoolReviewAt, crmVisitStatus, crmStorePhase, CrmStore } from './crm.uts'
 import { readCustomerSnapshot } from './customer-cache.uts'
 import { workbenchMoney, requestWorkbench } from './workbench.uts'
 
 export type CustomerRow = { distanceText: string, nearLongitude: number | null, nearLatitude: number | null, nearCoordinateSystem: string, id: string, name: string, address: string, relation: string, tag: string, meta: string, deadline: string, poolReviewAt: number, blocked: string, claimLabel: string, revision: number, source: string }
 export type CustomerPage = { total: number, items: CustomerRow[], cursor: string }
 export type CustomerMetric = { key: string, title: string, value: string }
-export type CustomerContactStore = { id: string, name: string, role: string }
-export type CustomerPerson = { id: string, name: string, role: string, storeId: string, storeName: string, stores: CustomerContactStore[] }
+export type CustomerContactStore = { id: string, name: string, roleText: string }
+export type CustomerPerson = { id: string, name: string, roleText: string, storeId: string, storeName: string, stores: CustomerContactStore[] }
 export type CustomerPeople = { total: number, items: CustomerPerson[], cursor: string }
 export type CustomerOrder = { id: string, time: string, amount: string }
 export type CustomerOrders = { total: number, amount: string, items: CustomerOrder[], cursor: string }
@@ -97,7 +97,7 @@ export async function customerPeople(newly: boolean, from: string, to: string, k
   const rows = data['items'] as UTSJSONObject[]
   return { total: data.getNumber('total') ?? 0, items: rows.map((row: UTSJSONObject): CustomerPerson => {
     const stores = (row['stores'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
-    return { id: row.getString('id') ?? '', name: row.getString('name') ?? '', role: row.getString('role') ?? '', storeId: row.getString('storeId') ?? '', storeName: row.getString('storeName') ?? '', stores: stores.map((s: UTSJSONObject): CustomerContactStore => ({ id: s.getString('id') ?? '', name: s.getString('name') ?? '', role: s.getString('role') ?? '' } as CustomerContactStore)) } as CustomerPerson
+    return { id: row.getString('id') ?? '', name: row.getString('name') ?? '', roleText: crmRoleText(row), storeId: row.getString('storeId') ?? '', storeName: row.getString('storeName') ?? '', stores: stores.map((s: UTSJSONObject): CustomerContactStore => ({ id: s.getString('id') ?? '', name: s.getString('name') ?? '', roleText: crmRoleText(s) } as CustomerContactStore)) } as CustomerPerson
   }), cursor: data.getString('nextCursor') ?? '' } as CustomerPeople
 }
 export async function customerOrders(store: string, cursor: string = ''): Promise<CustomerOrders> {

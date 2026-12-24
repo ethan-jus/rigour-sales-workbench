@@ -10,10 +10,15 @@ export interface ContactMethod {
   verifiedBy: string | null;
   revision: number;
 }
+export interface ContactRole {
+  code?: string | null;
+  name: string;
+}
 export interface StoreContact {
   id: string;
   name: string;
   role: string;
+  roles?: ContactRole[];
   primary: boolean;
   status: 'ACTIVE' | 'LEFT';
   revision: number;
@@ -29,6 +34,15 @@ export interface StoreContact {
 }
 const path = (store: string) => `/crm/stores/${encodeURIComponent(store)}`;
 export const crmContactsApi = {
+  roleOptions: () =>
+    apiClient.get<{
+      items: {
+        dictionaryItemName: string;
+        dictionaryItemCode: string;
+        enabled?: boolean;
+        canonicalItemCode?: string | null;
+      }[];
+    }>('/business-settings/dictionaries/effective?dictionaryCode=STORE_CONTACT_ROLE'),
   list: (store: string) => apiClient.get<StoreContact[]>(`${path(store)}/contacts`),
   create: (
     store: string,
@@ -36,6 +50,7 @@ export const crmContactsApi = {
       requestId: string;
       name: string;
       role: string;
+      roles?: ContactRole[];
       primary: boolean;
       phone: string;
       wechatHint: string;
@@ -50,6 +65,7 @@ export const crmContactsApi = {
       personRevision: number;
       name: string;
       role: string;
+      roles?: ContactRole[];
       primary: boolean;
       status: string;
       reason: string;
@@ -63,6 +79,7 @@ export const crmContactsApi = {
       sourceStoreId: string;
       contactId: string;
       role: string;
+      roles?: ContactRole[];
       primary: boolean;
       reason: string;
     },

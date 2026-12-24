@@ -9,7 +9,8 @@ import { readCustomerSnapshot, refreshCustomerSnapshot, invalidateCustomerCache 
 export type CrmStore = { id: string, name: string, address: string, displayAddress: string, cooldown: string, publicPhone: string, revision: number, ownerEmployeeId: string, ownershipId: string, pool: string, phase: string, deadline: string, businessStatus: string, claimBlocked: string, lastVisit: string, lastSubmittedVisit: string, lastSubmittedVisitStatus: string, lastOrder: string, holdReason: string, longitude: number | null, latitude: number | null, coordinateSystem: string, storeType: string | null }
 export type CrmMethod = { id: string, type: string, value: string, status: string, revision: number }
 export type CrmWecomRelation = { employeeId: string, employeeName: string, status: string, addedAt: string }
-export type CrmContact = { id: string, name: string, role: string, primary: boolean, status: string, revision: number, personRevision: number, methods: CrmMethod[], wecomRelations: CrmWecomRelation[], wecom: boolean, hasPhone: boolean, relationText: string }
+export type CrmRole = { code: string | null, name: string }
+export type CrmContact = { id: string, name: string, role: string, roles?: CrmRole[], roleText?: string, primary: boolean, status: string, revision: number, personRevision: number, methods: CrmMethod[], wecomRelations: CrmWecomRelation[], wecom: boolean, hasPhone: boolean, relationText: string }
 export type CrmPage = { items: CrmStore[], total: number, cursor: string }
 export type CrmVisit = { visitId: string, captureId: string, storeId: string, ownershipId: string }
 export type CrmVisitLocation = { gps?: boolean, conflict?: boolean, owner: string, requestedAt: number, observedAt: number, receivedAt: number, location: UTSJSONObject }
@@ -90,12 +91,24 @@ export async function crmPublicAreas(): Promise<CrmArea[]> {
 export function crmStore(row: UTSJSONObject): CrmStore {
   return { id: row.getString('id') ?? '', name: row.getString('name') ?? '', address: row.getString('address') ?? '', displayAddress: crmDisplayAddress(row), cooldown: row.getString('cooldownUntil') ?? '', publicPhone: row.getString('publicPhone') ?? '', revision: row.getNumber('revision') ?? 0, ownerEmployeeId: row.getString('ownerEmployeeId') ?? '', ownershipId: row.getString('currentOwnershipId') ?? '', pool: row.getString('poolType') ?? '', phase: row.getString('phase') ?? '', deadline: row.getString('deadlineAt') ?? '', businessStatus: row.getString('businessStatus') ?? '', claimBlocked: row.getString('claimBlockedReason') ?? '', lastVisit: row.getString('lastVisitAt') ?? '', lastSubmittedVisit: row.getString('lastSubmittedVisitAt') ?? '', lastSubmittedVisitStatus: row.getString('lastSubmittedVisitStatus') ?? '', lastOrder: row.getString('lastOrderAt') ?? '', holdReason: row.getString('holdReason') ?? '', longitude: row.getNumber('longitude'), latitude: row.getNumber('latitude'), coordinateSystem: row.getString('coordinateSystem') ?? '', storeType: row.getString('storeTypeCode') } as CrmStore
 }
+export function crmRoles(row: UTSJSONObject): CrmRole[] {
+  const items = (row['roles'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
+  const roles = items.map((item: UTSJSONObject): CrmRole => ({
+    code: item.getString('code'), name: item.getString('name') ?? ''
+  } as CrmRole))
+  const first = row.getString('role') ?? ''
+  if (roles.length == 0 && first.length > 0) roles.push({ code: null, name: first } as CrmRole)
+  return roles
+}
+export function crmRoleText(row: UTSJSONObject): string {
+  return crmRoles(row).map((item: CrmRole): string => item.name).join(' · ')
+}
 export function crmContact(row: UTSJSONObject): CrmContact {
   const methods = (row['methods'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
   const rawRelations = (row['wecomRelations'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
   const relations = rawRelations.map((r: UTSJSONObject): CrmWecomRelation => ({ employeeId: r.getString('employeeId') ?? '', employeeName: r.getString('employeeName') ?? '', status: r.getString('status') ?? '', addedAt: r.getString('addedAt') ?? '' } as CrmWecomRelation)).filter((r: CrmWecomRelation): boolean => r.status == 'ACTIVE')
   const hasPhone = methods.some((m: UTSJSONObject): boolean => m.getString('type') == 'PHONE' && m.getString('status') != 'INVALID' && (m.getString('value') ?? '').length > 0)
-  return { wecomRelations: relations, wecom: relations.length > 0, hasPhone: hasPhone, relationText: relations.map((r: CrmWecomRelation): string => r.employeeName + ' · ' + r.addedAt.substring(0, 10)).join('；'), id: row.getString('id') ?? '', name: row.getString('name') ?? '', role: row.getString('role') ?? '', primary: row.getBoolean('primary') ?? false, status: row.getString('status') ?? '', revision: row.getNumber('revision') ?? 0, personRevision: row.getNumber('personRevision') ?? 0, methods: methods.map((m: UTSJSONObject): CrmMethod => ({ id: m.getString('id') ?? '', type: m.getString('type') ?? '', value: m.getString('value') ?? '', status: m.getString('status') ?? '', revision: m.getNumber('revision') ?? 0 } as CrmMethod)) } as CrmContact
+  return { roles: crmRoles(row), roleText: crmRoleText(row), wecomRelations: relations, wecom: relations.length > 0, hasPhone: hasPhone, relationText: relations.map((r: CrmWecomRelation): string => r.employeeName + ' · ' + r.addedAt.substring(0, 10)).join('；'), id: row.getString('id') ?? '', name: row.getString('name') ?? '', role: row.getString('role') ?? '', primary: row.getBoolean('primary') ?? false, status: row.getString('status') ?? '', revision: row.getNumber('revision') ?? 0, personRevision: row.getNumber('personRevision') ?? 0, methods: methods.map((m: UTSJSONObject): CrmMethod => ({ id: m.getString('id') ?? '', type: m.getString('type') ?? '', value: m.getString('value') ?? '', status: m.getString('status') ?? '', revision: m.getNumber('revision') ?? 0 } as CrmMethod)) } as CrmContact
 }
 function crmListPath(view: string, keyword: string, cursor: string, filters: string): string {
   return '/crm/stores?view=' + view + '&size=20&keyword=' + encodeURIComponent(keyword) + (cursor.length > 0 ? '&cursor=' + cursor : '') + filters

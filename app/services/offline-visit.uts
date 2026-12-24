@@ -29,7 +29,7 @@ export function cacheVisitKit(store: CrmStore, profile: UTSJSONObject, people: C
   if (day == null || day.status != 'ACTIVE' || !session.authenticated || store.pool != 'PRIVATE' || store.ownershipId.length == 0) return
   profile['storeRevision'] = store.revision; profile['businessStatus'] = store.businessStatus
   const contacts = people.filter((p: CrmContact): boolean => p.status == 'ACTIVE').map((p: CrmContact): CrmContact => ({
-    id:p.id, name:p.name, role:p.role, primary:p.primary, status:p.status, revision:p.revision, personRevision:p.personRevision,
+    id:p.id, name:p.name, role:p.role, roles:p.roles, roleText:p.roleText, primary:p.primary, status:p.status, revision:p.revision, personRevision:p.personRevision,
     methods:[], wecomRelations:[], wecom:false, hasPhone:false, relationText:''
   } as CrmContact))
   const kit = { store: store.id, ownership: store.ownershipId, name: store.name, address: store.displayAddress, day: day.id,
