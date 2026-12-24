@@ -2,7 +2,7 @@ import { apiClient } from './client';
 
 export interface ContactMethod {
   id: string;
-  type: 'PHONE' | 'WECHAT_HINT';
+  type: 'PHONE' | 'WECHAT_HINT' | 'EMAIL';
   value: string;
   status: 'PENDING' | 'VERIFIED' | 'INVALID';
   verificationMethod: string | null;
@@ -43,7 +43,7 @@ export const crmContactsApi = {
         canonicalItemCode?: string | null;
       }[];
     }>('/business-settings/dictionaries/effective?dictionaryCode=STORE_CONTACT_ROLE'),
-  list: (store: string) => apiClient.get<StoreContact[]>(`${path(store)}/contacts`),
+  list: (store: string) => apiClient.get<StoreContact[]>(`${path(store)}/contacts?includeEmail=true`),
   create: (
     store: string,
     command: {
@@ -54,8 +54,9 @@ export const crmContactsApi = {
       primary: boolean;
       phone: string;
       wechatHint: string;
+      email?: string;
     },
-  ) => apiClient.post<StoreContact>(`${path(store)}/contacts`, command),
+  ) => apiClient.post<StoreContact>(`${path(store)}/contacts?includeEmail=true`, command),
   update: (
     store: string,
     contact: string,
@@ -71,7 +72,7 @@ export const crmContactsApi = {
       reason: string;
     },
   ) =>
-    apiClient.put<StoreContact>(`${path(store)}/contacts/${encodeURIComponent(contact)}`, command),
+    apiClient.put<StoreContact>(`${path(store)}/contacts/${encodeURIComponent(contact)}?includeEmail=true`, command),
   link: (
     store: string,
     command: {
@@ -83,14 +84,14 @@ export const crmContactsApi = {
       primary: boolean;
       reason: string;
     },
-  ) => apiClient.post<StoreContact>(`${path(store)}/contacts/link`, command),
+  ) => apiClient.post<StoreContact>(`${path(store)}/contacts/link?includeEmail=true`, command),
   addMethod: (
     store: string,
     contact: string,
     command: { requestId: string; type: string; value: string; reason: string },
   ) =>
     apiClient.post<StoreContact>(
-      `${path(store)}/contacts/${encodeURIComponent(contact)}/methods`,
+      `${path(store)}/contacts/${encodeURIComponent(contact)}/methods?includeEmail=true`,
       command,
     ),
   verify: (
@@ -106,22 +107,22 @@ export const crmContactsApi = {
     },
   ) =>
     apiClient.put<StoreContact>(
-      `${path(store)}/contacts/${encodeURIComponent(contact)}/methods/${encodeURIComponent(method)}/verification`,
+      `${path(store)}/contacts/${encodeURIComponent(contact)}/methods/${encodeURIComponent(method)}/verification?includeEmail=true`,
       command,
     ),
   reception: (store: string, visit: string) =>
-    apiClient.get<StoreContact[]>(`${path(store)}/visits/${encodeURIComponent(visit)}/contacts`),
+    apiClient.get<StoreContact[]>(`${path(store)}/visits/${encodeURIComponent(visit)}/contacts?includeEmail=true`),
   saveReception: (
     store: string,
     visit: string,
     command: { requestId: string; contactIds: string[] },
   ) =>
     apiClient.put<StoreContact[]>(
-      `${path(store)}/visits/${encodeURIComponent(visit)}/contacts`,
+      `${path(store)}/visits/${encodeURIComponent(visit)}/contacts?includeEmail=true`,
       command,
     ),
   changes: (store: string, contact: string) =>
     apiClient.get<{ id: string; operation: string; reason: string; occurredAt: string }[]>(
-      `${path(store)}/contacts/${encodeURIComponent(contact)}/changes`,
+      `${path(store)}/contacts/${encodeURIComponent(contact)}/changes?includeEmail=true`,
     ),
 };

@@ -92,7 +92,7 @@ it('无留资允许保存空接待人；重试复用原请求标识', async () =
   expect(calls[0][2].contactIds).toEqual([]);
   expect(calls[1][2].requestId).toBe(calls[0][2].requestId);
 });
-it('创建需电话，网络重试不重复建联系人，手填微信仅作为线索', async () => {
+it('创建无电话或邮箱时拦截，网络重试不重复建联系人，手填微信仅作为线索', async () => {
   await setup();
   await button('新增联系人').trigger('click');
   await flushPromises();
@@ -181,4 +181,31 @@ it('拜访内只能用字典，按点击顺序提交两个角色', async () => {
       { code: 'D_OWNER', name: '老板' },
     ],
   });
+});
+
+it('邮箱可以单独留资，非法邮箱不发送', async () => {
+  await setup();
+  await button('新增联系人').trigger('click');
+  await flushPromises();
+  await field('姓名 / 称呼', '小李');
+  await field('本店角色', '前台');
+  await field('邮箱', 'a@b.c;d@e.f');
+  await button('保存').trigger('click');
+  expect(crmContactsApi.create).not.toHaveBeenCalled();
+  await field('邮箱', ' Li+1@example.com ');
+  await button('保存').trigger('click');
+  await flushPromises();
+  expect(vi.mocked(crmContactsApi.create).mock.calls[0][1]).toMatchObject({ email: 'Li+1@example.com' });
+});
+it('邮箱只显示失效和恢复，无拨号和电话确认', async () => {
+  vi.mocked(crmContactsApi.list).mockResolvedValue(response([{ ...person, methods: [
+    { ...person.methods[0], type: 'EMAIL', value: 'A@example.com', status: 'INVALID' },
+  ] }]));
+  await setup();
+  expect(page.text()).toContain('邮箱 A@example.com');
+  expect(button('核验')).toBeUndefined();
+  await button('恢复待核实').trigger('click');
+  await flushPromises();
+  expect(page.text()).not.toContain('已拨通');
+  expect(page.text()).not.toContain('已确认可用');
 });

@@ -19,8 +19,9 @@
             <button class="small-button" :disabled="busy" @click="addRole">添加</button>
           </view><view class="switch-row"><text class="body">本店主要联系人</text><switch :checked="primary" @change="changePrimary" /></view></template>
         <template v-if="mode == 'edit'"><view class="switch-row"><text class="body">已离职 / 本店关系失效</text><switch :checked="status == 'LEFT'" @change="changeStatus" /></view><text class="body">姓名与联系方式由关联门店共用，角色及离职状态仅影响本店。</text></template>
-        <template v-if="mode == 'method'"><view class="tabs"><button :class="methodType == 'PHONE' ? 'tab active' : 'tab'" @click="methodType = 'PHONE'">电话</button><button :class="methodType == 'WECHAT_HINT' ? 'tab active' : 'tab'" @click="methodType = 'WECHAT_HINT'">微信线索</button></view><text class="label">联系方式 *</text><input class="field" v-model="methodValue" /></template>
-        <template v-if="mode == 'verify'"><text class="body">{{ currentMethod?.value }}</text><view class="tabs"><button :class="methodStatus == 'VERIFIED' ? 'tab active' : 'tab'" @click="methodStatus = 'VERIFIED'">已确认</button><button :class="methodStatus == 'INVALID' ? 'tab active' : 'tab'" @click="methodStatus = 'INVALID'">失效</button><button :class="methodStatus == 'PENDING' ? 'tab active' : 'tab'" @click="methodStatus = 'PENDING'">待核实</button></view><view v-if="methodStatus == 'VERIFIED'" class="tabs"><button :class="verification == 'PHONE_CALL' ? 'tab active' : 'tab'" @click="verification = 'PHONE_CALL'">已拨通</button><button :class="verification == 'ON_SITE' ? 'tab active' : 'tab'" @click="verification = 'ON_SITE'">现场确认</button></view></template>
+        <template v-if="mode == 'method'"><view class="tabs"><button :class="methodType == 'PHONE' ? 'tab active' : 'tab'" @click="methodType = 'PHONE'">电话</button><button :class="methodType == 'WECHAT_HINT' ? 'tab active' : 'tab'" @click="methodType = 'WECHAT_HINT'">微信线索</button><button :class="methodType == 'EMAIL' ? 'tab active' : 'tab'" @click="methodType = 'EMAIL'">邮箱</button></view><text class="label">联系方式 *</text><input class="field" v-model="methodValue" maxlength="-1" /></template>
+        <template v-if="mode == 'verify'"><text class="body">{{ currentMethod?.value }}</text><view class="tabs"><button v-if="currentMethod?.type == 'PHONE'" :class="methodStatus == 'VERIFIED' ? 'tab active' : 'tab'" @click="methodStatus = 'VERIFIED'">已确认</button><button :class="methodStatus == 'INVALID' ? 'tab active' : 'tab'" @click="methodStatus = 'INVALID'">失效</button><button :class="methodStatus == 'PENDING' ? 'tab active' : 'tab'" @click="methodStatus = 'PENDING'">待核实</button></view><view v-if="currentMethod?.type == 'PHONE' && methodStatus == 'VERIFIED'" class="tabs"><button :class="verification == 'PHONE_CALL' ? 'tab active' : 'tab'" @click="verification = 'PHONE_CALL'">已拨通</button><button :class="verification == 'ON_SITE' ? 'tab active' : 'tab'" @click="verification = 'ON_SITE'">现场确认</button></view></template>
+        <text v-if="(mode == 'method' && methodType == 'EMAIL') || (mode == 'verify' && currentMethod?.type == 'EMAIL')" class="body">邮箱由本人关联的门店共享，仅有权人员可见。更换请先新增，再将旧邮箱标为失效。</text>
         <template v-if="mode != 'history'"><text class="label">核验依据或变更原因 *</text><textarea class="textarea" v-model="reason" maxlength="500" /></template>
         <template v-if="mode == 'history'"><text v-for="(item, index) in history" :key="index" class="body">{{ item }}</text></template>
         <button v-else class="primary" :disabled="busy" @click="save">{{ busy ? '保存中…' : '保存' }}</button><button class="secondary" :disabled="busy" @click="closeEditor">关闭</button>
@@ -30,7 +31,7 @@
 </template>
 <script setup lang="uts">
 import { session } from '../../services/session.uts'
-import { crmList, crmDetail, crmContacts, crmMutation, crmCall, crmObject, crmTime, crmMessage, crmOwner, CrmStore, CrmRole, CrmContact, CrmMethod } from '../../services/crm.uts'
+import { crmEmailError, crmList, crmDetail, crmContacts, crmMutation, crmCall, crmObject, crmTime, crmMessage, crmOwner, CrmStore, CrmRole, CrmContact, CrmMethod } from '../../services/crm.uts'
 const editorOnly = ref(false); const requestedEditor = ref(''); const requestedContact = ref(''); const requestedMethod = ref(''); const profileName = ref(''); const profileAddress = ref(''); const profilePhone = ref('')
 const storeId = ref('')
 const store = ref<CrmStore | null>(null); const contacts = ref<CrmContact[]>([]); const loading = ref(false); const busy = ref(false); const error = ref('')
@@ -52,7 +53,7 @@ function addRole(): void {
 }
 const methodType = ref('PHONE'); const methodValue = ref(''); const methodStatus = ref('VERIFIED'); const verification = ref('PHONE_CALL')
 const sourceKeyword = ref(''); const sourceId = ref(''); const sourceContact = ref(''); const sourceStores = ref<CrmStore[]>([]); const sourcePeople = ref<CrmContact[]>([]); const history = ref<string[]>([])
-const editorTitle = computed((): string => mode.value == 'profile' ? '编辑客户资料' : mode.value == 'release' ? '释放客户' : mode.value == 'business' ? '维护经营状态' : mode.value == 'edit' ? '编辑联系人关系' : mode.value == 'method' ? '补充联系方式' : mode.value == 'verify' ? '核验电话' : mode.value == 'link' ? '关联已有联系人' : '变更记录')
+const editorTitle = computed((): string => mode.value == 'profile' ? '编辑客户资料' : mode.value == 'release' ? '释放客户' : mode.value == 'business' ? '维护经营状态' : mode.value == 'edit' ? '编辑联系人关系' : mode.value == 'method' ? '补充联系方式' : mode.value == 'verify' ? '维护联系方式状态' : mode.value == 'link' ? '关联已有联系人' : '变更记录')
 function businessLabel(code: string): string { return code == 'OPEN' ? '正常营业' : code == 'TEMP_CLOSED' ? '暂停营业' : code == 'CLOSED' ? '已停业' : '待核实' }
 watch(error, (message: string) => { if (message.length > 0) { scrollTarget.value = ''; nextTick(() => { scrollTarget.value = 'crm-error' }) } })
 let generation = 0; let owner = ''; let sourceSearch = 0; let pageVisible = false
@@ -100,7 +101,7 @@ function edit(next: string, person: CrmContact | null, channel: CrmMethod | null
   scrollTarget.value = ''; nextTick(() => { scrollTarget.value = 'contact-editor' });
   sourceSearch++; sourceKeyword.value = ''; current.value = person; currentMethod.value = channel; mode.value = next; name.value = person?.name ?? ''; role.value = ''; selectedRoles.value = person == null ? [] as CrmRole[] : person.roles?.slice() ?? [{ code: null, name: person.role } as CrmRole]; primary.value = person?.primary ?? false; status.value = person?.status ?? 'ACTIVE'
   if (next == 'edit' || next == 'link') loadRoleOptions()
-  reason.value = ''; methodValue.value = ''; methodType.value = 'PHONE'; methodStatus.value = 'VERIFIED'; verification.value = 'PHONE_CALL'; sourceId.value = ''; sourceContact.value = ''; sourceStores.value = []; sourcePeople.value = []; history.value = []
+  reason.value = ''; methodValue.value = ''; methodType.value = 'PHONE'; methodStatus.value = channel?.type == 'EMAIL' ? (channel?.status == 'INVALID' ? 'PENDING' : 'INVALID') : 'VERIFIED'; verification.value = 'PHONE_CALL'; sourceId.value = ''; sourceContact.value = ''; sourceStores.value = []; sourcePeople.value = []; history.value = []
 }
 function editBusiness(): void { edit('business', null, null); businessStatus.value = store.value?.businessStatus == 'TEMP_CLOSED' ? 'TEMP_CLOSED' : 'OPEN' }
 async function saveBusiness(): Promise<void> {
@@ -155,9 +156,17 @@ async function save(): Promise<void> {
   const base = '/crm/stores/' + storeId.value + '/contacts'; const person = current.value
   try {
     if (mode.value == 'edit' && person != null) await crmMutation(base + '/' + person.id, 'PUT', { name: name.value.trim(), role: roles[0].name, roles: roles, primary: status.value == 'ACTIVE' && primary.value, status: status.value, revision: person.revision, personRevision: person.personRevision, reason: reason.value.trim() } as UTSJSONObject)
-    else if (mode.value == 'method' && person != null) await crmMutation(base + '/' + person.id + '/methods', 'POST', { type: methodType.value, value: methodValue.value.trim(), reason: reason.value.trim() } as UTSJSONObject)
-    else if (mode.value == 'verify' && person != null && currentMethod.value != null) await crmMutation(base + '/' + person.id + '/methods/' + currentMethod.value!.id + '/verification', 'PUT', { revision: currentMethod.value!.revision, status: methodStatus.value, verificationMethod: verification.value, reason: reason.value.trim() } as UTSJSONObject)
-    else if (mode.value == 'link') { if (sourceContact.value.length == 0) throw new Error('请选择来源门店及联系人'); await crmMutation(base + '/link', 'POST', { sourceStoreId: sourceId.value, contactId: sourceContact.value, role: roles[0].name, roles: roles, primary: primary.value, reason: reason.value.trim() } as UTSJSONObject) }
+    else if (mode.value == 'method' && person != null) {
+      if (methodType.value == 'EMAIL') {
+        const issue = crmEmailError(methodValue.value)
+        if (issue.length > 0) throw new Error(issue)
+      }
+      await crmMutation(base + '/' + person.id + '/methods', 'POST', { type: methodType.value, value: methodValue.value.trim(), reason: reason.value.trim() } as UTSJSONObject)
+    } else if (mode.value == 'verify' && person != null && currentMethod.value != null) {
+      const isPhone = currentMethod.value!.type == 'PHONE'
+      if (!isPhone && (currentMethod.value!.type != 'EMAIL' || methodStatus.value == 'VERIFIED')) throw new Error('该联系方式不支持电话核验')
+      await crmMutation(base + '/' + person.id + '/methods/' + currentMethod.value!.id + '/verification', 'PUT', { revision: currentMethod.value!.revision, status: methodStatus.value, verificationMethod: isPhone && methodStatus.value == 'VERIFIED' ? verification.value : '', reason: reason.value.trim() } as UTSJSONObject)
+    } else if (mode.value == 'link') { if (sourceContact.value.length == 0) throw new Error('请选择来源门店及联系人'); await crmMutation(base + '/link', 'POST', { sourceStoreId: sourceId.value, contactId: sourceContact.value, role: roles[0].name, roles: roles, primary: primary.value, reason: reason.value.trim() } as UTSJSONObject) }
     else throw new Error('联系人状态已变更，请返回刷新')
     if (!editorCurrent(version)) return
     mode.value = ''; uni.showToast({ title: '联系人已保存', icon: 'none' }); if (editorOnly.value) uni.navigateBack(); else await reload()
@@ -185,7 +194,7 @@ async function showHistory(person: CrmContact): Promise<void> {
   } catch (e) { if (editorCurrent(version) && mode.value == 'history' && current.value?.id == person.id) error.value = crmMessage(e) }
 }
 onLoad((options) => { storeId.value = options['store'] ?? ''; if (options['editor'] == 'create') { uni.redirectTo({ url: '/pages/customer-detail/customer-detail?id=' + encodeURIComponent(storeId.value) + '&source=MINE&addContact=true' }); return }; if ((options['editor'] ?? '').length == 0) { uni.redirectTo({ url: storeId.value.length > 0 ? '/pages/customer-detail/customer-detail?id=' + storeId.value + '&source=MINE' : '/pages/customer-list/customer-list?kind=MINE' }); return }; requestedEditor.value = options['editor'] ?? ''; editorOnly.value = requestedEditor.value.length > 0; requestedContact.value = options['contact'] ?? ''; requestedMethod.value = options['method'] ?? ''; if (editorOnly.value) uni.setNavigationBarTitle({ title: requestedEditor.value == 'release' ? '释放客户' : requestedEditor.value == 'profile' ? '编辑客户' : requestedEditor.value == 'business' ? '经营状态' : '联系人' }) })
-async function showPage(): Promise<void> { const next = crmOwner(); if (next != owner) { owner = next; generation++; store.value = null; contacts.value = []; mode.value = '' }; await reload(); if (editorOnly.value && store.value != null && error.value.length == 0) { const person = contacts.value.find((p: CrmContact): boolean => p.id == requestedContact.value) ?? null; const channel = person?.methods.find((m: CrmMethod): boolean => m.id == requestedMethod.value) ?? null; if ((['edit', 'method', 'verify', 'history'].includes(requestedEditor.value) && person == null) || (requestedEditor.value == 'verify' && channel == null)) { mode.value = ''; error.value = '联系人或联系方式已变更，请返回刷新'; return }; if (requestedEditor.value == 'business') editBusiness(); else if (requestedEditor.value == 'history' && person != null) await showHistory(person); else { edit(requestedEditor.value, person, channel); profileName.value = store.value!.name; profileAddress.value = store.value!.address; profilePhone.value = store.value!.publicPhone } } }
+async function showPage(): Promise<void> { const next = crmOwner(); if (next != owner) { owner = next; generation++; store.value = null; contacts.value = []; mode.value = '' }; await reload(); if (editorOnly.value && store.value != null && error.value.length == 0) { const person = contacts.value.find((p: CrmContact): boolean => p.id == requestedContact.value) ?? null; const channel = person?.methods.find((m: CrmMethod): boolean => m.id == requestedMethod.value) ?? null; if ((['edit', 'method', 'verify', 'history'].includes(requestedEditor.value) && person == null) || (requestedEditor.value == 'verify' && (channel == null || (channel.type != 'PHONE' && channel.type != 'EMAIL')))) { mode.value = ''; error.value = '联系人或联系方式已变更，请返回刷新'; return }; if (requestedEditor.value == 'business') editBusiness(); else if (requestedEditor.value == 'history' && person != null) await showHistory(person); else { edit(requestedEditor.value, person, channel); profileName.value = store.value!.name; profileAddress.value = store.value!.address; profilePhone.value = store.value!.publicPhone } } }
 onShow(() => { pageVisible = true; showPage() })
 onHide(() => { pageVisible = false; generation++ })
 onUnload(() => { pageVisible = false; generation++ })

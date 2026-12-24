@@ -136,21 +136,25 @@ test('detail contact sheet keeps typed values on a rejected save and submits opt
  const source=page.split('<script setup lang="uts">')[1].split('</script>')[0]
  let mounted, attempt=0
  const events=[],writes=[]
- const crm={crmOwner:()=> 'test-owner',crmMessage:e=>e.message,crmObject:r=>r.getJSON('data'),
+ const crm={crmEmailError:load('app/services/crm.uts').crmEmailError,crmOwner:()=> 'test-owner',crmMessage:e=>e.message,crmObject:r=>r.getJSON('data'),
    crmCall:async path=>{assert.match(path,/dictionaryCode=STORE_CONTACT_ROLE$/);return object({data:{items:[{dictionaryItemCode:'MANAGER',dictionaryItemName:'店长'}]}})},
    crmContact:row=>({id:row.getString('id')}),
    crmMutation:async(...args)=>{writes.push(args);if(++attempt===1)throw new Error('保存失败');return object({data:{id:'new-contact'}})}}
  const ctx={exports:{},require:()=>crm,defineProps:()=>({inVisit:false,storeId:'s1',open:true}),defineEmits:()=> (...args)=>events.push(args),
    onMounted:f=>mounted=f,onUnmounted:()=>{},watch:()=>{},ref:value=>({value}),computed:f=>({get value(){return f()}})}
- const compiled=ts.transpileModule(source+'\nexports.api={rolesToShow,contactName,contactRole,contactPhone,contactWechat,primary,contactError,addContact};',
+ const compiled=ts.transpileModule(source+'\nexports.api={rolesToShow,contactName,contactRole,contactPhone,contactWechat,contactEmail,primary,contactError,addContact};',
    {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText
  vm.runInNewContext(compiled,ctx);mounted();await new Promise(setImmediate)
  const a=ctx.exports.api;assert.equal(a.rolesToShow.value[0].name,'店长')
  a.contactName.value=' 小张 ';a.contactRole.value='区域经理';a.contactPhone.value=' 010-12345678 ';a.contactWechat.value=' 张经理 ';a.primary.value=true
+ a.contactEmail.value='bad@example.com;other@example.com'
+ await a.addContact();assert.match(a.contactError.value,/邮箱/);assert.equal(writes.length,0)
+ a.contactEmail.value=' Test+1@example.com '
  await a.addContact();assert.equal(a.contactError.value,'保存失败');assert.equal(a.contactName.value,' 小张 ')
  assert.equal(events.filter(([event])=>event==='saved').length,0)
  await a.addContact()
- assert.deepEqual(plain(writes[1]),['/crm/stores/s1/contacts','POST',{name:'小张',role:'区域经理',roles:[{code:null,name:'区域经理'}],primary:true,phone:'010-12345678',wechatHint:'张经理'}])
+ assert.deepEqual(plain(writes[1]),['/crm/stores/s1/contacts','POST',{name:'小张',role:'区域经理',roles:[{code:null,name:'区域经理'}],primary:true,phone:'010-12345678',wechatHint:'张经理',email:'Test+1@example.com'}])
+ assert.deepEqual(plain(writes[0]),plain(writes[1]));assert.equal(a.contactEmail.value,'')
  assert.equal(events.filter(([event])=>event==='saved').length,1)
 })
 
@@ -168,4 +172,14 @@ test('communicated visits require a written outcome regardless of audio; no-cont
  assert.equal(form.visitServerFieldError('请填写本次沟通要点').field,'communication-note')
  d.contactOutcome='OTHER_NO_CONTACT';d.noContactReason='BUSY'
  assert.deepEqual(plain(form.validateVisitFieldwork(d,dictionaries,1,1,'')),[])
+})
+
+test('email capability is scoped to store contacts and binding, never counts as phone or wecom',()=>{
+ const crm=load('app/services/crm.uts')
+ for (const path of ['/crm/stores/1/contacts','/crm/stores/1/visits/2/contacts','/crm/stores/1/contacts/3/methods/4/verification','/crm/wecom/contacts/5/bind'])
+   assert.equal(crm.crmContactPath(path),path+'?includeEmail=true')
+ assert.equal(crm.crmContactPath('/crm/stores/1'),'/crm/stores/1')
+ const person=crm.crmContact(object({methods:[{type:'EMAIL',value:'A@example.com'},{type:'OTHER'}]}))
+ assert.equal(person.methods[0].type,'EMAIL');assert.equal(person.methods[1].type,'UNKNOWN')
+ assert.equal(person.hasPhone,false);assert.equal(person.wecom,false)
 })

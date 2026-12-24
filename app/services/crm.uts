@@ -21,11 +21,29 @@ let mutationOwner = ''
 export function crmOwner(): string { return session.authenticated ? session.tenantId + ':' + session.userId + ':' + session.revision.toString() + ':' + session.permissions.slice().sort().join(',') : '' }
 export function crmId(): string { return 'crm-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 12) }
 export function crmToday(): string { const d = new Date(Date.now() + 8 * 3600000); return d.getUTCFullYear().toString() + '-' + (d.getUTCMonth() + 1).toString().padStart(2, '0') + '-' + d.getUTCDate().toString().padStart(2, '0') }
+export function crmEmailError(raw: string): string {
+  const value = raw.trim()
+  if (value.length > 200) return '邮箱不能超过200字符'
+  const parts = value.split('@')
+  if (parts.length != 2 || parts[0].length > 64 || /[\x00-\x1f\x7f]/.test(raw) ||
+      !/^[A-Za-z0-9_+%-]+(?:[.][A-Za-z0-9_+%-]+)*$/.test(parts[0]) ||
+      !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:[.][A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/.test(parts[1]))
+    return '请填写单个有效的英文邮箱，如 name+tag@example.com'
+  return ''
+}
+
+export function crmContactPath(path: string): string {
+  if ((path.startsWith('/crm/stores/') && path.includes('/contacts')) ||
+      (path.startsWith('/crm/wecom/contacts/') && path.endsWith('/bind')))
+    return path + (path.includes('?') ? '&' : '?') + 'includeEmail=true'
+  return path
+}
+
 export function crmCall(path: string, method: string = 'GET', body: UTSJSONObject | null = null): Promise<UTSJSONObject> {
   return new Promise<UTSJSONObject>((resolve, reject) => {
     const owner = crmOwner()
     if (owner.length == 0) { reject(new Error('请先登录公司账号')); return }
-    requestApi(path, method, body, (result) => { if (owner != crmOwner()) { reject(new Error('账号已变更')); return }; resolve(result) }, (message) => reject(new Error(message)))
+    requestApi(crmContactPath(path), method, body, (result) => { if (owner != crmOwner()) { reject(new Error('账号已变更')); return }; resolve(result) }, (message) => reject(new Error(message)))
   })
 }
 export function crmObject(response: UTSJSONObject): UTSJSONObject {
@@ -103,12 +121,16 @@ export function crmRoles(row: UTSJSONObject): CrmRole[] {
 export function crmRoleText(row: UTSJSONObject): string {
   return crmRoles(row).map((item: CrmRole): string => item.name).join(' · ')
 }
+function crmMethodType(row: UTSJSONObject): string {
+  const type = row.getString('type') ?? ''
+  return type == 'PHONE' || type == 'EMAIL' || type == 'WECHAT_HINT' ? type : 'UNKNOWN'
+}
 export function crmContact(row: UTSJSONObject): CrmContact {
   const methods = (row['methods'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
   const rawRelations = (row['wecomRelations'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
   const relations = rawRelations.map((r: UTSJSONObject): CrmWecomRelation => ({ employeeId: r.getString('employeeId') ?? '', employeeName: r.getString('employeeName') ?? '', status: r.getString('status') ?? '', addedAt: r.getString('addedAt') ?? '' } as CrmWecomRelation)).filter((r: CrmWecomRelation): boolean => r.status == 'ACTIVE')
   const hasPhone = methods.some((m: UTSJSONObject): boolean => m.getString('type') == 'PHONE' && m.getString('status') != 'INVALID' && (m.getString('value') ?? '').length > 0)
-  return { roles: crmRoles(row), roleText: crmRoleText(row), wecomRelations: relations, wecom: relations.length > 0, hasPhone: hasPhone, relationText: relations.map((r: CrmWecomRelation): string => r.employeeName + ' · ' + r.addedAt.substring(0, 10)).join('；'), id: row.getString('id') ?? '', name: row.getString('name') ?? '', role: row.getString('role') ?? '', primary: row.getBoolean('primary') ?? false, status: row.getString('status') ?? '', revision: row.getNumber('revision') ?? 0, personRevision: row.getNumber('personRevision') ?? 0, methods: methods.map((m: UTSJSONObject): CrmMethod => ({ id: m.getString('id') ?? '', type: m.getString('type') ?? '', value: m.getString('value') ?? '', status: m.getString('status') ?? '', revision: m.getNumber('revision') ?? 0 } as CrmMethod)) } as CrmContact
+  return { roles: crmRoles(row), roleText: crmRoleText(row), wecomRelations: relations, wecom: relations.length > 0, hasPhone: hasPhone, relationText: relations.map((r: CrmWecomRelation): string => r.employeeName + ' · ' + r.addedAt.substring(0, 10)).join('；'), id: row.getString('id') ?? '', name: row.getString('name') ?? '', role: row.getString('role') ?? '', primary: row.getBoolean('primary') ?? false, status: row.getString('status') ?? '', revision: row.getNumber('revision') ?? 0, personRevision: row.getNumber('personRevision') ?? 0, methods: methods.map((m: UTSJSONObject): CrmMethod => ({ id: m.getString('id') ?? '', type: crmMethodType(m), value: m.getString('value') ?? '', status: m.getString('status') ?? '', revision: m.getNumber('revision') ?? 0 } as CrmMethod)) } as CrmContact
 }
 function crmListPath(view: string, keyword: string, cursor: string, filters: string): string {
   return '/crm/stores?view=' + view + '&size=20&keyword=' + encodeURIComponent(keyword) + (cursor.length > 0 ? '&cursor=' + cursor : '') + filters

@@ -24,7 +24,7 @@ const dialogTitles: Record<string, string> = {
   create: '新增联系人',
   edit: '编辑联系人与门店关系',
   method: '补充联系方式',
-  verify: '核验电话',
+  verify: '维护联系方式状态',
   link: '关联已有联系人',
   history: '变更记录',
 };
@@ -140,11 +140,12 @@ function open(
   primary.value = person?.primary ?? false;
   status.value = person?.status ?? 'ACTIVE';
   phone.value = '';
+  email.value = ''
   wechat.value = '';
   reason.value = '';
   methodValue.value = '';
   methodType.value = 'PHONE';
-  methodStatus.value = 'VERIFIED';
+  methodStatus.value = channel?.type === 'EMAIL' ? (channel.status === 'INVALID' ? 'PENDING' : 'INVALID') : 'VERIFIED';
   verification.value = 'PHONE_CALL';
   sourceId.value = '';
   sourceContact.value = '';
@@ -164,6 +165,18 @@ function addRole() {
   if (!props.visitId && value && !selectedNames.value.includes(value)) toggleRole(value);
   role.value = '';
 }
+const email = ref('')
+function emailError(raw: string): string {
+  const text = raw.trim()
+  if (text.length > 200) return '邮箱不能超过200字符'
+  const [local, domain, ...extra] = text.split('@')
+  if (!local || local.length > 64 || !domain || extra.length ||
+    Array.from(raw).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ||
+    !/^[a-zA-Z0-9_+%-]+(?:[.][a-zA-Z0-9_+%-]+)*$/.test(local) ||
+    !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:[.][a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/.test(domain))
+    return '请填写单个有效的英文邮箱，如 name+tag@example.com'
+  return ''
+}
 async function save() {
   if (busy.value) return;
   addRole();
@@ -175,9 +188,17 @@ async function save() {
     showToast('请填写姓名或称呼与门店角色');
     return;
   }
-  if (dialog.value === 'create' && !phone.value.trim()) {
-    showToast('正式联系人需提供电话；未留资可直接记录拜访');
+  if (dialog.value === 'create' && !phone.value.trim() && !email.value.trim()) {
+    showToast('请提供电话或邮箱，未留资可直接记录拜访');
     return;
+  }
+  if (dialog.value === 'verify' && method.value?.type !== 'PHONE' &&
+      (method.value?.type !== 'EMAIL' || methodStatus.value === 'VERIFIED')) return
+  const emailIssue = dialog.value === 'create' && email.value.trim() ? emailError(email.value)
+    : dialog.value === 'method' && methodType.value === 'EMAIL' ? emailError(methodValue.value) : ''
+  if (emailIssue) {
+    showToast(emailIssue)
+    return
   }
   if (dialog.value !== 'create' && !reason.value.trim()) {
     showToast('请填写变更或核验依据');
@@ -195,6 +216,7 @@ async function save() {
         primary: primary.value,
         phone: phone.value.trim(),
         wechatHint: wechat.value.trim(),
+          ...(email.value.trim() ? { email: email.value.trim() } : {}),
       };
       await crmContactsApi.create(props.storeId, {
         ...body,
@@ -229,7 +251,7 @@ async function save() {
       const body = {
         revision: method.value.revision,
         status: methodStatus.value,
-        verificationMethod: verification.value,
+        verificationMethod: method.value.type === 'PHONE' && methodStatus.value === 'VERIFIED' ? verification.value : '',
         reason: reason.value.trim(),
       };
       await crmContactsApi.verify(props.storeId, person.id, method.value.id, {
@@ -355,17 +377,19 @@ defineExpose({ saveReception, changed });
         ><van-tag v-if="person.status === 'LEFT'" plain>已离职 / 关系失效</van-tag>
         <div v-for="channel in person.methods" :key="channel.id" class="contact-method">
           <span
-            >{{ channel.type === 'PHONE' ? '电话' : '微信线索' }} {{ channel.value
+            >{{ channel.type === 'PHONE' ? '电话' : channel.type === 'EMAIL' ? '邮箱' : channel.type === 'WECHAT_HINT' ? '微信线索' : '其他联系方式' }} {{ channel.value
             }}<small>{{
-              channel.status === 'VERIFIED'
+              channel.type === 'PHONE' && channel.status === 'VERIFIED'
                 ? '已核验'
                 : channel.status === 'INVALID'
                   ? '已失效'
                   : channel.type === 'PHONE'
                     ? '待核实'
-                    : '未确认建联'
+                    : channel.type === 'EMAIL' ? '待核实' : channel.type === 'WECHAT_HINT' ? '未确认建联' : '只读'
             }}</small></span
           >
+          <van-button v-if="editable && person.status === 'ACTIVE' && channel.type === 'EMAIL'"
+            size="small" @click="open('verify', person, channel)">{{ channel.status === 'INVALID' ? '恢复待核实' : '标记失效' }}</van-button>
           <van-button
             v-if="editable && person.status === 'ACTIVE' && channel.type === 'PHONE'"
             size="small"
@@ -481,10 +505,11 @@ defineExpose({ saveReception, changed });
           v-if="dialog === 'create'"
           v-model="phone"
           label="电话"
-          required
           type="tel"
           placeholder="手机或含区号的座机"
         />
+        <van-field v-if="dialog === 'create'" v-model="email" label="邮箱" placeholder="name@example.com" />
+        <p class="contacts-help" v-if="dialog === 'create' || (dialog === 'method' && methodType === 'EMAIL') || method?.type === 'EMAIL'">邮箱属于本人，其他关联门店的有权人员也能看到。更换时请先新增，再将旧邮箱标为失效。</p>
         <van-field
           v-if="dialog === 'create'"
           v-model="wechat"
@@ -508,21 +533,21 @@ defineExpose({ saveReception, changed });
           ><div class="editor-options">
             <van-radio-group v-model="methodType" direction="horizontal"
               ><van-radio name="PHONE">电话</van-radio
-              ><van-radio name="WECHAT_HINT">微信线索</van-radio></van-radio-group
+              ><van-radio name="EMAIL">邮箱</van-radio><van-radio name="WECHAT_HINT">微信线索</van-radio></van-radio-group
             >
           </div>
           <van-field v-model="methodValue" label="联系方式" required
         /></template>
         <template v-if="dialog === 'verify'"
-          ><p>{{ method?.value }}</p>
+          ><p class="contact-address">{{ method?.value }}</p>
           <div class="editor-options">
             <van-radio-group v-model="methodStatus" direction="horizontal"
-              ><van-radio name="VERIFIED">已确认可用</van-radio
+              ><van-radio v-if="method?.type === 'PHONE'" name="VERIFIED">已确认可用</van-radio
               ><van-radio name="INVALID">已失效</van-radio
               ><van-radio name="PENDING">待核实</van-radio></van-radio-group
             >
           </div>
-          <div v-if="methodStatus === 'VERIFIED'" class="editor-options">
+          <div v-if="method?.type === 'PHONE' && methodStatus === 'VERIFIED'" class="editor-options">
             <van-radio-group v-model="verification" direction="horizontal"
               ><van-radio name="PHONE_CALL">已拨通</van-radio
               ><van-radio name="ON_SITE">现场确认</van-radio></van-radio-group
@@ -626,4 +651,5 @@ defineExpose({ saveReception, changed });
 .editor-options :deep(.van-radio) {
   min-height: 44px;
 }
+.contact-method > span, .contact-address { min-width: 0; overflow-wrap: anywhere; }
 </style>

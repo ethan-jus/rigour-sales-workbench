@@ -18,6 +18,9 @@
         <text class="cv-label cv-input-label">电话 <text class="cv-small">选填</text></text><input class="cv-input" ref="phoneInput" @input="editContactPhone" @blur="blurContactPhone" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" type="tel" maxlength="32" placeholder="填写电话号码" :disabled="contactBusy" />
         <button class="cv-more" :disabled="contactBusy" @click="more = !more">{{ more ? '收起更多信息' : '更多信息' }}</button>
         <view v-if="more">
+          <text class="cv-label cv-input-label">邮箱 <text class="cv-small">选填</text></text>
+          <input class="cv-input" v-model="contactEmail" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="-1" placeholder="name@example.com" :disabled="contactBusy" />
+          <text class="cv-small">其他关联门店的有权人员也能看到此邮箱。</text>
           <text class="cv-label cv-input-label">微信线索 <text class="cv-small">选填</text></text><input class="cv-input" ref="wechatInput" :value="initialWechat" @input="editContactWechat" @blur="blurContactWechat" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="200" placeholder="微信号或其他线索" :disabled="contactBusy" />
           <view v-if="!inVisit" class="cv-primary-row"><text class="cv-label">本店主要联系人</text><switch :checked="primary" :disabled="contactBusy" @change="changePrimary" /></view>
         </view>
@@ -27,10 +30,11 @@
   </view>
 </template>
 <script setup lang="uts">
-import { crmCall, crmContact, crmMessage, crmMutation, crmObject, crmOwner, CrmContact } from '../../services/crm.uts'
+import { crmEmailError, crmCall, crmContact, crmMessage, crmMutation, crmObject, crmOwner, CrmContact } from '../../services/crm.uts'
 import { VisitOption } from '../../services/visit-fieldwork.uts'
 const props = defineProps<{ storeId: string, open: boolean, inVisit: boolean, roles?: VisitOption[] }>()
 const emit = defineEmits<{ (event: 'saved', person: CrmContact): void; (event: 'cancel'): void; (event: 'saving', busy: boolean): void }>()
+const contactEmail = ref('')
 const contactName = ref(''); const contactPhone = ref(''); const contactWechat = ref(''); const contactRole = ref('')
 const selectedRoles = ref<string[]>([])
 const more = ref(false); const customRole = ref(false); const initialWechat = ref('')
@@ -98,13 +102,20 @@ async function addContact(): Promise<void> {
   if (roles.length == 0) { contactError.value = '请选择门店角色'; return }
   const account = crmOwner(); const store = props.storeId
   const phone = contactPhone.value.trim(); const wechat = contactWechat.value.trim()
+  const email = contactEmail.value.trim()
+  if (email.length > 0) {
+    const issue = crmEmailError(contactEmail.value)
+    if (issue.length > 0) { contactError.value = issue; return }
+  }
   contactBusy.value = true; contactError.value = ''; emit('saving', true)
   try {
-    const result = await crmMutation('/crm/stores/' + encodeURIComponent(store) + '/contacts', 'POST', { name: name, role: selectedRoles.value[0], roles: roles, primary: primary.value, phone: phone.length > 0 ? phone : null, wechatHint: wechat.length > 0 ? wechat : null } as UTSJSONObject)
+    const command = { name: name, role: selectedRoles.value[0], roles: roles, primary: primary.value, phone: phone.length > 0 ? phone : null, wechatHint: wechat.length > 0 ? wechat : null } as UTSJSONObject
+    if (email.length > 0) command['email'] = email
+    const result = await crmMutation('/crm/stores/' + encodeURIComponent(store) + '/contacts', 'POST', command)
     if (!active || account != crmOwner() || store != props.storeId) return
     const person = crmContact(crmObject(result))
     if (person.id.length == 0) throw new Error('联系人保存结果不完整，请返回刷新')
-    contactName.value = ''; contactRole.value = ''; selectedRoles.value = []; contactPhone.value = ''; contactWechat.value = ''; initialWechat.value = ''; more.value = false; customRole.value = false; primary.value = false
+    contactEmail.value = ''; contactName.value = ''; contactRole.value = ''; selectedRoles.value = []; contactPhone.value = ''; contactWechat.value = ''; initialWechat.value = ''; more.value = false; customRole.value = false; primary.value = false
     emit('saved', person)
   } catch (e) { if (active && account == crmOwner()) contactError.value = crmMessage(e) }
   finally { contactBusy.value = false; if (active) emit('saving', false) }
