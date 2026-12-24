@@ -33,8 +33,7 @@ export function crmEmailError(raw: string): string {
 }
 
 export function crmContactPath(path: string): string {
-  if ((path.startsWith('/crm/stores/') && path.includes('/contacts')) ||
-      (path.startsWith('/crm/wecom/contacts/') && path.endsWith('/bind')))
+  if (path.startsWith('/crm/stores/') && path.includes('/contacts'))
     return path + (path.includes('?') ? '&' : '?') + 'includeEmail=true'
   return path
 }

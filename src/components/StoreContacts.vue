@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PersonLink from './PersonLink.vue';
 import { computed, ref, watch, onBeforeUnmount, onMounted, onDeactivated, onActivated } from 'vue';
 import { getActivePinia } from 'pinia';
 import { useAuthStore } from '@/stores/auth';
@@ -388,6 +389,7 @@ defineExpose({ saveReception, changed });
       <h3>{{ visitId ? '本次接待联系人' : '门店联系人' }}</h3>
       <van-button v-if="editable" size="small" @click="open('create')">新增联系人</van-button>
     </div>
+    <PersonLink v-if="editable && !submitted" :store-id="storeId" view="MINE" :contacts="contacts" @saved="load" />
     <p v-if="visitId" class="contacts-help">可多选；未取得联系方式时，在拜访纪要记录即可。</p>
     <van-loading v-if="loading">正在加载联系人</van-loading>
     <div v-else-if="error" role="alert">

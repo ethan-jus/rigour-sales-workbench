@@ -174,9 +174,9 @@ test('communicated visits require a written outcome regardless of audio; no-cont
  assert.deepEqual(plain(form.validateVisitFieldwork(d,dictionaries,1,1,'')),[])
 })
 
-test('email capability is scoped to store contacts and binding, never counts as phone or wecom',()=>{
+test('email capability is scoped to store contacts, never counts as phone or wecom',()=>{
  const crm=load('app/services/crm.uts')
- for (const path of ['/crm/stores/1/contacts','/crm/stores/1/visits/2/contacts','/crm/stores/1/contacts/3/methods/4/verification','/crm/wecom/contacts/5/bind'])
+ for (const path of ['/crm/stores/1/contacts','/crm/stores/1/visits/2/contacts','/crm/stores/1/contacts/3/methods/4/verification'])
    assert.equal(crm.crmContactPath(path),path+'?includeEmail=true')
  assert.equal(crm.crmContactPath('/crm/stores/1'),'/crm/stores/1')
  const person=crm.crmContact(object({methods:[{type:'EMAIL',value:'A@example.com'},{type:'OTHER'}]}))

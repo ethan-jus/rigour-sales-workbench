@@ -1,4 +1,5 @@
-import { crmRoleText, crmCall, crmObject, crmValidateCount, crmValidatePage, crmMutation } from './crm.uts'
+import { invalidateCustomerCache } from './customer-cache.uts'
+import { crmRoleText, crmCall, crmObject, crmValidateCount, crmValidatePage, CrmContact } from './crm.uts'
 export type WecomSummary = { active: string, linked: string, pending: string, newly: string, status: string, syncedAt: string }
 export type WecomPerson = { id: string, contactId: string, name: string, linked: boolean, storeNames: string, relationText: string }
 export type WecomPage = { total: number, items: WecomPerson[], cursor: string }
@@ -23,8 +24,42 @@ export async function wecomPeople(pending: boolean, cursor: string = ''): Promis
   })
   return { total: data.getNumber('total') ?? 0, items: items, cursor: data.getString('nextCursor') ?? '' } as WecomPage
 }
-export function wecomBind(identity: string, store: string, contact: string, name: string, role: string, reason: string): Promise<UTSJSONObject> {
-  return crmMutation('/crm/wecom/contacts/' + identity + '/bind', 'POST', { storeId: store, contactId: contact.length > 0 ? contact : null, name: name, role: role, reason: reason } as UTSJSONObject)
+export type PersonOption = { identity: string, selection: string, nickname: string, source: string, version: string, linked: boolean, currentContact: string, visit: string, until: number }
+export type PersonOptions = { items: PersonOption[], next: string, until: number }
+
+export async function personCandidates(store: string, source: string, cursor: string, identity: string): Promise<PersonOptions> {
+  const sent = Date.now()
+  const path = '/crm/matches/person-candidates?view=MINE&storeId=' + encodeURIComponent(store) + '&source=' + source
+    + (cursor.length == 0 ? '' : '&cursor=' + encodeURIComponent(cursor)) + (identity.length == 0 ? '' : '&identity=' + encodeURIComponent(identity))
+  const data = crmObject(await crmCall(path))
+  const ttl = (data.getNumber('until') ?? 0) - (data.getNumber('serverTime') ?? 0)
+  if (ttl <= 0 || ttl > 25000 || sent + ttl <= Date.now() || data['items'] == null) throw new Error('候选已过期，请刷新')
+  const rows = data['items'] as UTSJSONObject[]
+  const items: PersonOption[] = []
+  for (const row of rows) {
+    const key = row.getString('identity') ?? ''
+    const version = row.getString('version') ?? ''
+    const linked = row.getBoolean('linked')
+    const selection = row.getString('selection') ?? ''
+    if (key.length == 0 || (identity.length > 0 && key != identity) || version.length != 64 || linked == null ||
+        (source == 'VISITS') != (selection.length > 0)) throw new Error('候选信息不完整，请刷新')
+    items.push({ identity: key, selection: selection, nickname: row.getString('nickname') ?? '企微联系人',
+      version: version, source: row.getString('source') ?? '', linked: linked!, currentContact: row.getString('currentContact') ?? '',
+      visit: row.getString('visit') ?? '', until: sent + ttl } as PersonOption)
+  }
+  return { items: items, next: data.getString('next') ?? '', until: sent + ttl } as PersonOptions
+}
+
+export async function confirmPerson(store: string, choice: PersonOption, contact: CrmContact | null, name: string,
+  role: string, reason: string, requestId: string): Promise<void> {
+  if (choice.until <= Date.now() || (choice.linked && contact != null)) throw new Error('候选已失效，请刷新')
+  const body = { requestId: requestId, storeId: store, view: 'MINE', identity: choice.identity, version: choice.version,
+    selection: choice.selection.length == 0 ? null : choice.selection, contactId: contact?.id ?? null,
+    personRevision: contact?.personRevision ?? null, relationRevision: contact?.revision ?? null,
+    name: name, role: role, reason: reason } as UTSJSONObject
+  const receipt = crmObject(await crmCall('/crm/matches/person-decisions', 'POST', body))
+  if (receipt.getString('status') != 'CONFIRMED' || (receipt.getString('contactId') ?? '').length == 0) throw new Error('未收到确认回执，请重试')
+  invalidateCustomerCache()
 }
 
 export async function wecomStoreCount(store: string): Promise<string> {

@@ -34,11 +34,33 @@ test('personal relationships show every real store name and preserve server tota
   const f=fixture();f.respond(()=>({data:{total:32,nextCursor:'9',items:[{id:'10',contactId:'20',name:'王老板',linked:true,stores:[{id:'1',name:'一号店'},{id:'2',name:'二号店'}],relations:[{employeeName:'张三',addedAt:'2026-11-17T08:00:00Z'}]}]}}))
   const page=await f.api.wecomPeople(false,'11');assert.equal(page.total,32);assert.equal(page.items.length,1);assert.equal(page.items[0].storeNames,'一号店、二号店');assert.match(f.requests[0].url,/cursor=11/)
 })
-test('binding without a telephone keeps the idempotency key across a network retry',async()=>{
-  const f=fixture();let calls=0;f.respond(()=>{if(++calls===1)throw Error('network');return {data:{id:'20'}}})
-  await assert.rejects(f.api.wecomBind('10','1','','王老板','老板','现场确认'),/network/)
-  await f.api.wecomBind('10','1','','王老板','老板','现场确认')
-  assert.equal(f.requests[0].body.requestId,f.requests[1].body.requestId);assert.equal(f.requests[0].body.contactId,null);assert.equal('phone' in f.requests[0].body,false)
+test('confirmed without phone retains request key across a lost receipt, no offline retry',async()=>{
+  const f=fixture();let calls=0
+  const candidate={identity:'10',selection:'uuid',nickname:'王老板',source:'SCANS',version:'a'.repeat(64),linked:false}
+  f.respond(()=>({data:{items:[candidate],serverTime:1,until:20001}}))
+  const row=(await f.api.personCandidates('1','VISITS','','')).items[0]
+  f.respond(()=>{if(++calls===1)throw Error('network');return {data:{contactId:'20',status:'CONFIRMED'}}})
+  const save=()=>f.api.confirmPerson('1',row,null,'王老板','老板','现场确认','same-request')
+  await assert.rejects(save(),/network/)
+  await save()
+  assert.equal(f.requests[1].body.requestId,f.requests[2].body.requestId)
+  assert.equal(f.requests[1].body.contactId,null)
+  assert.equal(f.requests[1].body.selection,'uuid')
+  assert.equal('phone' in f.requests[1].body,false)
+  row.until=0
+  await assert.rejects(save(),/失效/)
+  assert.equal(f.requests.length,3)
+})
+test('direct friend reuses both contact revisions and refuses another identity',async()=>{
+  const f=fixture()
+  const candidate={identity:'10',nickname:'店长',source:'FRIENDS',version:'b'.repeat(64),linked:false}
+  f.respond(()=>({data:{items:[candidate],serverTime:1,until:20001}}))
+  await assert.rejects(f.api.personCandidates('1','FRIENDS','','11'),/候选/)
+  const row=(await f.api.personCandidates('1','FRIENDS','','10')).items[0]
+  f.respond(()=>({data:{contactId:'20',status:'CONFIRMED'}}))
+  await f.api.confirmPerson('1',row,{id:'20',personRevision:2,revision:4},'','经理','当面核实','unique')
+  const body=f.requests.at(-1).body
+  assert.equal(body.personRevision,2);assert.equal(body.relationRevision,4);assert.equal(body.selection,null)
 })
 test('manual WeChat hints do not create an official WeCom badge; phone and WeCom can coexist',()=>{
   const f=fixture();const raw={id:'1',name:'王老板',status:'ACTIVE',methods:[{id:'2',type:'WECHAT_HINT',value:'昵称',status:'PENDING'}],wecomRelations:[]}

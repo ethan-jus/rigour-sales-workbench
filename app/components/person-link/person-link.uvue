@@ -1,0 +1,133 @@
+<template>
+  <view v-if="allowed" class="c-section">
+    <view class="sw-row">
+      <button v-if="identity.length == 0" class="sw-text-button" :disabled="busy" @click="visits">拜访选择</button>
+      <button class="sw-text-button" :disabled="busy" @click="friends">{{ identity.length == 0 ? '我的企微好友' : '核对企微关系' }}</button>
+      <button v-if="opened" class="sw-text-button" :disabled="busy" @click="reset">收起</button>
+    </view>
+    <view v-if="opened">
+      <text class="c-muted">{{ source == 'VISITS' ? '核实本店拜访时选择的客户' : '选择本人有效好友' }}</text>
+      <view v-for="item in items" :key="item.version" class="c-list-row" @click="pick(item)">
+        <text class="c-name">{{ choice?.version == item.version ? '✓ ' : '' }}{{ item.nickname }}</text>
+        <text class="c-muted">{{ item.linked ? '沿用已确认档案' : '待核实身份' }}{{ item.visit.length > 0 ? ' · 拜访 ' + item.visit : '' }}</text>
+      </view>
+      <text v-if="!busy && items.length == 0 && error.length == 0" class="c-muted">暂无可确认的客户</text>
+      <button v-if="cursor.length > 0" class="sw-text-button" :disabled="busy" @click="nextPage">下一页</button>
+      <view v-if="choice != null">
+        <view v-if="choice?.linked == false">
+          <text class="c-muted">选择本店已有联系人，或新建无电话档案</text>
+          <view v-for="p in contacts" :key="p.id" class="c-list-row" @click="existing(p)">
+            <text class="c-text">{{ contact?.id == p.id ? '✓ ' : '' }}{{ p.name }} · {{ p.roleText ?? p.role }}</text>
+          </view>
+          <button class="sw-text-button" :disabled="busy" @click="create">新建联系人</button>
+          <input v-if="creating" v-model="name" class="pl-input" maxlength="100" placeholder="姓名或称呼" />
+        </view>
+        <text v-if="reusing" class="c-muted">本店已有任职，保留现有角色</text>
+        <input v-else v-model="role" class="pl-input" maxlength="50" placeholder="本店角色，如店长、采购" />
+        <input v-model="reason" class="pl-input" maxlength="500" placeholder="填写核实依据" />
+        <view class="sw-row c-section"><switch :checked="confirmed" :disabled="busy" @change="check" /><text class="c-muted sw-grow">已核实为同一人且在本店任职</text></view>
+        <button class="sw-text-button" :disabled="busy || !confirmed" :loading="busy" @click="save">确认关联</button>
+      </view>
+    </view>
+    <text v-if="error.length > 0" class="c-error-text">{{ error }}</text>
+  </view>
+</template>
+<script setup lang="uts">
+import { hasPermission } from '../../services/session.uts'
+import { trackSync } from '../../services/field-track-queue.uts'
+import { crmOwner, crmContacts, crmMessage, crmId, CrmContact } from '../../services/crm.uts'
+import { PersonOption, personCandidates, confirmPerson } from '../../services/wecom.uts'
+const props = defineProps<{ storeId: string, identity: string }>()
+const emit = defineEmits<{ (event: 'saved'): void }>()
+const allowed = computed((): boolean => trackSync.online && props.storeId.length > 0 && hasPermission('crm:store:visit-write')
+  && hasPermission('crm:pool:private-read') && hasPermission('crm:match:person-confirm')
+  && hasPermission('crm:store:wecom-identity') && hasPermission('crm:store:wecom-status'))
+const opened = ref(false)
+const busy = ref(false)
+const error = ref('')
+const source = ref('')
+const cursor = ref('')
+const items = ref<PersonOption[]>([])
+const choice = ref<PersonOption | null>(null)
+const contacts = ref<CrmContact[]>([])
+const contact = ref<CrmContact | null>(null)
+const name = ref('')
+const role = ref('')
+const reason = ref('')
+const creating = ref(false)
+const confirmed = ref(false)
+const reusing = ref(false)
+let epoch = 0
+let timer = 0
+let request = ''
+let previous = ''
+function clearForm(): void {
+  choice.value = null; contact.value = null; name.value = ''; role.value = ''; reason.value = ''
+  creating.value = false; confirmed.value = false; reusing.value = false
+  request = ''; previous = ''; error.value = ''
+}
+function reset(): void {
+  epoch++; clearTimeout(timer); opened.value = false; busy.value = false
+  contacts.value = []; items.value = []; cursor.value = ''; clearForm()
+}
+function expire(): void { reset(); error.value = '候选已到期，请重新核对门店关系' }
+async function load(tab: string, after: string): Promise<void> {
+  if (!allowed.value || busy.value) return
+  reset()
+  const token = epoch
+  opened.value = true; busy.value = true; source.value = tab
+  try {
+    const people = await crmContacts(props.storeId)
+    if (token != epoch) return
+    const page = await personCandidates(props.storeId, tab, after, props.identity)
+    if (token != epoch) return
+    contacts.value = people.filter((p: CrmContact): boolean => p.status == 'ACTIVE')
+    items.value = page.items; cursor.value = page.next
+    timer = setTimeout(() => { if (token == epoch) expire() }, Math.max(1, page.until - Date.now()))
+  } catch (e) { if (token == epoch) error.value = crmMessage(e) }
+  finally { if (token == epoch) busy.value = false }
+}
+function visits(): void { load('VISITS', '') }
+function friends(): void { load('FRIENDS', '') }
+function nextPage(): void { load(source.value, cursor.value) }
+function pick(item: PersonOption): void {
+  if (busy.value) return
+  clearForm(); choice.value = item
+  const active = contacts.value.find((p: CrmContact): boolean => item.currentContact == p.id)
+  if (active != null) { reusing.value = true; role.value = active.role }
+}
+function existing(p: CrmContact): void {
+  if (busy.value) return
+  creating.value = false; contact.value = p; name.value = ''; role.value = p.role; confirmed.value = false
+}
+function create(): void {
+  if (busy.value) return
+  creating.value = true; contact.value = null; name.value = ''; role.value = ''; confirmed.value = false
+}
+function check(e: UniSwitchChangeEvent): void { confirmed.value = e.detail.value }
+async function save(): Promise<void> {
+  const item = choice.value
+  if (busy.value || !allowed.value || item == null || !confirmed.value) return
+  if (item.until <= Date.now()) { expire(); return }
+  if ((!item.linked && contact.value == null && name.value.trim().length == 0) || role.value.trim().length == 0 || reason.value.trim().length == 0) {
+    error.value = '请补全联系人、角色和核实依据'; return
+  }
+  const body = JSON.stringify([contact.value?.id ?? '', name.value.trim(), role.value.trim(), reason.value.trim()]) ?? ''
+  if (body != previous) { previous = body; request = crmId() }
+  const token = epoch
+  busy.value = true; error.value = ''
+  try {
+    await confirmPerson(props.storeId, item, contact.value, name.value.trim(), role.value.trim(), reason.value.trim(), request)
+    if (token != epoch) return
+    reset(); uni.showToast({ title: '已确认关联', icon: 'success' }); emit('saved')
+  } catch (e) { if (token == epoch) error.value = crmMessage(e) }
+  finally { if (token == epoch) busy.value = false }
+}
+watch((): boolean => allowed.value, (ok: boolean) => { if (!ok) reset() })
+watch((): string => crmOwner() + ':' + props.storeId + ':' + props.identity, () => { reset() })
+onUnmounted(() => { reset() })
+</script>
+<style>
+@import '../../styles/customers.css';
+.pl-input { border-radius: 8px; padding: 12px; margin-top: 8px; background-color: #f5f6f8; font-size: 15px; color: #212835; }
+</style>
