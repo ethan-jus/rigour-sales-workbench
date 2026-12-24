@@ -22,7 +22,7 @@
           <button class="sw-text-button" :disabled="busy" @click="create">新建联系人</button>
           <input v-if="creating" v-model="name" class="pl-input" maxlength="100" placeholder="姓名或称呼" />
         </view>
-        <text v-if="reusing" class="c-muted">本店已有任职，保留现有角色</text>
+        <text v-if="keepRole" class="c-muted">保留本店现有角色 · {{ role }}</text>
         <input v-else v-model="role" class="pl-input" maxlength="50" placeholder="本店角色，如店长、采购" />
         <input v-model="reason" class="pl-input" maxlength="500" placeholder="填写核实依据" />
         <view class="sw-row c-section"><switch :checked="confirmed" :disabled="busy" @change="check" /><text class="c-muted sw-grow">已核实为同一人且在本店任职</text></view>
@@ -57,6 +57,7 @@ const reason = ref('')
 const creating = ref(false)
 const confirmed = ref(false)
 const reusing = ref(false)
+const keepRole = computed((): boolean => reusing.value || contact.value != null)
 let epoch = 0
 let timer = 0
 let request = ''
@@ -104,6 +105,9 @@ function create(): void {
   if (busy.value) return
   creating.value = true; contact.value = null; name.value = ''; role.value = ''; confirmed.value = false
 }
+watch((): string => name.value, () => { confirmed.value = false })
+watch((): string => role.value, () => { confirmed.value = false })
+watch((): string => reason.value, () => { confirmed.value = false })
 function check(e: UniSwitchChangeEvent): void { confirmed.value = e.detail.value }
 async function save(): Promise<void> {
   const item = choice.value

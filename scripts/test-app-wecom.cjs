@@ -121,3 +121,27 @@ test('visit scene pending identity cannot be chosen and personal data is not pro
   assert.equal(rows[1].nickname,'甲')
   assert.doesNotMatch(JSON.stringify(rows),/private/)
 })
+
+test('native person confirmation keeps existing roles read only and reopens role entry for a new person',()=>{
+  const view=fs.readFileSync(path.join(__dirname,'../app/components/person-link/person-link.uvue'),'utf8')
+  const code=view.split('<script setup lang="uts">')[1].split('</script>')[0]
+  const ctx={exports:{},require:()=>({}),defineProps:()=>({}),defineEmits:()=>()=>{},
+    ref:value=>({value}),computed:get=>({get value(){return get()}}),watch:()=>{},onUnmounted:()=>{}}
+  vm.runInNewContext(ts.transpileModule(code+'\nexport { pick, existing, create, contacts, role, keepRole, confirmed }',
+    {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
+  const ui=ctx.exports
+  const p={id:'22',role:'经理'}
+  ui.contacts.value=[p]
+  ui.pick({currentContact:'22',linked:true})
+  assert.equal(ui.keepRole.value,true)
+  ui.pick({currentContact:'',linked:false})
+  ui.confirmed.value=true
+  ui.existing(p)
+  assert.equal(ui.keepRole.value,true)
+  assert.equal(ui.role.value,'经理')
+  assert.equal(ui.confirmed.value,false)
+  assert.match(view,/v-if="keepRole"[^>]*>保留本店现有角色[^<]*<\/text>\s*<input v-else v-model="role"/)
+  ui.create()
+  assert.equal(ui.keepRole.value,false)
+  assert.equal(ui.role.value,'')
+})
