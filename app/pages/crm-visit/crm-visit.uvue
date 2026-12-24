@@ -101,6 +101,7 @@
             </view>
           </template>
 
+          <visit-scene v-if="sceneVisible && ready && !offlineMode && !cancelled && !submitted && !ending && status == 'CHECKED_IN' && captureId.length > 0" :key="captureId" :capture="captureId" />
           <view id="visit-photos" class="cv-card">
             <view class="cv-section-title"><view class="cv-heading-row"><text v-if="!submitted" class="cv-section-number">03</text><text class="cv-heading">{{ submitted ? '现场材料' : '现场照片' }} <text v-if="!submitted" class="cv-required">*</text></text></view><text class="cv-small">{{ visiblePhotoCount }}张照片</text></view>
             <view class="cv-photos">
@@ -312,6 +313,7 @@ const rejectedPhotos = computed((): CrmPhoto[] => media.value.photos.filter((pho
 const visiblePhotoCount = computed((): number => confirmedPhotoCount.value + media.value.photos.filter((photo: CrmPhoto): boolean => crmPhotoPending(photo)).length)
 const pendingMaterials = computed((): number => media.value.photos.filter((photo: CrmPhoto): boolean => photo.withdrawPending == true || crmPhotoPending(photo)).length + media.value.recordings.filter((a: CrmAudio): boolean => !a.uploaded && a.captureSource != 'FILE_IMPORT' && a.clip.fileName.length > 0).length)
 let owner = ''; let generation = 0; let completionBody: UTSJSONObject | null = null; let locationTimer = 0
+const sceneVisible = ref(false)
 let pageVisible = false
 let startOnEntry = false
 function checkRecordingEntry(): void {
@@ -932,7 +934,7 @@ function showPage(): void {
   }
   if (session.authenticated || localVisit(captureId.value) != null) reload().then(() => { if (pageVisible && takeEnrolledAction('complete:' + captureId.value)) completeVisit() })
 }
-onShow(() => { pageVisible = true; refreshFollowupDay(); showPage(); refreshPermissions(); if (locationTimer == 0) locationTimer = setInterval(() => { refreshPermissions(); refreshFollowupDay(); remindPaused(Date.now()) }, 10000) })
+onShow(() => { sceneVisible.value = true; pageVisible = true; refreshFollowupDay(); showPage(); refreshPermissions(); if (locationTimer == 0) locationTimer = setInterval(() => { refreshPermissions(); refreshFollowupDay(); remindPaused(Date.now()) }, 10000) })
 watch((): number => crmDeparture.completedRevision, (_value: number) => { if (pageVisible && crmDeparture.captureId == captureId.value) { saveDraft(); reload() } })
 watch((): boolean => crmUploadState.busy, (uploading: boolean) => {
   if (uploading || !pageVisible || owner != crmOwner()) return
@@ -946,9 +948,9 @@ watch((): boolean => crmUploadState.busy, (uploading: boolean) => {
     }
   } else if (ready.value) { refreshPhotoStatus(); refreshRecordingTime() }
 })
-onHide(() => { startOnEntry = false; pageVisible = false; clearVisitDistance(photoCaptureActive.value); if (locationTimer > 0) { clearInterval(locationTimer); locationTimer = 0 }; departureRevisionAtHide = crmDeparture.completedRevision; if (photoCaptureActive.value) photoReturnPending = true; saveDraft() })
+onHide(() => { sceneVisible.value = false; startOnEntry = false; pageVisible = false; clearVisitDistance(photoCaptureActive.value); if (locationTimer > 0) { clearInterval(locationTimer); locationTimer = 0 }; departureRevisionAtHide = crmDeparture.completedRevision; if (photoCaptureActive.value) photoReturnPending = true; saveDraft() })
 onUnload(() => {
-  pageVisible = false; clearVisitDistance(); generation++
+  sceneVisible.value = false; pageVisible = false; clearVisitDistance(); generation++
   if (locationTimer > 0) clearInterval(locationTimer)
 })
 watch((): boolean => session.authenticated, (_authenticated: boolean) => { if (pageVisible) showPage() })

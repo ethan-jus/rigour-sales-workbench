@@ -80,3 +80,22 @@ test('read only status is leased, split into 50, and excludes any supplied profi
   f.respond(()=>({data:{serverTime:1000,expiresAt:999,items:[]}}))
   await assert.rejects(f.api.wecomStates('', ['12']),/到期/)
 })
+
+test('visit scene authorization is short and measured from request start',()=>{
+  const {api}=fixture()
+  const now=Date.now()
+  assert.equal(api.sceneLease(object({until:26000,serverTime:1000}),now),now+25000)
+  assert.throws(()=>api.sceneLease(object({until:26001,serverTime:1000}),now))
+  assert.throws(()=>api.sceneLease(object({until:2000,serverTime:1000}),now-2000))
+  assert.match(api.sceneRequestId(),/^[0-9a-f-]{36}$/)
+  assert.match(api.sceneHint('UNKNOWN'),/勿重复/)
+})
+test('visit scene pending identity cannot be chosen and personal data is not projected',()=>{
+  const {api}=fixture()
+  const rows=api.sceneRows(object({rows:[{candidate:'evt',externalUserId:'private',phone:'private',time:123},
+    {identity:'1',nickname:'甲',avatar:'private',version:'v'}]}))
+  assert.equal(rows[0].identity,'')
+  assert.equal(rows[0].version,'')
+  assert.equal(rows[1].nickname,'甲')
+  assert.doesNotMatch(JSON.stringify(rows),/private/)
+})

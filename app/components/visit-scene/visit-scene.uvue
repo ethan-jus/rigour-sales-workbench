@@ -1,0 +1,132 @@
+<template>
+  <view v-if="show || read" class="scene">
+    <text class="title">企微加好友 · 选填</text>
+    <text class="note">也可用企微扫客户码，再从我的好友中选择。跳过不影响拜访。</text>
+    <view v-if="show && online" class="actions">
+      <button class="action" :disabled="busy" @click="display(true)">出示企微码</button>
+      <button class="action" :disabled="busy" @click="display(false)">刷新</button>
+    </view>
+    <view v-if="online && image.length > 0 && show" class="code">
+      <text class="label">{{ label }}</text>
+      <work-image class="qr" :src="image" mode="aspectFit" @error="failed" />
+      <text class="note">剩余 {{ seconds }} 秒 · 请勿转发</text>
+    </view>
+    <view v-if="read && online" class="actions">
+      <button class="action" :disabled="busy" @click="list('SCANS', '')">本次扫码</button>
+      <button class="action" :disabled="busy" @click="list('FRIENDS', '')">我的好友</button>
+    </view>
+    <text v-if="!online" class="note">离线时无法出示或核实</text>
+    <text v-else-if="message.length > 0" class="note">{{ message }}</text>
+    <view v-if="read && online">
+      <view v-for="row in rows" :key="row.key" class="choice">
+        <view class="person"><text class="label">{{ row.identity.length > 0 ? row.nickname : '同步中' }}</text>
+          <text class="note">{{ source == 'SCANS' ? '扫码' : '添加' }} · {{ stamp(row.time) }}</text></view>
+        <button v-if="confirm && row.version.length > 0 && row.identity.length > 0" class="action" :disabled="busy" @click="choose(row)">确认选择</button>
+      </view>
+      <button v-if="next.length > 0" class="action" :disabled="busy" @click="list(source, next)">下一页</button>
+    </view>
+    <button v-if="image.length > 0 || rows.length > 0 || busy" class="action" @click="reset">收起</button>
+  </view>
+</template>
+<script setup lang="uts">
+import { crmCall, crmObject, crmOwner } from '../../services/crm.uts'
+import { hasPermission } from '../../services/session.uts'
+import { trackSync } from '../../services/field-track-queue.uts'
+import { sceneLease, sceneHint, sceneRows, sceneRequestId, SceneChoice } from '../../services/wecom.uts'
+const props = defineProps<{ capture: string }>()
+const show = computed((): boolean => hasPermission('sales:wecom-scene:show'))
+const read = computed((): boolean => hasPermission('sales:wecom-scene:candidates') && hasPermission('crm:store:wecom-identity'))
+const confirm = computed((): boolean => hasPermission('sales:wecom-scene:confirm'))
+const online = computed((): boolean => trackSync.online)
+const image = ref(''); const label = ref(''); const seconds = ref(0); const busy = ref(false)
+const rows = ref<SceneChoice[]>([]); const source = ref(''); const next = ref(''); const message = ref('')
+let generation = 0; let timer = 0; let until = 0
+function path(): string { return '/sales/visits/' + encodeURIComponent(props.capture) + '/wecom-scene' }
+function stamp(ms: number): string { return new Date(ms).toLocaleString() }
+function reset(): void {
+  generation++
+  if (timer > 0) { clearTimeout(timer); timer = 0 }
+  image.value = ''; label.value = ''; rows.value = []; next.value = ''; message.value = ''; busy.value = false; until = 0
+}
+function failed(): void { reset(); message.value = '暂时无法显示，请用企微主动扫码' }
+const renewal = ref(0)
+function tick(id: number, expires: number): void {
+  if (id != generation) return
+  const now = Date.now()
+  if (!online.value || expires <= now) { reset(); message.value = '已到期，请刷新'; return }
+  if (until <= now) {
+    if (image.value.length > 0) { reset(); renewal.value = generation }
+    else reset()
+    return
+  }
+  seconds.value = Math.ceil((expires - now) / 1000)
+  timer = setTimeout(() => { tick(id, expires) }, Math.min(1000, Math.min(until, expires) - now))
+}
+async function display(create: boolean): Promise<void> {
+  if (busy.value || !show.value || !online.value) return
+  reset(); busy.value = true
+  const id = generation
+  try {
+    const sent = Date.now()
+    const data = crmObject(await crmCall(path(), create ? 'POST' : 'GET', create ? { requestId: sceneRequestId() } as UTSJSONObject : null))
+    if (id != generation || !online.value) return
+    sceneLease(data, sent)
+    const status = data.getString('status') ?? ''
+    const scene = data.getString('scene') ?? ''
+    if (status != 'ACTIVE' || scene.length == 0) { message.value = sceneHint(status); return }
+    const start = Date.now()
+    const result = crmObject(await crmCall(path() + '/image?scene=' + encodeURIComponent(scene)))
+    if (id != generation || !online.value || !show.value) return
+    const uri = result.getString('image') ?? ''
+    if (result.getString('scene') != scene || result.getString('status') != 'ACTIVE' ||
+        (!uri.startsWith('data:image/png;base64,') && !uri.startsWith('data:image/jpeg;base64,'))) { failed(); return }
+    until = sceneLease(result, start)
+    label.value = (result.getString('storeName') ?? '') + ' · ' + (result.getString('employeeName') ?? '')
+    image.value = uri
+    tick(id, start + (result.getNumber('expiresAt') ?? 0) - (result.getNumber('serverTime') ?? 0))
+  } catch (e) { if (id == generation) { reset(); message.value = sceneHint('') } }
+  finally { if (id == generation) busy.value = false }
+}
+watch(renewal, (id: number) => { if (id == generation) display(false) })
+async function list(kind: string, cursor: string): Promise<void> {
+  if (busy.value || !read.value || !online.value) return
+  reset(); busy.value = true; source.value = kind
+  const id = generation
+  try {
+    const sent = Date.now()
+    const data = crmObject(await crmCall(path() + '/candidates?source=' + kind + (cursor.length > 0 ? '&cursor=' + encodeURIComponent(cursor) : '')))
+    if (id != generation || !online.value || !read.value) return
+    until = sceneLease(data, sent)
+    rows.value = sceneRows(data); next.value = data.getString('next') ?? ''
+    message.value = rows.value.length == 0 ? '暂无可核实的好友' : '仅记录本次选择，不会直接关联门店'
+    tick(id, until)
+  } catch (e) { if (id == generation) { reset(); message.value = '候选暂不可用，可跳过' } }
+  finally { if (id == generation) busy.value = false }
+}
+async function choose(row: SceneChoice): Promise<void> {
+  if (busy.value || !confirm.value || !read.value || !online.value || until <= Date.now() || row.identity.length == 0 || row.version.length == 0) return
+  const body = { requestId: sceneRequestId(), identity: row.identity, candidate: row.candidate.length > 0 ? row.candidate : null, version: row.version } as UTSJSONObject
+  reset(); busy.value = true
+  const id = generation
+  try {
+    const result = crmObject(await crmCall(path() + '/selection', 'POST', body))
+    if (id == generation && result.getString('selectionId') != null) message.value = '已记录本次选择'
+  } catch (e) { if (id == generation) message.value = '选择未确认，请刷新核实' }
+  finally { if (id == generation) busy.value = false }
+}
+watch((): string => crmOwner(), (_owner: string) => { reset() })
+watch((): boolean => trackSync.online, (_online: boolean) => { reset() })
+onUnmounted(() => { reset() })
+</script>
+<style>
+.scene { padding: 16px; margin: 0 14px 12px; border-radius: 14px; background-color: #ffffff; }
+.title { font-size: 16px; font-weight: bold; color: #172637; }
+.note { margin-top: 6px; font-size: 13px; color: #566778; line-height: 20px; }
+.actions { flex-direction: row; margin-top: 10px; }
+.action { font-size: 14px; padding: 0 12px; margin: 4px 8px 0 0; line-height: 34px; color: #156447; background-color: #ecf7f2; border-radius: 8px; }
+.code { align-items: center; margin-top: 12px; }
+.qr { width: 220px; height: 220px; margin-top: 8px; }
+.label { font-size: 15px; color: #203447; }
+.choice { flex-direction: row; align-items: center; margin-top: 10px; }
+.person { flex: 1; }
+</style>

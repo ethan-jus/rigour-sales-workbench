@@ -11,6 +11,7 @@ import { useSalesStore } from '@/stores/sales';
 import type { CapabilityStatus } from '@/types';
 import { formatTime } from '@/utils/datetime';
 import { createIdempotencyKey } from '@/utils/id';
+import VisitScene from '@/components/VisitScene.vue';
 import StoreContacts from '@/components/StoreContacts.vue';
 import { normalizeError } from '@/api/core/error';
 
@@ -738,6 +739,7 @@ onBeforeRouteLeave(() => {
             {{ resultSaved ? (resultDirty ? '有未保存修改' : `已保存 ${formatTime(visit.resultSubmittedAt)}`) : '待填写' }}
           </span>
         </div>
+        <VisitScene v-if="crmVisit && isActiveVisit && visit && !checkingOut" :key="visit.id" :capture="visit.id" />
         <StoreContacts v-if="crmVisit" ref="contactPanel" :store-id="storeId" :visit-id="crmVisitId" :submitted="resultSaved" />
         <section class="result-card surface-card">
           <div class="outcome-field">

@@ -14,7 +14,7 @@ export class WorkImageBinding {
       this.view?.display(UTSiOS.getResourcePath(src), mode, true)
       return
     }
-    const direct = src.length == 0 || src.startsWith('https://') || src.startsWith('http://') || src.startsWith('file://')
+    const direct = src.startsWith('data:image/png;base64,') || src.startsWith('data:image/jpeg;base64,') || src.length == 0 || src.startsWith('https://') || src.startsWith('http://') || src.startsWith('file://')
     this.view?.display(direct ? src : UTSiOS.convert2AbsFullPath(src), mode, false)
   }
   destroy(): void {

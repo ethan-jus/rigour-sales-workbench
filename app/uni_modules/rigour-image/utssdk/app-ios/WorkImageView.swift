@@ -18,6 +18,15 @@ final class WorkImageView: UIImageView {
         contentMode = mode == "aspectFit" ? .scaleAspectFit : mode == "aspectFill" ? .scaleAspectFill : .scaleToFill
         guard !path.isEmpty else { return }
 
+        // Short-lived visit images bypass both icon and network caches.
+        if path.hasPrefix("data:image/png;base64,") || path.hasPrefix("data:image/jpeg;base64,") {
+            guard path.utf8.count <= 349560, let comma = path.firstIndex(of: ","),
+                  let data = Data(base64Encoded: String(path[path.index(after: comma)...])),
+                  data.count <= 262144 else { failed(); return }
+            apply(UIImage(data: data), current)
+            return
+        }
+
         if bundled {
             let key = path as NSString
             if let cached = Self.icons.object(forKey: key) {
