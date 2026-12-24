@@ -15,12 +15,12 @@ function fixture() {
     './api.uts':{requestApi:(url,method,body,ok,fail)=>{requests.push({url,method,body});Promise.resolve().then(()=>handler(url,body)).then(r=>ok(object(r)),e=>fail(e.message))}},
     './sales-profile.uts':{}, './location.uts':{},
   }
-  for(const file of ['crm','wecom']) {
+  for(const file of ['crm','wecom','review-cases']) {
     const ctx={UTSJSONObject:{keys:Object.keys},exports:{},require:p=>modules[p],Error,Date,JSON:{parse:s=>object(JSON.parse(s)),stringify:JSON.stringify}}
     vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../app/services/'+file+'.uts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
     modules['./'+file+'.uts']=ctx.exports
   }
-  return {crm:modules['./crm.uts'],api:modules['./wecom.uts'],session,requests,respond:f=>{handler=f}}
+  return {review:modules['./review-cases.uts'],crm:modules['./crm.uts'],api:modules['./wecom.uts'],session,requests,respond:f=>{handler=f}}
 }
 const stats={dataStatus:'READY',activeContacts:0,linkedContacts:0,pendingContacts:0,newContacts:0,syncedAt:'2026-11-17T08:00:00Z'}
 test('WeCom distinguishes an unsynced unknown from a confirmed zero and rejects missing counts',async()=>{
@@ -144,4 +144,30 @@ test('native person confirmation keeps existing roles read only and reopens role
   ui.create()
   assert.equal(ui.keepRole.value,false)
   assert.equal(ui.role.value,'')
+})
+
+const reviewRow={id:'12345678-1234-1234-1234-123456789012',version:'a'.repeat(64),storeId:'8',state:'OPEN',reason:'VISIT',linked:false,fromMs:1000,orders:0}
+test('核实卡只读本人本店，错店、过期及缺版本不展示',async()=>{
+  const f=fixture()
+  for (const [store,until,version] of [['9',20001,reviewRow.version],['8',1,reviewRow.version],['8',20001,'']]) {
+    f.respond(()=>({data:{items:[{...reviewRow,version}],serverTime:1,until,total:1}}))
+    await assert.rejects(f.review.reviewCases(store,1),/刷新/)
+  }
+  assert.match(f.requests[0].url,/view=MINE.*storeId=9/)
+})
+test('核实卡复用双版本，拒绝串卡回执，排除不传联系人，过期不发送',async()=>{
+  const f=fixture()
+  f.respond(()=>({data:{items:[reviewRow],serverTime:1,until:20001,total:1}}))
+  const row=(await f.review.reviewCases('8',1)).rows[0]
+  const save=action=>f.review.decideReview(row,action,'核实依据',[],{id:'20',role:'店长',personRevision:1,revision:2},'','','request')
+  f.respond(()=>({data:[{id:'other',state:'CONFIRMED'}]}))
+  await assert.rejects(save('CONFIRM'),/回执/)
+  assert.equal(f.requests[1].body.items[0].personRevision,1)
+  assert.equal(f.requests[1].body.items[0].relationRevision,2)
+  f.respond(()=>({data:[{id:row.id,state:'EXCLUDED'}]}))
+  await save('NOT_PERSON')
+  assert.equal('contactId' in f.requests[2].body.items[0],false)
+  row.until=0
+  await assert.rejects(save('CONFIRM'),/到期/)
+  assert.equal(f.requests.length,3)
 })

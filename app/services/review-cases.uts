@@ -1,0 +1,57 @@
+import { crmCall, crmObject, CrmContact } from './crm.uts'
+import { invalidateCustomerCache } from './customer-cache.uts'
+
+export type ReviewCard = {
+  id: string, store: string, version: string, title: string, address: string, explanation: string,
+  linked: boolean, role: string, until: number
+}
+export type ReviewList = { rows: ReviewCard[], total: number, until: number }
+const base = '/crm/matches/cases'
+
+export async function reviewCases(store: string, page: number): Promise<ReviewList> {
+  const sent = Date.now()
+  const body = crmObject(await crmCall(base + '?view=MINE&state=ACTIVE&size=20&page=' + page.toString()
+    + (store.length > 0 ? '&storeId=' + encodeURIComponent(store) : '')))
+  const ttl = (body.getNumber('until') ?? 0) - (body.getNumber('serverTime') ?? 0)
+  const total = body.getNumber('total') ?? -1
+  if (ttl <= 0 || ttl > 25000 || sent + ttl <= Date.now() || total < 0 || body['items'] == null) throw new Error('核实卡已到期，请刷新')
+  const items = body['items'] as UTSJSONObject[]
+  const rows: ReviewCard[] = []
+  for (const r of items) {
+    const id = r.getString('id') ?? ''
+    const key = r.getString('storeId') ?? ''
+    const version = r.getString('version') ?? ''
+    const state = r.getString('state') ?? ''
+    const from = r.getNumber('fromMs') ?? 0
+    const linked = r.getBoolean('linked')
+    if (id.length != 36 || key.length == 0 || (store.length > 0 && store != key) || version.length != 64 ||
+      !['OPEN','HELD'].includes(state) || linked == null || from <= 0) throw new Error('核实卡内容已变化，请刷新')
+    const date = new Date(from + 28800000).toISOString().substring(0,10)
+    const title = (r.getString('name') ?? '') + ' · ' + (r.getString('contact') ?? '***')
+    const why = r.getString('reason') == 'RECHECK' ? '门店变更后请复核' : '请核对拜访时选择的企微好友'
+    const summary = (state == 'HELD' ? '待核实 · ' : '') + why + ' · ' + (r.getNumber('orders') ?? 0).toString() + ' 单 · ' + date + ' 至今'
+    rows.push({ id: id, store: key, version: version, title: title, address: r.getString('address') ?? '', explanation: summary,
+      linked: linked!, role: r.getString('role') ?? '', until: sent + ttl } as ReviewCard)
+  }
+  return { rows: rows, total: total, until: sent + ttl } as ReviewList
+}
+export async function decideReview(row: ReviewCard, action: string, reason: string, targets: string[], person: CrmContact | null,
+  name: string, role: string, request: string): Promise<void> {
+  if (row.until <= Date.now()) throw new Error('核实卡已到期，请刷新')
+  const item = { id: row.id, version: row.version, action: action, targets: targets } as UTSJSONObject
+  if (action == 'CONFIRM') {
+    item['name'] = row.linked || person != null ? '' : name
+    item['role'] = person?.role ?? role
+    if (person != null) {
+      item['contactId'] = person.id
+      item['personRevision'] = person.personRevision
+      item['relationRevision'] = person.revision
+    }
+  }
+  const body = { view: 'MINE', requestId: request, reason: reason, items: [item] } as UTSJSONObject
+  const response = await crmCall(base + '/' + encodeURIComponent(row.id) + '/decision', 'POST', body)
+  const results = response['data'] as UTSJSONObject[] | null
+  if (results == null || results.length != 1 || results[0].getString('id') != row.id ||
+    (results[0].getString('state') ?? '').length == 0) throw new Error('未收到有效回执，请原样重试或刷新')
+  invalidateCustomerCache()
+}
