@@ -6,7 +6,7 @@
       <view class="wc-metrics"><view class="wc-metric"><text class="c-money">{{ summary?.newly ?? '—' }}</text><text class="c-muted">本月确认新增</text></view><view class="wc-metric" @click="showPending"><text class="c-money">{{ summary?.pending ?? '—' }}</text><text class="c-muted">待关联门店 ›</text></view></view>
       <text class="c-muted">新增只统计官方确认的新关系，存量、继承及重复添加不计入。</text>
       <view class="c-tabs c-section"><view class="c-tab" @click="showAll"><text :class="!pending ? 'c-tab-text c-tab-active' : 'c-tab-text'">我的有效关系</text></view><view class="c-tab" @click="showPending"><text :class="pending ? 'c-tab-text c-tab-active' : 'c-tab-text'">待关联门店</text></view></view>
-      <view v-for="person in rows" :key="person.id" class="c-person"><view class="sw-row"><work-image class="wc-logo" src="/static/wecom/wecom.png" /><text class="c-name sw-grow">{{ person.name }}</text><button v-if="!person.linked && canBind" class="sw-text-button" @click="choose(person)">关联门店</button></view><text class="c-text wc-store-name">{{ person.storeNames }}</text><text class="c-muted">{{ person.relationText }}</text></view>
+      <view v-for="person in displayRows" :key="person.id" class="c-person"><view class="sw-row"><work-image class="wc-logo" src="/static/wecom/wecom.png" /><text class="c-name sw-grow">{{ person.name }}</text><button v-if="!person.linked && canBind" class="sw-text-button" @click="choose(person)">关联门店</button></view><text class="c-text wc-store-name">{{ person.storeNames }}</text><text class="c-muted">{{ person.relationText }}</text></view>
       <text v-if="!loading && error.length == 0 && rows.length == 0" class="c-muted c-section">暂无企微联系人</text><button v-if="cursor.length > 0" class="sw-text-button" :disabled="loading" @click="more">加载更多</button>
     </view>
     <view v-else>
@@ -22,6 +22,9 @@
   </view></scroll-view></view>
 </template>
 <script setup lang="uts">
+import { trackSync } from '../../services/field-track-queue.uts'
+import { WecomState, wecomStates } from '../../services/wecom.uts'
+
 import { crmOwner, crmMessage, crmList, crmContacts, CrmStore, CrmContact } from '../../services/crm.uts'
 import { hasPermission } from '../../services/session.uts'
 import { wecomSummary, wecomPeople, wecomBind, WecomSummary, WecomPerson } from '../../services/wecom.uts'
@@ -31,10 +34,38 @@ const keyword = ref(''); const stores = ref<CrmStore[]>([]); const storeCursor =
 const create = ref(true); const contactId = ref(''); const name = ref(''); const role = ref(''); const reason = ref(''); const confirmed = ref(false)
 const canBind = computed((): boolean => hasPermission('crm:store:visit-write'))
 let generation = 0; let owner = ''; let visible = false
+const wxRows = ref<WecomState[]>([])
+let wxVersion = 0
+let wxTimer = 0
+function clearStates(): void {
+  wxVersion++
+  clearTimeout(wxTimer)
+  wxRows.value = []
+}
+async function refreshStates(): Promise<void> {
+  clearStates()
+  if (!visible || !trackSync.online || !hasPermission('crm:store:wecom-status')) return
+  const keys = rows.value.map((p: WecomPerson): string => p.id)
+  if (keys.length == 0) return
+  const request = wxVersion
+  try {
+    const data = await wecomStates('', keys)
+    if (request != wxVersion || !visible || !trackSync.online) return
+    const ttl = data.until - Date.now()
+    if (ttl <= 0) return
+    wxRows.value = data.rows
+    wxTimer = setTimeout(() => { if (request == wxVersion) refreshStates() }, Math.max(1,ttl))
+  } catch (_) { if (request == wxVersion) clearStates() }
+}
+watch((): boolean => trackSync.online, (_online: boolean) => { refreshStates() })
+const displayRows = computed((): WecomPerson[] => rows.value.map((p: WecomPerson): WecomPerson => {
+  const state = wxRows.value.find((v: WecomState): boolean => v.key == p.id)
+  return { id:p.id, contactId:p.contactId, name:p.name, linked:p.linked, storeNames:p.storeNames, relationText:state?.text ?? '状态待更新' } as WecomPerson
+}))
 async function load(append: boolean): Promise<void> {
   const request = ++generation; loading.value = true; error.value = ''
-  if (!append) { rows.value = []; cursor.value = ''; summary.value = null }
-  try { const stats = await wecomSummary(); const page = await wecomPeople(pending.value, append ? cursor.value : ''); if (request != generation) return; summary.value = stats; rows.value = append ? rows.value.concat(page.items) : page.items; cursor.value = page.cursor }
+  if (!append) { clearStates(); rows.value = []; cursor.value = ''; summary.value = null }
+  try { const stats = await wecomSummary(); const page = await wecomPeople(pending.value, append ? cursor.value : ''); if (request != generation) return; summary.value = stats; rows.value = append ? rows.value.concat(page.items) : page.items; cursor.value = page.cursor; refreshStates() }
   catch (e) { if (request == generation) error.value = crmMessage(e) } finally { if (request == generation) loading.value = false }
 }
 function refresh(): void { load(false) }
@@ -44,7 +75,7 @@ function showPending(): void { if (loading.value) return; pending.value = true; 
 async function loadStores(append: boolean): Promise<void> { const request = ++generation; busy.value = true; error.value = ''; try { const result = await crmList('MINE', keyword.value, append ? storeCursor.value : ''); if (request != generation) return; stores.value = append ? stores.value.concat(result.items) : result.items; storeCursor.value = result.cursor } catch (e) { if (request == generation) error.value = crmMessage(e) } finally { if (request == generation) busy.value = false } }
 function search(): void { if (!busy.value) loadStores(false) }
 function moreStores(): void { if (!busy.value) loadStores(true) }
-function choose(person: WecomPerson): void { generation++; selected.value = person; target.value = null; keyword.value = ''; stores.value = []; storeCursor.value = ''; create.value = true; contactId.value = person.contactId; name.value = person.name; role.value = ''; reason.value = ''; confirmed.value = false; error.value = ''; loadStores(false) }
+function choose(person: WecomPerson): void { clearStates(); generation++; selected.value = person; target.value = null; keyword.value = ''; stores.value = []; storeCursor.value = ''; create.value = true; contactId.value = person.contactId; name.value = person.name; role.value = ''; reason.value = ''; confirmed.value = false; error.value = ''; loadStores(false) }
 async function selectStore(store: CrmStore): Promise<void> { if (busy.value) return; const request = ++generation; busy.value = true; error.value = ''; try { const result = await crmContacts(store.id); if (request != generation) return; contacts.value = result.filter((p: CrmContact): boolean => p.status == 'ACTIVE'); target.value = store; confirmed.value = false } catch (e) { if (request == generation) error.value = crmMessage(e) } finally { if (request == generation) busy.value = false } }
 function changeStore(): void { target.value = null; contactId.value = selected.value?.contactId ?? ''; confirmed.value = false }
 function createMode(): void { create.value = true; contactId.value = ''; confirmed.value = false }
@@ -62,9 +93,9 @@ async function save(): Promise<void> {
   catch (e) { if (request == generation) error.value = crmMessage(e) } finally { if (request == generation) busy.value = false }
 }
 onShow(() => { visible = true; const next = crmOwner(); if (owner != next) { owner = next; selected.value = null; summary.value = null; rows.value = []; busy.value = false }; if (selected.value == null) refresh() })
-onHide(() => { visible = false; generation++; loading.value = false; busy.value = false })
-onUnload(() => { visible = false; generation++ })
-watch((): string => crmOwner(), (_value: string) => { generation++; selected.value = null; summary.value = null; rows.value = []; cursor.value = ''; error.value = ''; if (visible) refresh() })
+onHide(() => { clearStates(); visible = false; generation++; loading.value = false; busy.value = false })
+onUnload(() => { clearStates(); visible = false; generation++ })
+watch((): string => crmOwner(), (_value: string) => { generation++; clearStates(); selected.value = null; summary.value = null; rows.value = []; cursor.value = ''; error.value = ''; if (visible) refresh() })
 </script>
 <style>
 @import '../../styles/customers.css';

@@ -24,13 +24,10 @@ export interface StoreContact {
   revision: number;
   personRevision: number;
   methods: ContactMethod[];
-  wecomRelations: {
-    identityScope: string;
-    externalUserId: string;
-    employeeId: string;
-    status: string;
-    addedAt: string;
-  }[];
+  wecomRelations: never[];
+}
+function withoutRelations<T extends { data: StoreContact[] }>(result: T) {
+  return { ...result, data: result.data.map((person): StoreContact => ({ ...person, wecomRelations: [] })) };
 }
 const path = (store: string) => `/crm/stores/${encodeURIComponent(store)}`;
 export const crmContactsApi = {
@@ -43,7 +40,8 @@ export const crmContactsApi = {
         canonicalItemCode?: string | null;
       }[];
     }>('/business-settings/dictionaries/effective?dictionaryCode=STORE_CONTACT_ROLE'),
-  list: (store: string) => apiClient.get<StoreContact[]>(`${path(store)}/contacts?includeEmail=true`),
+  list: (store: string) =>
+    apiClient.get<StoreContact[]>(`${path(store)}/contacts?includeEmail=true`).then(withoutRelations),
   create: (
     store: string,
     command: {
@@ -111,7 +109,7 @@ export const crmContactsApi = {
       command,
     ),
   reception: (store: string, visit: string) =>
-    apiClient.get<StoreContact[]>(`${path(store)}/visits/${encodeURIComponent(visit)}/contacts?includeEmail=true`),
+    apiClient.get<StoreContact[]>(`${path(store)}/visits/${encodeURIComponent(visit)}/contacts?includeEmail=true`).then(withoutRelations),
   saveReception: (
     store: string,
     visit: string,
@@ -120,7 +118,7 @@ export const crmContactsApi = {
     apiClient.put<StoreContact[]>(
       `${path(store)}/visits/${encodeURIComponent(visit)}/contacts?includeEmail=true`,
       command,
-    ),
+    ).then(withoutRelations),
   changes: (store: string, contact: string) =>
     apiClient.get<{ id: string; operation: string; reason: string; occurredAt: string }[]>(
       `${path(store)}/contacts/${encodeURIComponent(contact)}/changes?includeEmail=true`,

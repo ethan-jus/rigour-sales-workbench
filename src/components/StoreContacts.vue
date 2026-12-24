@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, onBeforeUnmount, onMounted, onDeactivated, onActivated } from 'vue';
+import { getActivePinia } from 'pinia';
+import { useAuthStore } from '@/stores/auth';
+import { salesWecomStates } from '@/api/core/wecom-state';
 import { showToast } from 'vant';
 import { crmContactsApi, type StoreContact, type ContactMethod } from '@/api/core/crm-contacts';
 import { crmCustomersApi, type CrmCustomer } from '@/api/core/crm-customers';
@@ -13,6 +16,43 @@ const props = withDefaults(
   { visitId: '', editable: true },
 );
 const contacts = ref<StoreContact[]>([]);
+const auth = getActivePinia() ? useAuthStore() : null;
+const wx = ref(new Map<string,string>());
+let wxTimer = 0;
+let wxGeneration = 0;
+let visible = true;
+function clearStates() {
+  wxGeneration++;
+  window.clearTimeout(wxTimer);
+  wx.value = new Map();
+}
+async function refreshStates() {
+  clearStates();
+  const seq = wxGeneration;
+  const keys = contacts.value.filter(c => c.status === 'ACTIVE').map(c => c.id);
+  if (!visible || document.hidden || !navigator.onLine || !keys.length || !auth?.permissions.includes('crm:store:wecom-status')) return;
+  try {
+    const result = await salesWecomStates(props.storeId, keys);
+    if (seq !== wxGeneration || !navigator.onLine || result.until <= Date.now()) return;
+    wx.value = result.rows;
+    wxTimer = window.setTimeout(refreshStates, result.until - Date.now());
+  } catch { if (seq === wxGeneration) clearStates(); }
+}
+watch(() => [auth?.tenantId, auth?.userId, auth?.permissions.join(','), props.storeId], clearStates, { flush: 'sync' });
+onMounted(() => {
+  window.addEventListener('offline', clearStates);
+  window.addEventListener('online', refreshStates);
+  document.addEventListener('visibilitychange', refreshStates);
+});
+onActivated(() => { visible = true; refreshStates(); });
+onDeactivated(() => { visible = false; clearStates(); });
+onBeforeUnmount(() => {
+  visible = false;
+  clearStates();
+  window.removeEventListener('offline', clearStates);
+  window.removeEventListener('online', refreshStates);
+  document.removeEventListener('visibilitychange', refreshStates);
+});
 const selected = ref<string[]>([]);
 const savedSelection = ref<string[]>([]);
 const snapshots = ref<StoreContact[]>([]);
@@ -62,6 +102,7 @@ async function load() {
   const version = ++generation;
   loading.value = true;
   error.value = '';
+  clearStates();
   contacts.value = [];
   try {
     const [list, reception] = await Promise.all([
@@ -70,6 +111,7 @@ async function load() {
     ]);
     if (version !== generation) return;
     contacts.value = list.data;
+    refreshStates();
     snapshots.value = reception?.data ?? [];
     selected.value = snapshots.value.map((c) => c.id);
     savedSelection.value = [...selected.value];
@@ -397,9 +439,8 @@ defineExpose({ saveReception, changed });
             >核验</van-button
           >
         </div>
-        <p v-if="person.wecomRelations.length" class="contacts-help">
-          企微有效联系关系
-          {{ person.wecomRelations.filter((r) => r.status === 'ACTIVE').length }} 条
+        <p v-if="person.status === 'ACTIVE'" class="contacts-help">
+          企微 · {{ wx.get(person.id) ?? '状态待更新' }}
         </p>
         <div class="contact-actions">
           <van-button v-if="editable" size="small" @click="open('edit', person)"

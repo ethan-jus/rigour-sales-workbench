@@ -15,12 +15,11 @@ export async function wecomPeople(pending: boolean, cursor: string = ''): Promis
   const rows = data['items'] as UTSJSONObject[]
   const items = rows.map((row: UTSJSONObject): WecomPerson => {
     const stores = (row['stores'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
-    const relations = (row['relations'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
     const linked = row.getBoolean('linked') ?? false
     return { id: row.getString('id') ?? '', contactId: row.getString('contactId') ?? '', name: row.getString('name') ?? '', linked: linked, storeNames: stores.length > 0 ? stores.map((s: UTSJSONObject): string => {
       const text = crmRoleText(s)
       return (s.getString('name') ?? '') + (text.length > 0 ? '（' + text + '）' : '')
-    }).join('、') : linked ? '已关联（当前无查看权限）' : '待关联门店', relationText: relations.map((r: UTSJSONObject): string => (r.getString('employeeName') ?? '') + ' · ' + (r.getString('addedAt') ?? '').substring(0, 10)).join('；') } as WecomPerson
+    }).join('、') : linked ? '已关联（当前无查看权限）' : '待关联门店', relationText: '' } as WecomPerson
   })
   return { total: data.getNumber('total') ?? 0, items: items, cursor: data.getString('nextCursor') ?? '' } as WecomPage
 }
@@ -31,4 +30,40 @@ export function wecomBind(identity: string, store: string, contact: string, name
 export async function wecomStoreCount(store: string): Promise<string> {
   const data = crmObject(await crmCall('/crm/wecom/stores/' + store + '/summary'))
   return count(data, 'wecomContacts')
+}
+
+// No profile, account or note is retained on the sales device.
+export type WecomState = { key: string, text: string, known: boolean, connected: boolean }
+export type WecomWindow = { rows: WecomState[], until: number }
+export function wecomStateText(code: string): string {
+  if (code == 'SELF') return '我已添加'
+  if (code == 'COLLEAGUE') return '同事已添加'
+  if (code == 'UNLINKED') return '待关联'
+  if (code == 'ENDED') return '已失效'
+  if (code == 'NONE') return '未添加'
+  return '状态待更新'
+}
+export async function wecomStates(store: string, keys: string[]): Promise<WecomWindow> {
+  const rows: WecomState[] = []
+  let until = Date.now() + 30000
+  for (let start = 0; start < keys.length; start += 50) {
+    const batch = keys.slice(start, start + 50)
+    const sent = Date.now()
+    const body = { storeId: store.length > 0 ? store : null, view: 'MINE', statusOnly: true,
+      contacts: store.length > 0 ? batch : [] as string[], identities: store.length == 0 ? batch : [] as string[] } as UTSJSONObject
+    const data = crmObject(await crmCall('/crm/wecom/contact-status', 'POST', body))
+    const ttl = (data.getNumber('expiresAt') ?? 0) - (data.getNumber('serverTime') ?? 0)
+    if (ttl <= 0 || ttl > 30000) throw new Error('企微状态已到期')
+    until = Math.min(until, sent + ttl)
+    const items = (data['items'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
+    items.forEach((item: UTSJSONObject) => {
+      const key = item.getString('key') ?? ''
+      const code = item.getString('status') ?? ''
+      const sync = item.getNumber('syncedAt') ?? 0
+      const time = sync > 0 ? ' · 同步于 ' + new Date(sync + 28800000).toISOString().substring(5,16).replace('T',' ') : ''
+      if (batch.includes(key)) rows.push({ key: key, text: wecomStateText(code) + time, known: wecomStateText(code) != '状态待更新', connected: code == 'SELF' || code == 'COLLEAGUE' } as WecomState)
+    })
+  }
+  if (until <= Date.now()) throw new Error('企微状态已到期')
+  return { rows: rows, until: until } as WecomWindow
 }

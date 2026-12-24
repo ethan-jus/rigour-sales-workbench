@@ -10,7 +10,8 @@ function fixture(page, nearby = false, deferAreas = false) {
   const modules = {
     '../../services/api.uts': { apiErrorMessage: () => '暂无此功能或数据的权限，请联系管理员。' },
     '../../services/voice-profile.uts': {takeEnrolledAction:()=>false},
-    '../../services/wecom.uts': { wecomSummary: async () => ({active: '—'}), wecomStoreCount: async () => '—' },
+    '../../services/field-track-queue.uts': {trackSync: {online: true}},
+    '../../services/wecom.uts': { wecomStates: async () => [], wecomSummary: async () => ({active: '—'}), wecomStoreCount: async () => '—' },
     '../../services/config.uts': {appEnvironment:{environment:'test'}},
     '../../services/session.uts': { session, hasPermission: p => session.authenticated && session.permissions.includes(p), requireSession: () => session.authenticated },
     '../../services/crm.uts': { crmOwner: owner, crmToday: () => '2026-11-12', crmMessage: e => e.message,
@@ -32,7 +33,7 @@ function fixture(page, nearby = false, deferAreas = false) {
   const state = page == 'customers' ? 'data, publicCount, loading, period, error' : 'rows, total, cursor, loading, kind, showCustomerTabs, province, city, county, error, nearAnchor, nearCurrent, nearChanged, locationError, nearDisplayed'
   const actions = page == 'customers' ? 'reload, selectPeriod' : 'load, switchView, more, claim, refreshLocation'
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/' + page + '/' + page + '.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-  const context = { exports: {}, require: name => modules[name], ref, computed, watch, setInterval: callback => {timers.push(callback);return timers.length}, clearInterval: () => {},
+  const context = { exports: {}, require: name => modules[name], ref, computed, watch, setTimeout, clearTimeout, setInterval: callback => {timers.push(callback);return timers.length}, clearInterval: () => {},
     onBackPress(){}, onLoad: callback => hooks.load = callback, onShow: callback => hooks.show = callback, onHide: callback => hooks.hide = callback, onUnload: callback => hooks.unload = callback,
     uni: { showModal: value => modals.push(value), navigateTo: () => {}, showToast: () => {} } }
   vm.runInNewContext(ts.transpileModule(source + '\nexports.view = {' + state + '}; exports.actions = {' + actions + '};', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
@@ -237,7 +238,8 @@ function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
     '../../services/work-diagnostics.uts': {recordWorkDiagnostic:(action,stage,details)=>diagnostics.push({action,stage,...details})},
     '../../services/work-diagnostic-reason.uts': {workDiagnosticReason:message=>message==='请到店后再开始拜访'?'OUTSIDE_RADIUS':'UNKNOWN'},
     '../../services/voice-profile.uts': {takeEnrolledAction:()=>false},
-    '../../services/wecom.uts': { wecomSummary: async () => ({active: '—'}), wecomStoreCount: contactReads.wecom ?? (async () => '—') },
+    '../../services/field-track-queue.uts': {trackSync: {online: true}},
+    '../../services/wecom.uts': { wecomStates: async () => [], wecomSummary: async () => ({active: '—'}), wecomStoreCount: contactReads.wecom ?? (async () => '—') },
     '../../services/api.uts': { apiErrorMessage: code => ({CRM_STORE_VISIT_OUTSIDE_RADIUS:'请到店后再开始拜访', CRM_STORE_OWNERSHIP_CHANGED:'门店归属已变化，请刷新客户状态。', FORBIDDEN:'暂无此功能或数据的权限，请联系管理员。', SALES_VOICE_PROFILE_REQUIRED:'开始拜访前请先登记本人声音'}[code] ?? code) },
     '../../services/customer-cache.uts': { invalidateCustomerCache: () => invalidations.push(true) },
     '../../services/config.uts': { appEnvironment: { environment: 'test' } },
@@ -261,7 +263,7 @@ function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
   }
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-detail/customer-detail.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
   const exports = '\nexports.view={busy,loading,visitPhase,needsAttendance,detail,activeVisit,resumeVisit,visits,error,blocked,claimAvailableAt,claimMessage,publicStore}; exports.contactForm={newContact,closeContact,contactSaved,contactOpen,contactSaving,contactFilter,people}; exports.contactState=()=>({contactsLoaded:contactsLoaded.value,contactsError:contactsError.value,wecomError:wecomError.value,wecomCount:wecomCount.value}); exports.claim=claim; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; detail.value={ownershipId:"owned",ownerEmployeeId:"employee",longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
-  const ctx = { exports:{}, require:n=>modules[n], origin, policy, ref, computed, watch, Error, setInterval:()=>1,clearInterval:()=>{},
+  const ctx = { exports:{}, require:n=>modules[n], origin, policy, ref, computed, watch, Error, setTimeout, clearTimeout, setInterval:()=>1,clearInterval:()=>{},
     onBackPress:f=>hooks.back=f,onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,
     uni:{getStorageSync:()=>null,setStorageSync:()=>{},showToast:()=>{},getAppAuthorizeSetting:()=>({locationAuthorized:"authorized"}),showModal:o=>modals.push(o),navigateTo:o=>navigations.push(o)} }
   vm.runInNewContext(ts.transpileModule(source+exports,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
