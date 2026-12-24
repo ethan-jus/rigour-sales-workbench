@@ -11,7 +11,7 @@
         <template v-if="mode == 'edit'"><text class="label">姓名或称呼 *</text><input class="field" v-model="name" maxlength="100" /></template>
         <template v-if="mode == 'edit' || mode == 'link'"><text class="label">本店角色 *（可多选，首项供旧版显示）</text>
           <view v-if="status == 'ACTIVE'" class="role-options">
-            <button v-for="option in roleOptions" :key="option.name" class="small-button" :disabled="busy" @click="toggleRole(option)">{{ option.name }}</button>
+            <button v-for="option in roleOptions" :key="option.name" :class="hasRole(option.name) ? 'small-button role-selected' : 'small-button'" :disabled="busy" @click="toggleRole(option)">{{ hasRole(option.name) ? '✓ ' : '' }}{{ option.name }}</button>
           </view>
           <button v-for="item in selectedRoles" :key="item.name" class="secondary" :disabled="busy || status == 'LEFT'" @click="removeRole(item.name)">{{ item.name }} ×</button>
           <view v-if="status == 'ACTIVE'" class="search-row">
@@ -74,8 +74,11 @@ async function loadRoleOptions(): Promise<void> {
     // Existing roles and free text remain available without dictionary access.
   }
 }
+function hasRole(value: string): boolean {
+  return selectedRoles.value.some((r: CrmRole): boolean => r.name == value)
+}
 function toggleRole(item: CrmRole): void {
-  if (selectedRoles.value.some((r: CrmRole): boolean => r.name == item.name)) removeRole(item.name)
+  if (hasRole(item.name)) removeRole(item.name)
   else selectedRoles.value.push(item)
 }
 function changePrimary(event: UniSwitchChangeEvent): void { primary.value = event.detail.value }
@@ -191,4 +194,5 @@ watch((): string => crmOwner(), (_owner: string) => { if (pageVisible) showPage(
 <style>
 @import '../../styles/crm.css';
 .role-options { flex-direction: row; flex-wrap: wrap; }
+.role-selected { background-color: #e56335; color: #ffffff; }
 </style>

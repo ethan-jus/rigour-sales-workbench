@@ -165,9 +165,9 @@ function addRole() {
   role.value = '';
 }
 async function save() {
+  if (busy.value) return;
   addRole();
   const roles = selectedRoles();
-  if (busy.value) return;
   if (
     ['create', 'edit', 'link'].includes(dialog.value) &&
     (!roles.length || (dialog.value !== 'link' && !name.value.trim()))
