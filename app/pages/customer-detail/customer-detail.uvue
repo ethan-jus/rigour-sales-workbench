@@ -26,9 +26,19 @@
     </view></scroll-view>
     <view v-if="own || publicStore" class="c-detail-footer">
     <text v-if="publicStore && canClaim && claimAvailableAt.length > 0" class="c-muted c-cooldown-until">可再次认领 {{ claimAvailableAt }}（北京时间）</text>
-    <text v-if="own && canVisit && !activeVisit && !needsAttendance" class="c-muted">开始拜访需要定位和麦克风权限。录音前请告知在场人员并取得同意。</text>
-    <button v-if="kitReady && !activeVisit" class="c-control" :disabled="busy" @click="offlineEntry">地下室无信号 · 离线拜访</button>
-    <view v-if="own && needsAttendance" class="c-intake-attendance"><text class="c-muted sw-grow">{{ attendance.day == null ? '签到后即可开始拜访' : '当天作业已结束，恢复后可继续拜访' }}</text></view><view class="c-bottom"><view v-if="own && canVisit" class="c-bottom-control"><work-image v-if="visitPhase.length == 0" class="c-bottom-icon" src="/static/home/visit.svg" @click="visit" /><button :class="busy || loading ? 'c-bottom-button c-visit-disabled' : 'c-bottom-button'" :loading="visitPhase.length > 0" :disabled="busy || loading || (workBlocked && !activeVisit)" @click="visit">{{ visitPhase.length > 0 ? visitPhase : activeVisit ? '继续拜访' : needsAttendance ? attendanceLabel : '开始拜访' }}</button></view><view v-if="own && canProducts" class="c-bottom-control c-bottom-gap"><work-image class="c-bottom-icon" src="/static/customers/bag-orange.svg" /><button class="c-bottom-button c-bottom-secondary" :disabled="busy || loading || workBlocked" @click="startOrder">下单</button></view><button v-if="publicStore && canClaim" :class="blocked.length > 0 ? 'c-bottom-button c-bottom-claim c-claim-button-disabled' : 'c-bottom-button c-bottom-claim'" :disabled="busy || loading || blocked.length > 0" @click="claim">{{ blocked == '本人冷却中' ? '冷却中，暂不可认领' : blocked.length > 0 ? '暂不可认领' : '认领' }}</button></view></view>
+    <view v-if="showVisitBlock" class="c-intake-attendance">
+      <text class="c-muted sw-grow">{{ visitBlockHint }}</text>
+    </view>
+    <text v-else-if="own && canVisit && !activeVisit && !needsAttendance" class="c-muted">开始拜访需要定位和麦克风权限。录音前请告知在场人员并取得同意。</text>
+    <button v-if="kitReady && !activeVisit && !workBlocked" class="c-control" :disabled="busy" @click="offlineEntry">地下室无信号 · 离线拜访</button>
+    <view v-if="own && needsAttendance && !showVisitBlock" class="c-intake-attendance"><text class="c-muted sw-grow">{{ attendance.day == null ? '签到后即可开始拜访' : '当天作业已结束，恢复后可继续拜访' }}</text></view>
+    <view class="c-bottom">
+      <view v-if="showVisitBlock" class="c-bottom-control">
+        <button v-if="canCheckBusiness" class="c-bottom-button c-status-button" :disabled="busy || loading" @click="checkBusiness">核实经营状态</button>
+        <button v-else class="c-bottom-button c-status-button c-visit-disabled" disabled>{{ visitBlockLabel }}</button>
+      </view>
+      <view v-else-if="own && canVisit" class="c-bottom-control"><work-image v-if="visitPhase.length == 0" class="c-bottom-icon" src="/static/home/visit.svg" @click="visit" /><button :class="busy || loading ? 'c-bottom-button c-visit-disabled' : 'c-bottom-button'" :loading="visitPhase.length > 0" :disabled="busy || loading" @click="visit">{{ visitLabel }}</button></view>
+      <view v-if="own && canProducts" class="c-bottom-control c-bottom-gap"><work-image class="c-bottom-icon" src="/static/customers/bag-orange.svg" /><button class="c-bottom-button c-bottom-secondary" :disabled="busy || loading || workBlocked" @click="startOrder">下单</button></view><button v-if="publicStore && canClaim" :class="blocked.length > 0 ? 'c-bottom-button c-bottom-claim c-claim-button-disabled' : 'c-bottom-button c-bottom-claim'" :disabled="busy || loading || blocked.length > 0" @click="claim">{{ blocked == '本人冷却中' ? '冷却中，暂不可认领' : blocked.length > 0 ? '暂不可认领' : '认领' }}</button></view></view>
     <store-contact-sheet v-if="contactOpen && own && canVisit" :open="true" :in-visit="false" :store-id="id" @cancel="closeContact" @saving="setContactSaving" @saved="contactSaved" />
   </view>
 </template>
@@ -82,6 +92,20 @@ const linkVisible = ref(false)
 let visible = false; let entryGeneration = 0; let visitGeneration = 0; let entryTimer = 0
 const canRelease = computed((): boolean => hasPermission('crm:pool:release')); const workBlocked = computed((): boolean => detail.value?.businessStatus == 'TEMP_CLOSED' || detail.value?.businessStatus == 'CLOSED');
 const canOrders = computed((): boolean => hasPermission('order:read')); const canManage = computed((): boolean => hasPermission('crm:store:manage')); const canStatus = computed((): boolean => hasPermission('crm:store:status-write')); const canVisit = computed((): boolean => hasPermission('crm:store:visit-write')); const canProducts = computed((): boolean => hasPermission('erp:product:read') && hasPermission('crm:customer:read')); const canClaim = computed((): boolean => hasPermission('crm:pool:claim'))
+const showVisitBlock = computed((): boolean => own.value && canVisit.value && workBlocked.value && !activeVisit.value && !loading.value)
+const canCheckBusiness = computed((): boolean => showVisitBlock.value && canStatus.value && detail.value?.businessStatus == 'TEMP_CLOSED')
+const visitBlockLabel = computed((): string => detail.value?.businessStatus == 'CLOSED' ? '门店已停业' : '门店暂停营业')
+const visitBlockHint = computed((): string => {
+  if (canCheckBusiness.value) return '门店暂停营业，暂不能开始拜访。若已复业，请先更新经营状态。'
+  return visitBlockLabel.value + '，暂不能开始拜访。如已复业，请联系管理员核实经营状态。'
+})
+const visitLabel = computed((): string => {
+  if (visitPhase.value.length > 0) return visitPhase.value
+  if (loading.value) return '核对拜访记录…'
+  if (busy.value) return '处理中…'
+  if (activeVisit.value) return '继续拜访'
+  return needsAttendance.value ? attendanceLabel.value : '开始拜访'
+})
 const relationLabel = computed((): string => own.value ? '我的私海' : publicStore.value ? '公海' : relation.value == 'TRANSFERRED' ? '已转交 · 历史合作' : '历史合作')
 async function getEntryPolicy(force: boolean = false): Promise<VisitEntryPolicy> {
   const version = entryGeneration; const account = crmOwner()
@@ -114,7 +138,7 @@ async function prepareOffline(request: number): Promise<void> {
   } catch (_) { kitReady.value = false }
 }
 async function offlineEntry(): Promise<void> {
-  if (busy.value) return
+  if (busy.value || workBlocked.value) return
   busy.value = true
   try { await startLocalVisit(id.value,visitPlanId.value) } catch (e) { error.value = crmMessage(e) }
   finally { busy.value = false }
@@ -246,7 +270,10 @@ function showOrders(unpaidFilter: boolean): void { tab.value = 'orders'; if (unp
 function moreOrders(): void { if (!orderLoading.value && orders.value.length < orderTotal.value) loadOrders(true) }
 function retryOrders(): void { loadOrders(false) }
 function openOrder(orderId: string): void { uni.navigateTo({ url: '/pages/commerce/commerce?view=order-detail&id=' + orderId }) }
-function editor(mode: string, contact: string = '', method: string = ''): void { uni.navigateTo({ url: '/pages/crm/crm?store=' + id.value + '&editor=' + mode + '&contact=' + contact + '&method=' + method }) }
+function editor(mode: string, contact: string = '', method: string = ''): void { uni.navigateTo({ url: '/pages/crm/crm?store=' + id.value + '&editor=' + mode + '&contact=' + contact + '&method=' + method, fail: (_) => uni.showToast({ title: '页面打开失败，请返回后重试', icon: 'none' }) }) }
+function checkBusiness(): void {
+  if (visible && canCheckBusiness.value && !busy.value) editor('business')
+}
 function editProfile(): void { editor('profile') }
 function moreActions(): void { const names: string[] = []; const modes: string[] = []; if (canStatus.value) { names.push('经营状态'); modes.push('business') }; if (canRelease.value) { names.push('释放到公海'); modes.push('release') }; uni.showActionSheet({ itemList: names, success: (r) => editor(modes[r.tapIndex]) }) }
 const contactOpen = ref(false); const contactSaving = ref(false)
@@ -267,9 +294,9 @@ function phone(value: string): void { uni.makePhoneCall({ phoneNumber: value }) 
 function navigate(): void { const store = detail.value; if (store == null || store.longitude == null || store.latitude == null || store.coordinateSystem != 'GCJ02') { uni.showToast({ title: '门店定位待核实', icon: 'none' }); return }; uni.navigateTo({ url: '/pages/customer-location/customer-location?store=' + encodeURIComponent(store.id) + '&view=' + (store.pool == 'PUBLIC' ? 'PUBLIC' : 'MINE') }) }
 function openVisit(record: DetailVisit): void { if (record.capture.length > 0 && hasPermission('sales:visit:own:read')) uni.navigateTo({ url: '/pages/crm-visit/crm-visit?store=' + id.value + '&visit=' + record.id + '&capture=' + record.capture }) }
 async function visit(): Promise<void> {
+  if (!visible || busy.value || loading.value || !own.value || !canVisit.value || (workBlocked.value && !activeVisit.value)) return
   const pending = localVisits().find((v): boolean => v.ended == 0)
   if (pending != null) { openLocalVisit(pending); return }
-  if (busy.value || loading.value || !own.value || !canVisit.value || (workBlocked.value && !activeVisit.value)) return
   busy.value = true; visitPhase.value = '准备拜访…'
   const version = ++visitGeneration; const account = crmOwner()
   const current = (): boolean => visible && version == visitGeneration && account == crmOwner()
@@ -289,7 +316,11 @@ async function visit(): Promise<void> {
         visitPhase.value = '核对门店归属…'
         const latest = await crmDetail(id.value, 'MINE')
         if (!current()) return
-        if (latest.pool != 'PRIVATE' || latest.ownershipId != detail.value?.ownershipId || latest.ownerEmployeeId != detail.value?.ownerEmployeeId || (['TEMP_CLOSED', 'CLOSED'].includes(latest.businessStatus) && !activeVisit.value)) {
+        const closed = ['TEMP_CLOSED', 'CLOSED'].includes(latest.businessStatus) && !activeVisit.value
+        if (latest.pool != 'PRIVATE' || latest.ownershipId != detail.value?.ownershipId || latest.ownerEmployeeId != detail.value?.ownerEmployeeId || closed) {
+          entry['reason'] = 'REJECTED'
+          recordWorkDiagnostic(action, 'FAILED', entry)
+          uni.showToast({ title: closed ? '门店已停业或暂停营业，无法开始拜访' : '门店归属已变化，请核对后再试', icon: 'none' })
           await reload()
           return
         }
@@ -429,6 +460,7 @@ watch((): string => crmOwner(), (_value: string) => { stopEntry(); resumeVisit.v
 .c-bottom-control { flex: 1; height: 48px; position: relative; }
 .c-bottom-gap { margin-left: 10px; }
 .c-bottom-button { width: 100%; padding-left: 28px; }
+.c-status-button { padding: 0; }
 .c-bottom-secondary { margin-left: 0; }
 .c-bottom-claim { padding-left: 0; }
 .c-cooldown-until { text-align: center; font-size: 13px; }

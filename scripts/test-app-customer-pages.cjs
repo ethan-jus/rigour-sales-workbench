@@ -221,7 +221,7 @@ test('cold public list starts while area metadata and GPS are pending', async ()
  assert.equal(f.requests.length,1);assert.equal(f.view.province.value,'');assert.equal(f.view.cursor.value,'next')
 })
 
-function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
+function visitEntryFixture(microphoneGranted = true, contactReads = {}, canEditStatus = true) {
   const session = reactive({ authenticated: true, revision: 1 })
   const owner = () => 'tenant:user:' + session.revision
   const hooks = {}, modals = [], navigations = [], diagnostics = [], starts = [], checks = [], locationCalls = [], invalidations = []
@@ -244,7 +244,7 @@ function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
     '../../services/customer-cache.uts': { invalidateCustomerCache: () => invalidations.push(true) },
     '../../services/config.uts': { appEnvironment: { environment: 'test' } },
     '../../services/offline-visit.uts': {localVisits:()=>[],forgetKit:()=>{}},
-    '../../services/session.uts': { hasPermission: () => true },
+    '../../services/session.uts': { hasPermission: code => code !== 'crm:store:status-write' || canEditStatus },
     '../../services/visit-return.uts': { signInForStore: (...args) => returns.push(args) },
     '../../services/attendance.uts': { attendance: {day:null}, refreshAttendance: async () => { checks.push('attendance'); return day }, checkInAttendance: async () => checks.push('checkin') },
     '../../services/crm.uts': { crmOwner: owner, crmMessage: e => e.message, crmStartVisit: (...args) => { starts.push(args); return start(...args) },
@@ -262,7 +262,7 @@ function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
 
   }
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-detail/customer-detail.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-  const exports = '\nexports.view={busy,loading,visitPhase,needsAttendance,detail,activeVisit,resumeVisit,visits,error,blocked,claimAvailableAt,claimMessage,publicStore}; exports.contactForm={newContact,closeContact,contactSaved,contactOpen,contactSaving,contactFilter,people}; exports.contactState=()=>({contactsLoaded:contactsLoaded.value,contactsError:contactsError.value,wecomError:wecomError.value,wecomCount:wecomCount.value}); exports.claim=claim; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; detail.value={ownershipId:"owned",ownerEmployeeId:"employee",longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
+  const exports = '\nexports.checkBusiness=checkBusiness; exports.offlineEntry=offlineEntry; exports.view={busy,loading,visitPhase,visitLabel,showVisitBlock,canCheckBusiness,visitBlockHint,visitBlockLabel,needsAttendance,detail,activeVisit,resumeVisit,visits,error,blocked,claimAvailableAt,claimMessage,publicStore}; exports.contactForm={newContact,closeContact,contactSaved,contactOpen,contactSaving,contactFilter,people}; exports.contactState=()=>({contactsLoaded:contactsLoaded.value,contactsError:contactsError.value,wecomError:wecomError.value,wecomCount:wecomCount.value}); exports.claim=claim; exports.reload=reload; exports.visit=visit; exports.prepare=prepareEntry; exports.ready=()=>{visible=true; own.value=true; id.value="100"; detail.value={ownershipId:"owned",ownerEmployeeId:"employee",longitude:120.005,latitude:30.002,coordinateSystem:"GCJ02",businessStatus:"OPEN"};};'
   const ctx = { exports:{}, require:n=>modules[n], origin, policy, ref, computed, watch, Error, setTimeout, clearTimeout, setInterval:()=>1,clearInterval:()=>{},
     onBackPress:f=>hooks.back=f,onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,
     uni:{getStorageSync:()=>null,setStorageSync:()=>{},showToast:()=>{},getAppAuthorizeSetting:()=>({locationAuthorized:"authorized"}),showModal:o=>modals.push(o),navigateTo:o=>navigations.push(o)} }
@@ -271,6 +271,56 @@ function visitEntryFixture(microphoneGranted = true, contactReads = {}) {
   return {...ctx.exports,session,hooks,modals,navigations,diagnostics,starts,checks,locationCalls,origin,policy,returns,claims,invalidations,setStore:s=>store=s,setDay:d=>day=d,
     captureReads,setRecords:r=>records=r,setCaptureRead:f=>captureRead=f,setPrepared:p=>prepared=p,setPolicyLoad:f=>policyLoad=f,setLocate:f=>locate=f,setStart:f=>start=f}
 }
+
+test('temporary closure offers status verification only, then reopening enables a fresh visit',async()=>{
+  const f=visitEntryFixture()
+  f.view.detail.value.businessStatus='TEMP_CLOSED'
+  assert.equal(f.view.showVisitBlock.value,true)
+  assert.equal(f.view.canCheckBusiness.value,true)
+  assert.match(f.view.visitBlockHint.value,/暂停营业.*复业/)
+  await f.visit(); await f.offlineEntry()
+  assert.equal(f.navigations.length,0); assert.equal(f.view.error.value,'')
+  f.checkBusiness()
+  assert.match(f.navigations[0].url,/store=100&editor=business/)
+  assert.equal(f.view.detail.value.businessStatus,'TEMP_CLOSED')
+  assert.deepEqual([f.starts.length,f.checks.length,f.locationCalls.length],[0,0,0])
+  await f.reload()
+  assert.equal(f.view.showVisitBlock.value,false); assert.equal(f.view.visitLabel.value,'开始拜访')
+  assert.equal(f.starts.length,0)
+  const visit=f.visit(); await flush()
+  assert.equal(f.starts.length,1); f.navigations[1].success({});await visit
+})
+test('no edit access or permanent closure explains the block without opening a status editor',async()=>{
+  for(const status of ['TEMP_CLOSED','CLOSED']){
+    const f=visitEntryFixture(true,{},status==='CLOSED')
+    f.view.detail.value.businessStatus=status
+    assert.equal(f.view.showVisitBlock.value,true); assert.equal(f.view.canCheckBusiness.value,false)
+    assert.match(f.view.visitBlockHint.value,/联系管理员/); assert.match(f.view.visitBlockLabel.value,/暂停营业|已停业/)
+    f.checkBusiness();await f.visit()
+    assert.deepEqual([f.navigations.length,f.starts.length,f.locationCalls.length],[0,0,0])
+  }
+})
+test('loading shows progress and an ongoing visit can still resume after temporary closure',async()=>{
+  const f=visitEntryFixture()
+  f.view.detail.value.businessStatus='TEMP_CLOSED';f.view.loading.value=true
+  assert.match(f.view.visitLabel.value,/核对/); f.checkBusiness(); await f.visit()
+  assert.equal(f.navigations.length,0)
+  f.view.loading.value=false;f.view.activeVisit.value=true
+  f.view.resumeVisit.value={storeId:'100',visitId:'existing',captureId:'capture',ownershipId:'owned'}
+  f.setStore({...f.view.detail.value,pool:'PRIVATE'})
+  assert.equal(f.view.showVisitBlock.value,false);assert.equal(f.view.visitLabel.value,'继续拜访')
+  const visit=f.visit(); await flush()
+  assert.equal(f.starts.length,0);assert.match(f.navigations[0].url,/visit=existing/)
+  f.navigations[0].success({});await visit
+})
+test('closure after opening a store refreshes the explanation before any location or write',async()=>{
+  const f=visitEntryFixture()
+  f.setStore({...f.view.detail.value,pool:'PRIVATE',businessStatus:'TEMP_CLOSED',name:'Store',holdReason:'',deadline:'',claimBlocked:'',cooldown:''})
+  await f.visit()
+  assert.equal(f.view.showVisitBlock.value,true);assert.equal(f.view.busy.value,false)
+  assert.deepEqual([f.starts.length,f.locationCalls.length,f.navigations.length],[0,0,0])
+  assert.equal(f.diagnostics.at(-1).reason,'REJECTED')
+})
 
 test('store detail opens the inline contact sheet, cancels in place and shows the saved contact',async()=>{
   const f=visitEntryFixture(), form=f.contactForm
