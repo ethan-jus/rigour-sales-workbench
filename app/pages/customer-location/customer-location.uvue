@@ -2,7 +2,7 @@
   <view class="sw-page">
     <view v-if="ready" class="sw-grow"><store-location-map :longitude="longitude" :latitude="latitude" :selectable="false" /></view>
     <view v-else class="location-empty"><text class="location-address">{{ loading ? '正在加载门店位置…' : error }}</text><button v-if="!loading" class="sw-text-button" @click="load">重新加载</button></view>
-    <view v-if="ready" class="location-card"><text class="location-name">{{ name }}</text><text class="location-address">{{ address }}</text><view class="sw-row"><button class="sw-text-button" @click="copyAddress">复制地址</button><!-- #ifdef APP-ANDROID --><button class="location-navigation" @click="navigate">导航到店</button><!-- #endif --></view></view>
+    <view v-if="ready" class="location-card"><view class="location-inner"><text class="location-name">{{ name }}</text><text class="location-address">{{ address }}</text><view class="sw-row location-actions"><button class="location-copy" @click="copyAddress">复制地址</button><!-- #ifdef APP-ANDROID --><button class="location-navigation" @click="navigate">导航到店</button><!-- #endif --></view></view></view>
   </view>
 </template>
 <script setup lang="uts">
@@ -39,8 +39,14 @@ watch((): string => crmOwner(), (_owner: string) => { generation++; ready.value 
 <style>
 @import '../../styles/workbench-ui.css';
 .location-empty { flex: 1; align-items: center; justify-content: center; padding: 24px; }
-.location-card { padding: 18px 20px 24px; background-color: #ffffff; }
-.location-name { font-size: 17px; font-weight: 600; color: #252a30; margin-bottom: 8px; }
-.location-address { font-size: 14px; line-height: 22px; color: #687483; margin-bottom: 12px; }
-.location-navigation { flex: 1; margin-left: 20px; height: 44px; line-height: 44px; border-width: 0; border-radius: 8px; background-color: #c64c1c; color: #ffffff; font-size: 15px; }
+.location-card { background-color: #ffffff; border-top-left-radius: 18px; border-top-right-radius: 18px; border-top-width: 1px; border-top-style: solid; border-top-color: #eaedf0; padding-bottom: var(--uni-safe-area-inset-bottom); }
+.location-inner { padding: 18px 18px 16px; }
+.location-name { font-size: 18px; line-height: 26px; font-weight: bold; color: #181d24; margin-bottom: 6px; }
+.location-address { font-size: 13px; line-height: 20px; color: #687380; margin-bottom: 16px; }
+.location-actions { align-items: center; }
+.location-copy { flex: 1; margin: 0; height: 46px; line-height: 44px; border-width: 1px; border-style: solid; border-color: #d8dee4; border-radius: 12px; background-color: #ffffff; color: #181d24; font-size: 14px; font-weight: 600; }
+.location-navigation { flex: 1; margin: 0 0 0 10px; height: 46px; line-height: 46px; border-width: 0; border-radius: 12px; background-color: #c64c1c; color: #ffffff; font-size: 14px; font-weight: 600; }
+/* #ifdef APP-ANDROID */
+.location-name,.location-copy,.location-navigation { font-family: sans-serif; }
+/* #endif */
 </style>

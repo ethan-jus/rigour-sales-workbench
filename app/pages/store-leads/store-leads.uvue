@@ -1,9 +1,9 @@
 <template>
   <view class="sw-page i-page">
-    <view class="c-filters i-content"><button v-for="f in filters" :key="f.code" :class="status == f.code ? 'i-link c-orange' : 'i-link'" :disabled="loading" @click="filter(f.code)">{{ f.name }}</button></view>
+    <view class="leads-bar"><view class="leads-tabs"><button v-for="f in filters" :key="f.code" :class="status == f.code ? 'leads-tab leads-tab-active' : 'leads-tab'" :disabled="loading" @click="filter(f.code)">{{ f.name }}</button></view></view>
     <scroll-view class="sw-grow" direction="vertical"><view class="i-content">
-      <view v-for="row in rows" :key="row.id" class="i-row" @click="open(row.id)"><view class="sw-between"><text class="i-name sw-grow">{{ row.name }}</text><text :class="row.status == 'REJECTED' ? 'i-tag' : 'i-tag i-tag-blue'">{{ row.statusLabel }}</text></view><text class="i-address">{{ row.address }}</text><text v-if="row.reason.length > 0" class="i-caption">{{ row.reason }}</text><text class="i-caption">{{ row.submittedAt }}</text></view>
-      <text v-if="loading" class="i-caption">正在加载…</text><view v-if="!loading && rows.length == 0 && error.length == 0" class="i-empty"><text class="i-name">暂无提报</text><text class="i-address">手动填写的门店会在这里显示进度。</text></view>
+      <view v-for="row in rows" :key="row.id" class="i-row" hover-class="sw-pressed" @click="open(row.id)"><view class="sw-between"><text class="i-name sw-grow">{{ row.name }}</text><text :class="row.status == 'REJECTED' ? 'i-tag' : 'i-tag i-tag-blue'">{{ row.statusLabel }}</text></view><store-source-badge source="MANUAL" /><text class="i-address">{{ row.address }}</text><text v-if="row.reason.length > 0" class="leads-reason">{{ row.reason }}</text><text class="i-caption">{{ row.submittedAt }}</text></view>
+      <text v-if="loading" class="i-caption leads-state">正在加载…</text><view v-if="!loading && rows.length == 0 && error.length == 0" class="i-empty"><text class="i-name">暂无提报</text><text class="i-address">手动填写的门店会在这里显示审核进度。</text></view>
       <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button class="i-link" :disabled="loading" @click="reload">重试</button></view><button v-if="rows.length < total" class="i-link" :disabled="loading" @click="more">加载更多</button>
     </view></scroll-view>
   </view>
@@ -25,4 +25,10 @@ watch((): string => crmOwner(), (_owner: string) => { generation++; rows.value =
 </script>
 <style>
 @import '../../styles/store-intake.css';
+.leads-bar { background-color: #ffffff; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eaedf0; padding: 10px 16px; }
+.leads-tabs { flex-direction: row; padding: 3px; border-radius: 12px; background-color: #e9ecf0; max-width: 528px; width: 100%; align-self: center; }
+.leads-tab { flex: 1; margin: 0; padding: 0; height: 34px; line-height: 34px; border-width: 0; border-radius: 9px; background-color: transparent; font-size: 13px; font-weight: 500; color: #5c6570; }
+.leads-tab-active { background-color: #ffffff; color: #181d24; font-weight: bold; }
+.leads-reason { color: #c22e24; font-size: 12px; line-height: 19px; margin-bottom: 4px; }
+.leads-state { text-align: center; padding: 20px 0; }
 </style>

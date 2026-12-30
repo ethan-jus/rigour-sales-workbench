@@ -1,0 +1,40 @@
+<template>
+  <view :class="'origin ' + tone">
+    <work-image v-if="icon.length > 0" class="origin-icon" :src="icon" />
+    <text :class="'origin-label ' + tone + '-label'">{{ label }}</text>
+  </view>
+</template>
+<script setup lang="uts">
+const props = defineProps<{ source: string }>()
+const tone = computed((): string => {
+  if (props.source == 'AMAP') return 'origin-blue'
+  if (props.source == 'TIANDITU') return 'origin-green'
+  if (props.source == 'MANUAL') return 'origin-amber'
+  return 'origin-grey'
+})
+const label = computed((): string => {
+  if (props.source == 'AMAP') return '高德地图'
+  if (props.source == 'TIANDITU') return '天地图'
+  if (props.source == 'MANUAL') return '手动新增'
+  return '来源待确认'
+})
+const icon = computed((): string => {
+  if (props.source == 'AMAP') return '/static/store-source/navigation.svg'
+  if (props.source == 'TIANDITU') return '/static/store-source/globe.svg'
+  if (props.source == 'MANUAL') return '/static/store-source/pen.svg'
+  return ''
+})
+</script>
+<style>
+.origin { flex-direction: row; align-items: center; align-self: flex-start; flex-shrink: 0; padding: 2px 6px; margin-top: 4px; margin-right: 6px; border-radius: 5px; }
+.origin-icon { width: 13px; height: 13px; margin-right: 3px; }
+.origin-label { font-size: 12px; line-height: 17px; font-weight: 500; }
+.origin-blue { background-color: #edf4ff; }
+.origin-blue-label { color: #1855a6; }
+.origin-green { background-color: #e5f6f0; }
+.origin-green-label { color: #086552; }
+.origin-amber { background-color: #fff2e1; }
+.origin-amber-label { color: #8b460e; }
+.origin-grey { background-color: #f0f2f4; }
+.origin-grey-label { color: #525e69; }
+</style>

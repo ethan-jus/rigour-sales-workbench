@@ -9,9 +9,9 @@ import { gpsToMapPoint } from './field-coordinates.uts'
 export type IntakeType = { code: string, name: string, parent: string }
 export type IntakeContext = { areas: CrmArea[], reason: string, pendingLocationReviewEnabled: boolean }
 export type IntakePoint = { poiId?: string, poiName?: string, longitude: number, latitude: number, area: string, address: string, locationPending?: boolean }
-export type IntakePoi = { id: string, name: string, address: string, phone: string, type: string, area: string, longitude: number, latitude: number }
-export type IntakeCandidate = { poi: IntakePoi, state: string, storeId: string, label: string, action: string, distance: string }
-export type CompanyMatch = { label: string, name: string, address: string, area: string, state: string, storeId: string, poiId: string }
+export type IntakePoi = { provider: string, ticket: string, id: string, name: string, address: string, phone: string, type: string, area: string, longitude: number, latitude: number }
+export type IntakeCandidate = { poi: IntakePoi, creationSource: string, state: string, storeId: string, label: string, action: string, distance: string }
+export type CompanyMatch = { creationSource: string, label: string, name: string, address: string, area: string, state: string, storeId: string, poiId: string }
 export function intakeStatus(state: string): string {
   if (state == 'PUBLIC') return '无人跟进'
   if (state == 'MINE') return '你正在跟进'
@@ -54,7 +54,7 @@ export async function intakeCompanySearch(term: string, area: string, page: numb
   const rows = res.getArray<UTSJSONObject>('data')
   if (rows == null) throw new Error('门店归属查询未完成，请重试')
   return rows!.map((row: UTSJSONObject): CompanyMatch => ({
-    label: ownershipLabel(row,requiredString(row,'state')), name: requiredString(row,'name'), address: requiredString(row,'address'), area: requiredString(row,'areaCode'),
+    creationSource: row.getString('creationSource') ?? 'UNKNOWN', label: ownershipLabel(row,requiredString(row,'state')), name: requiredString(row,'name'), address: requiredString(row,'address'), area: requiredString(row,'areaCode'),
     state: requiredString(row,'state'), storeId: row.getString('storeId') ?? '', poiId: row.getString('poiId') ?? ''
   } as CompanyMatch))
 }
@@ -72,13 +72,20 @@ function coordinate(row: UTSJSONObject, key: string, max: number): number {
   return value!
 }
 export function parseIntakePoi(row: UTSJSONObject): IntakePoi {
-  return { id: requiredString(row, 'id'), name: requiredString(row, 'name'), address: requiredString(row, 'address'), phone: row.getString('publicPhone') ?? '', type: row.getString('typeCode') ?? '', area: requiredString(row, 'areaCode'), longitude: coordinate(row, 'longitude', 180), latitude: coordinate(row, 'latitude', 90) } as IntakePoi
+  const provider = row.getString('provider') ?? 'AMAP'
+  if (provider != 'AMAP' && provider != 'TIANDITU') throw new Error('地图来源无法确认，请重新搜索')
+  return { provider: provider, ticket: row.getString('ticket') ?? '', id: requiredString(row, 'id'), name: requiredString(row, 'name'), address: requiredString(row, 'address'), phone: row.getString('publicPhone') ?? '', type: row.getString('typeCode') ?? '', area: requiredString(row, 'areaCode'), longitude: coordinate(row, 'longitude', 180), latitude: coordinate(row, 'latitude', 90) } as IntakePoi
 }
 export function parseIntakeCandidate(row: UTSJSONObject): IntakeCandidate {
   const poi = row.getJSON('poi'); const state = requiredString(row, 'state'); const storeId = row.getString('storeId') ?? ''
   if (poi == null || !['NEW', 'PUBLIC', 'MINE', 'REVIEW', 'UNAVAILABLE', 'HELD'].includes(state) || (['PUBLIC', 'MINE'].includes(state) && storeId.length == 0)) throw new Error('门店查重结果不完整，请刷新')
-  const label = ownershipLabel(row,state); const action = intakeAction(state)
-  return { poi: parseIntakePoi(poi!), state: state, storeId: storeId, label: label, action: action, distance: nearbyDistanceText(row.getNumber('distanceMeters')) } as IntakeCandidate
+  const mapPoi = parseIntakePoi(poi!)
+  const source = (state == 'PUBLIC' || state == 'MINE') ? (row.getString('creationSource') ?? 'UNKNOWN') : ''
+  let label = ownershipLabel(row,state)
+  // 命中已有档案时，徽标仍展示原建档来源，补充显示本次匹配地图。
+  if (source.length > 0 && source != mapPoi.provider) label += mapPoi.provider == 'TIANDITU' ? ' · 天地图匹配' : ' · 高德地图匹配'
+  const action = intakeAction(state)
+  return { poi: mapPoi, creationSource: source, state: state, storeId: storeId, label: label, action: action, distance: nearbyDistanceText(row.getNumber('distanceMeters')) } as IntakeCandidate
 }
 export async function intakeContext(): Promise<IntakeContext> {
   const data = crmObject(await crmCall('/crm/stores/intake/context')); const rows = data.getArray<UTSJSONObject>('areas')
@@ -93,20 +100,25 @@ export async function intakeTypes(): Promise<IntakeType[]> {
 }
 export async function intakeDiscover(keyword: string, area: string, point: IntakePoint | null, radius: number): Promise<IntakeCandidate[]> {
   const near = point == null ? '' : '&longitude=' + point!.longitude.toString() + '&latitude=' + point!.latitude.toString() + '&coordinateSystem=GCJ02&radiusMeters=' + radius.toString()
-  const data = crmObject(await crmCall('/crm/stores/intake/discover?ownership=true&keyword=' + encodeURIComponent(keyword.trim()) + '&areaCode=' + encodeURIComponent(area) + near))
+  const data = crmObject(await crmCall('/crm/stores/intake/discover?ownership=true&keyword=' + encodeURIComponent(keyword.trim()) + '&areaCode=' + encodeURIComponent(area) + near + '&allowBackup=true'))
   const rows = data.getArray<UTSJSONObject>('items')
-  if (rows == null || data.getString('coordinateSystem') != 'GCJ02') throw new Error('高德查询结果不完整，请重试')
+  if (rows == null || data.getString('coordinateSystem') != 'GCJ02') throw new Error('地图查询结果不完整，请重试')
   return rows!.map((r: UTSJSONObject): IntakeCandidate => parseIntakeCandidate(r))
+}
+export function isMapServiceFailure(message: string): boolean {
+  return message.length > 0 && (message == apiErrorMessage('', 503) || message == apiErrorMessage('', 502) ||
+    message == apiErrorMessage('', 504) || ['AMAP_DAILY_LIMIT','AMAP_RATE_LIMIT','AMAP_BUDGET_LIMIT','MAP_PAUSED','MAP_UNAVAILABLE','MAP_BOTH_UNAVAILABLE']
+      .some((code: string): boolean => message == apiErrorMessage(code, 503)))
 }
 export async function intakeResolve(longitude: number, latitude: number, system: string, allowPending: boolean = false): Promise<IntakePoint> {
   if (!Number.isFinite(longitude) || !Number.isFinite(latitude) || Math.abs(longitude) > 180 || Math.abs(latitude) > 90 || (longitude == 0 && latitude == 0)) throw new Error('门店位置无效，请重新定位')
   try {
-    const row = crmObject(await crmCall('/crm/stores/intake/location?longitude=' + longitude.toString() + '&latitude=' + latitude.toString() + '&coordinateSystem=' + system))
+    const row = crmObject(await crmCall('/crm/stores/intake/location?longitude=' + longitude.toString() + '&latitude=' + latitude.toString() + '&coordinateSystem=' + system + '&allowBackup=true'))
     if (row.getString('status') != 'RESOLVED') throw new Error('地址未解析成功，请重新定位')
     return { longitude: coordinate(row, 'amapLongitude', 180), latitude: coordinate(row, 'amapLatitude', 90), area: requiredString(row, 'adcode'), address: requiredString(row, 'formattedAddress') } as IntakePoint
   } catch (e) {
     const message = crmMessage(e)
-    const unavailable = message == apiErrorMessage('', 503) || message == apiErrorMessage('AMAP_DAILY_LIMIT', 503) || message == apiErrorMessage('AMAP_RATE_LIMIT', 503)
+    const unavailable = isMapServiceFailure(message)
     if (!allowPending || !unavailable || (system != 'WGS84' && system != 'GCJ02')) throw e
     // 坐标保留真实选点，地区和地址必须由用户填写、后台核验。
     const point = { longitude: longitude, latitude: latitude, area: '', address: '', locationPending: true } as IntakePoint
@@ -139,10 +151,17 @@ export async function intakeDevicePoint(resolveAddress: boolean = true, allowPen
   requireFreshPoint(location)
   return point
 }
-export async function intakeAdmit(poi: string): Promise<string> {
+export async function intakeAdmit(poi: string, ticket: string = '', provider: string = 'AMAP'): Promise<string> {
+  if (ticket.length > 0) return requiredString(crmObject(await crmMutation('/crm/stores/intake/map', 'POST', { ticket: ticket } as UTSJSONObject)), 'storeId')
+  // 仅兼容旧版服务返回的高德候选。天地图标识不得提交给高德详情接口。
+  if (provider != 'AMAP') throw new Error('门店确认信息已失效，请重新搜索')
   return requiredString(crmObject(await crmMutation('/crm/stores/intake/amap', 'POST', { poiId: poi } as UTSJSONObject)), 'storeId')
 }
-export function openIntakeStore(id: string, source: string, admitted: boolean): void {
+export function openIntakeStore(id: string, source: string, admitted: boolean, replace: boolean = false): void {
+  if (replace) {
+    uni.redirectTo({ url: '/pages/customer-detail/customer-detail?id=' + encodeURIComponent(id) + '&source=' + source + (admitted ? '&admitted=true' : '') })
+    return
+  }
   uni.navigateTo({ url: '/pages/customer-detail/customer-detail?id=' + encodeURIComponent(id) + '&source=' + source + (admitted ? '&admitted=true' : '') })
 }
 export function parseStoreLead(row: UTSJSONObject): StoreLead {

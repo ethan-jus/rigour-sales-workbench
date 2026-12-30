@@ -1,17 +1,33 @@
 <template>
   <view class="sw-page i-page">
+    <view class="poi-top-bar">
+      <view class="poi-back-hit" hover-class="sw-pressed" @click="backToList">
+        <work-image class="poi-back-icon" src="/static/home/chevron-right.svg" />
+        <text class="poi-back-text">返回搜索结果</text>
+      </view>
+    </view>
     <scroll-view class="sw-grow" direction="vertical"><view class="i-content">
-      <button class="poi-secondary" :disabled="busy" @click="backToList">返回搜索结果</button>
-          <text class="i-tag">{{ selected!.label }}</text><text class="i-title">{{ selected!.poi.name }}</text><text class="i-caption">{{ selected!.distance }}</text>
-          <view class="i-map"><store-location-map :longitude="selected!.poi.longitude" :latitude="selected!.poi.latitude" :selectable="false" /></view>
-          <view class="i-fact"><text class="i-fact-label">门店地址</text><text class="c-text sw-grow">{{ selected!.poi.address }}</text></view><view class="i-fact"><text class="i-fact-label">门店分类</text><text class="c-text sw-grow">{{ typeLabel }}</text></view><view class="i-fact"><text class="i-fact-label">所在地区</text><text class="c-text sw-grow">{{ selectedArea }}</text></view><view v-if="selected!.poi.phone.length > 0" class="i-fact"><text class="i-fact-label">公开电话</text><text class="c-text sw-grow">{{ selected!.poi.phone }}</text></view>
-          <text class="i-caption c-section">请核对门牌和分店名称。</text>
-          <view v-if="selected!.state == 'REVIEW'" class="i-notice"><text class="i-notice-text">这家店与公司名录中的门店相似。确认为不同门店时，可提交门头照和门牌供核验。</text></view>
+      <view class="i-card poi-hero">
+        <view class="sw-row"><text class="i-title sw-grow poi-title">{{ selected!.poi.name }}</text><text class="i-tag poi-badge">{{ selected!.label }}</text></view>
+        <store-source-badge :source="selected!.poi.provider" />
+        <text v-if="selected!.distance.length > 0" class="i-caption poi-distance">距离当前位置 {{ selected!.distance }}</text>
+        <button v-if="!showMap && selected!.poi.provider == 'AMAP'" class="i-link" @click="showMap = true">查看地图位置</button>
+        <view v-if="showMap && selected!.poi.provider == 'AMAP'" class="i-map"><store-location-map :longitude="selected!.poi.longitude" :latitude="selected!.poi.latitude" :selectable="false" /></view>
+      </view>
+      <view class="i-card">
+        <view class="i-fact"><text class="i-fact-label">门店地址</text><text class="c-text sw-grow">{{ selected!.poi.address }}</text></view>
+        <view class="i-fact"><text class="i-fact-label">门店分类</text><text class="c-text sw-grow">{{ typeLabel }}</text></view>
+        <view :class="selected!.poi.phone.length > 0 ? 'i-fact' : 'i-fact i-fact-last'"><text class="i-fact-label">所在地区</text><text class="c-text sw-grow">{{ selectedArea }}</text></view>
+        <view v-if="selected!.poi.phone.length > 0" class="i-fact i-fact-last" hover-class="sw-pressed" @click="callPhone"><text class="i-fact-label">公开电话</text><text class="c-text sw-grow">{{ selected!.poi.phone }}</text><text class="poi-call">拨打</text></view>
+      </view>
+      <text class="i-caption poi-tip">请核对门店门牌与分店名称，确保与实际门店一致。</text>
+      <text v-if="replaceOnSuccess == true && selected!.state == 'NEW'" class="i-caption poi-tip">将使用地图原始资料建档。手填内容不会提交，原提报记录保留。</text>
+      <view v-if="selected!.state == 'REVIEW'" class="i-notice"><text class="i-notice-text">这家店与公司名录中的门店相似。确认为不同门店时，可提交门头照和门牌供核验。</text></view>
     </view></scroll-view>
-    <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button v-if="!manualRequired" class="poi-secondary" :disabled="busy" @click="recheck">重新查重</button></view>
-      <view v-if="directoryError.length > 0" class="c-error"><text class="c-error-text">公司门店查询失败。{{ directoryError }}</text><button class="poi-secondary" @click="emit('retryDirectory')">重试</button></view>
+    <view v-if="error.length > 0" class="c-error i-inline-error"><text class="c-error-text">{{ error }}</text><button v-if="!manualRequired" class="poi-secondary" :disabled="busy" @click="recheck">重新查重</button></view>
+      <view v-if="directoryError.length > 0" class="c-error i-inline-error"><text class="c-error-text">公司门店查询失败。{{ directoryError }}</text><button class="poi-secondary" @click="emit('retryDirectory')">重试</button></view>
       <view v-if="manualRequired" class="i-footer"><button class="i-primary" :disabled="busy || !directoryReady" @click="manual">{{ detailLimited ? '手动填写，提交核验' : '带入门店资料，手动提报' }}</button></view>
-      <view v-else-if="selected != null" class="i-footer"><text class="i-caption" style="text-align: center; margin-bottom: 8px">{{ selected!.state == 'NEW' ? '加入公海后可认领到「我的客户」。' : '提交后可在「我的提报」查看进度。' }}</text><button class="i-primary" :disabled="busy || !directoryReady || selected!.state == 'UNAVAILABLE'" @click="admit">{{ !directoryReady ? (directoryError.length > 0 ? '等待重新查重' : '正在核对公司门店…') : busy ? '核验并入库…' : selected!.state == 'REVIEW' ? '确为不同门店，提交核验' : '加入公海' }}</button></view>
+      <view v-else-if="selected != null" class="i-footer"><text class="i-caption poi-footer-hint">{{ selected!.state == 'NEW' ? '无需审核，加入公海后可认领到「我的客户」。' : '提交后可在「我的提报」查看进度。' }}</text><button class="i-primary" :disabled="busy || !directoryReady || selected!.state == 'UNAVAILABLE'" @click="admit">{{ !directoryReady ? (directoryError.length > 0 ? '等待重新查重' : '正在核对公司门店…') : busy ? '正在加入公海…' : selected!.state == 'REVIEW' ? '确为不同门店，提交核验' : '加入公海' }}</button></view>
   </view>
 </template>
 <script setup lang="uts">
@@ -19,14 +35,15 @@ import { apiErrorMessage } from '../../services/api.uts'
 import { hasPermission } from '../../services/session.uts'
 import { crmOwner, crmMessage, CrmArea } from '../../services/crm.uts'
 import { IntakeCandidate, IntakeType, intakeDiscover, intakeTypes, intakeManual, intakeAdmit, openIntakeStore } from '../../services/store-intake.uts'
-const props = defineProps<{ item: IntakeCandidate, areas: CrmArea[], directoryReady: boolean, directoryError: string }>()
+const props = defineProps<{ item: IntakeCandidate, areas: CrmArea[], directoryReady: boolean, directoryError: string, replaceOnSuccess?: boolean }>()
 const emit = defineEmits<{ (event: 'close'): void, (event: 'changed'): void, (event: 'retryDirectory'): void, (event: 'working', value: boolean): void }>()
 const selected = ref<IntakeCandidate | null>(props.item)
+const showMap = ref(false)
 const busy = ref(false); const error = ref(''); const types = ref<IntakeType[]>([])
-const detailLimited = computed((): boolean => error.value.length > 0 && (error.value == apiErrorMessage('AMAP_DAILY_LIMIT', 503) || error.value == apiErrorMessage('AMAP_RATE_LIMIT', 503)))
+const detailLimited = computed((): boolean => error.value.length > 0 && (error.value == apiErrorMessage('AMAP_DAILY_LIMIT', 503) || error.value == apiErrorMessage('AMAP_RATE_LIMIT', 503) || error.value.includes('手动新增')))
 const manualRequired = computed((): boolean => detailLimited.value || error.value.includes('手动提报'))
 const selectedArea = computed((): string => props.areas.find((a: CrmArea): boolean => a.code == selected.value?.poi.area)?.name ?? selected.value?.poi.area ?? '')
-const typeLabel = computed((): string => { const codes = (selected.value?.poi.type ?? '').split('|').join(';').split(';'); const match = types.value.find((t: IntakeType): boolean => codes.includes(t.code.replace('POI_', ''))); return match?.name ?? '分类待核验' })
+const typeLabel = computed((): string => { const codes = (selected.value?.poi.type ?? '').split('|').join(';').split(';'); const match = types.value.find((t: IntakeType): boolean => codes.includes(t.code.replace('POI_', ''))); return match?.name ?? '暂未分类' })
 let generation = 0; const account = crmOwner()
 function current(request: number): boolean { return generation == request && account == crmOwner() }
 function setBusy(value: boolean): void { busy.value = value; emit('working', value) }
@@ -35,21 +52,33 @@ function manual(): void {
   if (detailLimited.value) intakeManual(null, selected.value?.poi.name ?? '')
   else intakeManual(selected.value?.poi ?? null)
 }
-function backToList(): void { emit('close') }
-function refreshList(): void { emit('changed'); backToList() }
-async function recheck(): Promise<void> { const item = selected.value; if (item == null || busy.value) return; setBusy(true); error.value = ''; const request = generation; try { const result = await intakeDiscover(item.poi.name, item.poi.area, null, 3000); if (!current(request)) return; const found = result.find((r: IntakeCandidate): boolean => r.poi.id == item.poi.id); if (found == null) { error.value = '未找到原高德门店，请返回列表重新查询'; return }; if (found.state == 'PUBLIC' || found.state == 'MINE') {
-    openIntakeStore(found.storeId, found.state, false); refreshList()
+function backToList(): void { if (!busy.value) emit('close') }
+function callPhone(): void { const tel = selected.value?.poi.phone ?? ''; if (tel.length > 0) uni.makePhoneCall({ phoneNumber: tel }) }
+function refreshList(): void { setBusy(false); emit('changed'); emit('close') }
+async function recheck(): Promise<void> { const item = selected.value; if (item == null || busy.value) return; showMap.value = false; setBusy(true); error.value = ''; const request = generation; try { const result = await intakeDiscover(item.poi.name, item.poi.area, null, 3000); if (!current(request)) return; const found = result.find((r: IntakeCandidate): boolean => r.poi.id == item.poi.id && r.poi.provider == item.poi.provider); if (found == null) { error.value = '未找到原地图门店，请返回列表重新查询'; return }; if (found.state == 'PUBLIC' || found.state == 'MINE') {
+    openIntakeStore(found.storeId, found.state, false, props.replaceOnSuccess == true); refreshList()
   } else if (found.state == 'NEW' || found.state == 'REVIEW') {
     selected.value = found
   } else {
     uni.showToast({ title: found.label, icon: 'none' }); refreshList()
   } } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) setBusy(false) } }
-async function admit(): Promise<void> { const item = selected.value; if (item == null || busy.value || !props.directoryReady || account != crmOwner()) return; if (item.state == 'REVIEW') { manual(); return }; if (item.state != 'NEW') return; setBusy(true); error.value = ''; const request = generation; try { const id = await intakeAdmit(item.poi.id); if (!current(request)) return; if (hasPermission('crm:pool:public-read')) openIntakeStore(id, 'PUBLIC', true); else uni.showToast({ title: '已加入公司公海', icon: 'success' }); refreshList() } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) setBusy(false) } }
+async function admit(): Promise<void> { const item = selected.value; if (item == null || busy.value || !props.directoryReady || account != crmOwner()) return; if (item.state == 'REVIEW') { manual(); return }; if (item.state != 'NEW') return; setBusy(true); error.value = ''; const request = generation; try { const id = await intakeAdmit(item.poi.id, item.poi.ticket, item.poi.provider); if (!current(request)) return; if (hasPermission('crm:pool:public-read')) openIntakeStore(id, 'PUBLIC', true, props.replaceOnSuccess == true); else { uni.showToast({ title: '已加入公司公海', icon: 'success' }); if (props.replaceOnSuccess == true) uni.navigateBack() }; refreshList() } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) setBusy(false) } }
 async function loadTypes(): Promise<void> { try { const catalog = await intakeTypes(); if (current(0)) types.value = catalog } catch (_) { /* Classification is rechecked on admission. */ } }
 onMounted(() => { loadTypes() })
 onUnmounted(() => { generation++ })
 </script>
 <style>
 @import '../../styles/store-intake.css';
-.poi-secondary { align-self: flex-start; margin: 0 0 4px; padding: 0 12px; min-height: 44px; line-height: 42px; font-size: 14px; color: #343c43; background-color: #ffffff; border: 1px solid #b9c0c5; border-radius: 8px; }
+.poi-top-bar { background-color: #ffffff; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eaedf0; padding: 4px 12px; }
+.poi-back-hit { flex-direction: row; align-items: center; align-self: flex-start; min-height: 40px; padding: 0 4px; }
+.poi-back-icon { width: 18px; height: 18px; transform: rotate(180deg); margin-right: 4px; }
+.poi-back-text { font-size: 14px; font-weight: 500; color: #181d24; }
+.poi-hero { margin-top: 4px; }
+.poi-title { margin-top: 0; margin-bottom: 0; }
+.poi-badge { margin-left: 8px; }
+.poi-distance { margin-top: 4px; }
+.poi-call { font-size: 13px; font-weight: 600; color: #c64c1c; margin-left: 10px; }
+.poi-tip { margin-top: 12px; padding: 0 4px; }
+.poi-footer-hint { text-align: center; margin-bottom: 8px; }
+.poi-secondary { align-self: center; margin: 0; padding: 0 12px; min-height: 34px; line-height: 32px; font-size: 13px; font-weight: 500; color: #343c43; background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #d8dee4; border-radius: 17px; }
 </style>

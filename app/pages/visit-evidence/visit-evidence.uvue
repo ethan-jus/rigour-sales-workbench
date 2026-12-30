@@ -82,37 +82,37 @@ watch((): string => crmOwner(), (_owner: string) => { dispose(); clips.value = [
 </script>
 <style>
 @import '../../styles/workbench-ui.css';
-.evidence-header { width: 100%; max-width: 560px; align-self: center; padding: 12px 20px 0; }
+.evidence-header { width: 100%; max-width: 560px; align-self: center; padding: 12px 16px 0; background-color: var(--sw-canvas); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: var(--sw-border); }
 .evidence-heading { flex-direction: row; align-items: center; }
 .evidence-title { flex: 1; color: var(--sw-ink); font-size: 17px; line-height: 26px; font-weight: bold; }
-.evidence-action { min-height: 48px; line-height: 24px; margin: 0; padding: 12px 8px; border-width: 0; background-color: transparent; color: var(--sw-accent); font-size: 14px; }
-.evidence-small { color: var(--sw-muted); font-size: 12px; line-height: 20px; }
-.evidence-subtitle { color: var(--sw-ink); font-size: 16px; line-height: 24px; font-weight: bold; }
-.evidence-muted { color: var(--sw-muted); font-size: 14px; line-height: 24px; }
-.evidence-tabs { flex-direction: row; border-bottom-width: 1px; border-bottom-color: var(--sw-border); margin-top: 8px; }
-.evidence-tab { min-width: 48px; margin-right: 24px; padding-top: 12px; }
-.evidence-tab-label { font-size: 16px; line-height: 24px; color: var(--sw-muted); }
+.evidence-action { min-height: 40px; line-height: 22px; margin: 0; padding: 9px 8px; border-width: 0; background-color: transparent; color: var(--sw-accent); font-size: 14px; font-weight: 500; }
+.evidence-small { color: var(--sw-muted); font-size: 12px; line-height: 19px; }
+.evidence-subtitle { color: var(--sw-ink); font-size: 15px; line-height: 22px; font-weight: bold; }
+.evidence-muted { color: var(--sw-muted); font-size: 13px; line-height: 21px; }
+.evidence-tabs { flex-direction: row; margin-top: 8px; }
+.evidence-tab { min-width: 48px; margin-right: 24px; padding-top: 10px; }
+.evidence-tab-label { font-size: 15px; line-height: 22px; color: var(--sw-muted); font-weight: 500; }
 .evidence-selected { color: var(--sw-accent); font-weight: bold; }
-.evidence-underline { height: 3px; width: 32px; background-color: var(--sw-accent); margin-top: 10px; border-radius: 2px; }
-.evidence-body { flex: 1; }
-.evidence-content { width: 100%; max-width: 560px; align-self: center; padding: 20px; }
-.evidence-error { padding: 12px; background-color: var(--sw-accent-soft); border-radius: 8px; margin-bottom: 12px; }
-.evidence-error-text { color: var(--sw-error); font-size: 14px; line-height: 22px; }
-.evidence-loading { padding: 24px 0; }
-.evidence-empty { padding: 48px 12px; align-items: center; }
-.evidence-empty-icon { width: 40px; height: 40px; margin-bottom: 16px; }
-.evidence-empty-note { margin-top: 8px; text-align: center; }
-.transcript-line { flex-direction: row; align-items: flex-start; border-radius: 8px; padding: 16px 12px; }
-.transcript-active { background-color: var(--sw-accent-soft); }
-.transcript-time { width: 46px; color: var(--sw-accent); font-size: 12px; line-height: 26px; }
+.evidence-underline { height: 3px; width: 32px; background-color: var(--sw-accent); margin-top: 9px; border-radius: 2px; }
+.evidence-body { flex: 1; background-color: var(--sw-bg); }
+.evidence-content { width: 100%; max-width: 560px; align-self: center; padding: 14px 16px 24px; }
+.evidence-error { padding: 12px 14px; background-color: var(--sw-error-soft); border-width: 1px; border-style: solid; border-color: var(--sw-error-border); border-radius: 12px; margin-bottom: 12px; }
+.evidence-error-text { color: var(--sw-error); font-size: 13px; line-height: 20px; }
+.evidence-loading { padding: 24px 0; text-align: center; }
+.evidence-empty { padding: 40px 16px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-border); border-radius: 16px; align-items: center; }
+.evidence-empty-icon { width: 36px; height: 36px; margin-bottom: 12px; }
+.evidence-empty-note { margin-top: 6px; text-align: center; }
+.transcript-line { flex-direction: row; align-items: flex-start; border-radius: 12px; padding: 14px; margin-bottom: 8px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-border); }
+.transcript-active { background-color: var(--sw-accent-soft); border-color: var(--sw-accent-border); }
+.transcript-time { width: 46px; color: var(--sw-accent); font-size: 12px; line-height: 24px; font-weight: 600; }
 .transcript-content { flex: 1; min-width: 0; }
-.transcript-speaker { color: var(--sw-muted); font-size: 12px; line-height: 20px; margin-bottom: 4px; }
-.transcript-text { color: var(--sw-ink); font-size: 15px; line-height: 27px; }
-.recording-row { flex-direction: row; align-items: center; min-height: 48px; padding: 14px 16px; background-color: var(--sw-surface); border-radius: 10px; }
-.evidence-recording-note { margin-top: 22px; }
-.audio-icon { width: 24px; height: 24px; margin-right: 12px; }
-.audio-arrow { width: 16px; height: 16px; margin-left: 8px; }
-.audio-panel { padding-bottom: env(safe-area-inset-bottom); border-top-width: 1px; border-top-color: var(--sw-border); }
+.transcript-speaker { color: var(--sw-muted); font-size: 12px; line-height: 18px; margin-bottom: 3px; }
+.transcript-text { color: var(--sw-ink); font-size: 15px; line-height: 25px; }
+.recording-row { flex-direction: row; align-items: center; min-height: 54px; padding: 14px 16px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-border); border-radius: 14px; }
+.evidence-recording-note { margin-top: 14px; padding: 0 4px; }
+.audio-icon { width: 22px; height: 22px; margin-right: 12px; }
+.audio-arrow { width: 14px; height: 14px; margin-left: 8px; opacity: 0.55; }
+.audio-panel { background-color: var(--sw-canvas); padding-bottom: env(safe-area-inset-bottom); border-top-width: 1px; border-top-style: solid; border-top-color: var(--sw-border); }
 .audio-inner { width: 100%; max-width: 560px; align-self: center; padding: 12px 20px; }
 .audio-slider { margin: 0; }
 .audio-bar { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 8px; }

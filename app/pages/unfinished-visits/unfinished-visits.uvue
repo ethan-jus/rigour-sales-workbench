@@ -1,0 +1,153 @@
+<template>
+  <view class="sw-page">
+    <scroll-view class="uv-scroll" direction="vertical">
+      <view class="v-content">
+        <view v-if="contextIssue.length > 0" class="v-record">
+          <text class="sw-secondary">{{ contextIssue }}</text>
+          <button class="sw-button uv-return" @click="backToVisits">返回拜访页</button>
+        </view>
+        <template v-else>
+          <view v-if="error.length > 0" class="v-error">
+            <text class="v-error-text">{{ error }}</text>
+            <button class="sw-text-button" :disabled="loading" @click="reload">重试</button>
+          </view>
+          <view v-if="cleared" class="sw-card uv-empty">
+            <work-image class="uv-done" src="/static/visits/check-success.svg" aria-hidden="true" />
+            <text class="sw-heading">今日拜访已全部处理</text>
+            <text class="sw-secondary uv-guide">返回拜访页，点击「下班签退」完成打卡。</text>
+            <button class="sw-button sw-primary uv-return" @click="backToVisits">返回拜访页</button>
+          </view>
+          <template v-else>
+            <view v-if="rows.length > 0" class="sw-between uv-summary">
+              <text class="sw-heading sw-grow">{{ confirmed ? '今日待处理' : '本机待处理' }} {{ rows.length }} 次</text>
+              <button v-if="error.length == 0" class="sw-text-button" :disabled="loading" @click="reload">刷新</button>
+            </view>
+            <text v-if="loading" class="v-empty">正在核对今日拜访…</text>
+            <text v-else-if="rows.length > 0" class="sw-secondary">请先处理以下拜访，再下班签退。</text>
+            <view v-for="row in rows" :key="row.captureId" class="v-record" hover-class="sw-pressed" aria-role="button" @click="openRecord(row)">
+              <view class="sw-row">
+                <text class="v-name sw-grow">{{ row.storeName.length > 0 ? row.storeName : '未提供门店名称' }}</text>
+                <visit-status-badge class="uv-badge" :status="row.status == 'CHECKED_IN' ? 'IN_PROGRESS' : 'PENDING_SUBMIT'" :label="statusLabel(row)" />
+              </view>
+              <text class="v-address">{{ visitPeriod(row) }}</text>
+              <view class="sw-row uv-action">
+                <text class="v-small sw-grow">{{ row.local ? '本机记录' : '' }}</text>
+                <text class="v-text v-orange">{{ actionLabel(row) }}</text>
+                <work-image class="v-arrow" src="/static/home/chevron-right.svg" aria-hidden="true" />
+              </view>
+            </view>
+          </template>
+        </template>
+      </view>
+    </scroll-view>
+  </view>
+</template>
+<script setup lang="uts">
+import { hasPermission, requireSession } from '../../services/session.uts'
+import { attendance, refreshAttendance } from '../../services/attendance.uts'
+import { crmMessage } from '../../services/crm.uts'
+import { crmUploadState } from '../../services/crm-media.uts'
+import { visitReadKey } from '../../services/visits.uts'
+import { visitBoardTime, visitRefresh } from '../../services/visit-workbench.uts'
+import { UnfinishedVisit, loadUnfinishedVisits, localUnfinishedVisits, openUnfinishedVisit } from '../../services/unfinished-visits.uts'
+
+const owner = visitReadKey()
+const day = ref('')
+const rows = ref<UnfinishedVisit[]>([])
+const loading = ref(false)
+const confirmed = ref(false)
+const error = ref('')
+let visible = false
+let request = 0
+let openedAt = 0
+const contextIssue = computed((): string => {
+  if (owner.length == 0 || owner != visitReadKey()) return '账号或权限已变化，请返回拜访页重新查看。'
+  if (day.value.length == 0 || day.value != attendance.day?.id || attendance.day?.status != 'ACTIVE') return '当前作业状态已变化，请返回拜访页确认。'
+  return ''
+})
+const cleared = computed((): boolean => contextIssue.value.length == 0 && confirmed.value && !loading.value && error.value.length == 0 && rows.value.length == 0)
+function visitPeriod(row: UnfinishedVisit): string { return visitBoardTime(row.checkedInAt, row.checkedOutAt) }
+function statusLabel(row: UnfinishedVisit): string {
+  if (row.status == 'CHECKED_IN') return row.resultSubmitted ? '待离店' : '拜访中'
+  if (row.status == 'CHECKED_OUT') return '待提交'
+  return '待同步'
+}
+function actionLabel(row: UnfinishedVisit): string {
+  if (row.status == 'PENDING_SYNC') return '处理同步'
+  if (row.status == 'CHECKED_OUT') return '补交结果'
+  if (row.resultSubmitted) return '办理离店'
+  return !row.local && row.visitId.length == 0 ? '处理拜访' : '继续拜访'
+}
+function reset(): void {
+  request++; rows.value = []; loading.value = false; confirmed.value = false; error.value = ''; openedAt = 0
+}
+async function reload(): Promise<void> {
+  if (!visible || !requireSession() || contextIssue.value.length > 0) return
+  const version = ++request
+  const current = (): boolean => visible && version == request && contextIssue.value.length == 0
+  loading.value = true; confirmed.value = false; error.value = ''; rows.value = []
+  try {
+    if (!hasPermission('sales:visit:own:read')) throw new Error('当前账号没有查看本人拜访记录的权限。')
+    await refreshAttendance()
+    if (!current()) return
+    const items = await loadUnfinishedVisits(day.value)
+    if (!current()) return
+    rows.value = items
+    confirmed.value = true
+  } catch (e) {
+    if (!current()) return
+    error.value = '未能核对全部拜访。' + crmMessage(e)
+    try { rows.value = localUnfinishedVisits(day.value) }
+    catch (localError) { error.value += ' 本机记录也无法读取，请保留数据。' }
+  } finally { if (version == request) loading.value = false }
+}
+function openRecord(row: UnfinishedVisit): void {
+  if (!visible || contextIssue.value.length > 0 || loading.value) return
+  const selected = rows.value.find((item: UnfinishedVisit): boolean => item.captureId == row.captureId)
+  if (selected == null) return
+  const now = Date.now()
+  if (now - openedAt < 600) return
+  openedAt = now
+  try { openUnfinishedVisit(selected!) }
+  catch (e) { openedAt = 0; uni.showToast({ title: crmMessage(e), icon: 'none' }) }
+}
+function backToVisits(): void {
+  if (!visible || (!cleared.value && contextIssue.value.length == 0)) return
+  uni.switchTab({ url: '/pages/visits/visits', fail: (_) => { uni.showToast({ title: '无法返回拜访页，请重试', icon: 'none' }) } })
+}
+onLoad((options) => {
+  const requested = options['day'] ?? ''
+  const activeDay = attendance.day?.id ?? ''
+  day.value = requested == encodeURIComponent(activeDay) ? activeDay : requested
+})
+onShow(() => { visible = true; reload() })
+onHide(() => { visible = false; reset() })
+onUnload(() => { visible = false; reset() })
+watch((): string => contextIssue.value, (issue: string) => {
+  if (issue.length > 0) reset()
+  else if (visible && !loading.value && !confirmed.value && error.value.length == 0) reload()
+})
+watch((): number => visitRefresh.revision, (_revision: number) => { if (visible) reload() })
+watch((): boolean => crmUploadState.busy, (busy: boolean) => {
+  if (busy || !visible || contextIssue.value.length > 0) return
+  const pending = rows.value.filter((row: UnfinishedVisit): boolean => row.status == 'PENDING_SYNC')
+  if (pending.length == 0) return
+  // An unrelated media retry must not clear the list or make a fresh network request.
+  try {
+    const local = localUnfinishedVisits(day.value)
+    if (pending.some((row: UnfinishedVisit): boolean => !local.some((item: UnfinishedVisit): boolean => item.captureId == row.captureId))) reload()
+  } catch (_) { reload() }
+})
+</script>
+<style>
+@import '../../styles/workbench-ui.css';
+@import '../../styles/visits.css';
+.uv-scroll { flex: 1; }
+.uv-summary { min-height: 48px; margin-top: 6px; }
+.uv-badge { margin-left: 8px; }
+.uv-action { margin-top: 6px; }
+.uv-empty { margin-top: 16px; align-items: center; padding-top: 28px; }
+.uv-done { width: 40px; height: 40px; margin-bottom: 12px; }
+.uv-guide { margin-top: 6px; text-align: center; }
+.uv-return { margin-top: 18px; align-self: stretch; }
+</style>

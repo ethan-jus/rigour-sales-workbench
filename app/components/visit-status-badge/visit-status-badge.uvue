@@ -1,5 +1,6 @@
 <template>
   <view :class="'visit-badge visit-bg-' + status">
+    <view :class="'visit-dot visit-dot-' + status" />
     <text :class="'visit-badge-label visit-ink-' + status">{{ label }}</text>
   </view>
 </template>
@@ -9,16 +10,31 @@ defineProps<{ status: string, label: string }>()
 </script>
 
 <style>
-.visit-badge { align-self: center; flex-direction: row; align-items: center; background-color: #f0f2f4; border-radius: 5px; padding: 1px 7px; }
-.visit-badge-label { font-size: 12px; line-height: 20px; color: #626970; }
-.visit-bg-VISITED { background-color: #eaf1ff; }
-.visit-ink-VISITED { color: #2e60aa; }
+.visit-badge { align-self: center; flex-direction: row; align-items: center; background-color: #eef0f3; border-radius: 11px; padding: 2px 8px; }
+.visit-dot { width: 5px; height: 5px; border-radius: 3px; background-color: #5b6470; margin-right: 5px; }
+.visit-badge-label { font-size: 11px; line-height: 18px; font-weight: 600; color: #5c6570; }
+.visit-bg-VISITED { background-color: #eaf2ff; }
+.visit-dot-VISITED { background-color: #2b62b8; }
+.visit-ink-VISITED { color: #2b62b8; }
 .visit-bg-COMMUNICATED { background-color: #f3edfa; }
-.visit-ink-COMMUNICATED { color: #704099; }
-.visit-bg-EFFECTIVE { background-color: #e8f4ee; }
-.visit-ink-EFFECTIVE { color: #267355; }
-.visit-bg-IN_PROGRESS, .visit-bg-PENDING_SUBMIT { background-color: #fff2ea; }
+.visit-dot-COMMUNICATED { background-color: #6e3f98; }
+.visit-ink-COMMUNICATED { color: #6e3f98; }
+.visit-bg-EFFECTIVE { background-color: #eaf7f0; }
+.visit-dot-EFFECTIVE { background-color: #1d7a50; }
+.visit-ink-EFFECTIVE { color: #1d7a50; }
+.visit-bg-IN_PROGRESS, .visit-bg-PENDING_SUBMIT { background-color: #fff3ec; }
+.visit-dot-IN_PROGRESS, .visit-dot-PENDING_SUBMIT { background-color: #c64c1c; }
 .visit-ink-IN_PROGRESS, .visit-ink-PENDING_SUBMIT { color: #c64c1c; }
-.visit-bg-INVALID, .visit-bg-VOID { background-color: #fff0ed; }
-.visit-ink-INVALID, .visit-ink-VOID { color: #b42318; }
+.visit-bg-SUBMITTED, .visit-bg-PROCESSING { background-color: #fff6eb; }
+.visit-dot-SUBMITTED, .visit-dot-PROCESSING { background-color: #b85c14; }
+.visit-ink-SUBMITTED, .visit-ink-PROCESSING { color: #b85c14; }
+.visit-bg-APPEALED { background-color: #eef2fc; }
+.visit-dot-APPEALED { background-color: #38558a; }
+.visit-ink-APPEALED { color: #38558a; }
+.visit-bg-INSUFFICIENT, .visit-bg-ERROR, .visit-bg-INVALID, .visit-bg-VOID, .visit-bg-PENDING_REVIEW { background-color: #fff1f0; }
+.visit-dot-INSUFFICIENT, .visit-dot-ERROR, .visit-dot-INVALID, .visit-dot-VOID, .visit-dot-PENDING_REVIEW { background-color: #c22e24; }
+.visit-ink-INSUFFICIENT, .visit-ink-ERROR, .visit-ink-INVALID, .visit-ink-VOID, .visit-ink-PENDING_REVIEW { color: #c22e24; }
+.visit-bg-CANCELLED { background-color: #eef0f3; }
+.visit-dot-CANCELLED { background-color: #8c95a0; }
+.visit-ink-CANCELLED { color: #687380; }
 </style>

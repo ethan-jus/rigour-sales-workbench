@@ -95,6 +95,6 @@ watch((): number => visitRefresh.revision, (_revision: number) => { if (visible)
 <style>
 @import "../../styles/workbench-ui.css";
 @import "../../styles/visits.css";
-.v-history-page { flex: 1; background-color: #ffffff; }
+.v-history-page { flex: 1; background-color: #f4f5f7; }
 .v-record-status { margin-left: 8px; }
 </style>

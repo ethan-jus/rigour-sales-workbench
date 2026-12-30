@@ -506,6 +506,10 @@ check('saved passwords require explicit login and cannot be submitted under anot
   const h=loginPageFixture({},vault);h.hooks.ready()
   h.page.view.username.value='bob';h.page.view.clearUsernameError();h.page.signIn()
   assert.equal(h.loginCount(),0)
+  // 存在已保存旧账号凭证时，用户手输新密码再修改新账号名，手输密码不被误清空，同时仍无法借用旧账号保存密码。
+  h.page.view.password.value='typed-new-secret';h.page.view.username.value='bob2';h.page.view.clearUsernameError()
+  assert.equal(h.page.view.password.value,'typed-new-secret')
+  assert.equal(h.page.view.useSaved.value,false)
   const k=loginPageFixture({},vault);k.hooks.ready();k.page.view.toggleSavePassword();assert.equal(vault.secret,'')
 })
 

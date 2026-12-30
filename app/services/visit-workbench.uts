@@ -57,6 +57,7 @@ export function showVisitRecords(from: string, to: string, kind: string): void {
 export function visitBoardLabel(status: string): string {
   if (status == 'IN_PROGRESS') return '进行中'
   if (status == 'PENDING_SUBMIT') return '已离店 · 待补充'
+  if (status == 'PENDING_REVIEW') return '异常结束 · 待核查'
   if (status == 'SUBMITTED' || status == 'PROCESSING') return '核验中'
   if (status == 'INSUFFICIENT') return '证据不足'
   if (status == 'ERROR') return '处理异常'

@@ -499,3 +499,15 @@ test('visit recovery recognizes transient transport failures only',()=>{
   const f=apiFixture(); f.request(); f.requests[0].fail({errMsg:'timeout'})
   assert.equal(f.api.isTransientReadError(f.errors[0]),true)
 })
+
+test('only the workday unfinished reason or legacy active-visit response triggers checkout recovery',()=>{
+ const {api}=apiFixture()
+ const expected=api.apiErrorMessage('UNFINISHED_VISITS',409)
+ const reason={field:'workDayId',reason:'UNFINISHED_VISITS'}
+ for(const payload of [{details:[reason]},{message:'请先结束进行中的拜访再签退工作日'}]){
+  assert.equal(api.apiResponseErrorMessage('SALES_WORK_DAY_INVALID_STATE',409,new Obj(payload)),expected)
+ }
+ for(const payload of [{details:[{...reason,field:'other'}]},{details:[]},{message:'状态变化'}]){
+  assert.notEqual(api.apiResponseErrorMessage('SALES_WORK_DAY_INVALID_STATE',409,new Obj(payload)),expected)
+ }
+})

@@ -32,6 +32,16 @@
       }
     },
     {
+      "path": "pages/unfinished-visits/unfinished-visits",
+      "style": {
+        "navigationBarTitleText": "未完成拜访"
+      }
+    },
+    {
+      "path": "pages/unfinished-action/unfinished-action",
+      "style": { "navigationBarTitleText": "处理未完成拜访" }
+    },
+    {
       "path": "pages/visit-history/visit-history",
       "style": {
         "navigationBarTitleText": "拜访记录"
@@ -40,7 +50,8 @@
     {
       "path": "pages/orders/orders",
       "style": {
-        "navigationBarTitleText": "订单"
+        "navigationBarTitleText": "订单",
+        "navigationStyle": "custom"
       }
     },
     {
@@ -202,11 +213,11 @@
   "globalStyle": {
     "navigationBarTextStyle": "black",
     "navigationBarBackgroundColor": "#ffffff",
-    "backgroundColor": "#ffffff"
+    "backgroundColor": "#f4f5f7"
   },
   "tabBar": {
-    "color": "#8b8d8e",
-    "selectedColor": "#d35a2e",
+    "color": "#5b6470",
+    "selectedColor": "#c64c1c",
     "backgroundColor": "#ffffff",
     "borderStyle": "white",
     "list": [

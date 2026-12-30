@@ -55,6 +55,7 @@ test('held company and map matches explain the same ownership, protection and du
 test('discovery sends GCJ02 coordinates and the selected radius without changing location values',async()=>{
  const f=fixture();f.respond(()=>({data:{items:[{poi,state:'NEW'}],coordinateSystem:'GCJ02'}}))
  await f.api.intakeDiscover(' 测试门店 ','330105',{longitude:120.1,latitude:30.2},1000)
+ assert.match(f.calls[0][0],/allowBackup=true/)
  assert.match(f.calls[0][0],/longitude=120.1&latitude=30.2&coordinateSystem=GCJ02&radiusMeters=1000/)
  f.respond(()=>({data:{items:[],coordinateSystem:'WGS84'}}));await assert.rejects(()=>f.api.intakeDiscover('店','330105',null,1000))
 })
@@ -132,7 +133,7 @@ test('public search forwards each radius and hides POIs already shown in the pub
  assert.deepEqual(added,['球馆'])
  for (const condition of ["companyBusy.value=true", "companyError.value='名录查询失败'", "mapBusy.value=true", "keyword.value='新搜索'"]) {
    vm.runInContext("companyBusy.value=false; companyError.value=''; mapBusy.value=false; mapError.value=''; keyword.value='球馆';"+condition,ctx)
-   assert.equal(vm.runInContext('canManual.value',ctx),false,condition)
+   assert.equal(vm.runInContext('canManual.value',ctx),condition === "mapBusy.value=true",condition)
  }
  vm.runInContext("keyword.value='球馆'; companyRows.value=[{state:'HELD',storeId:'',poiId:'',name:'球馆',area:'',address:''}]",ctx)
  assert.equal(vm.runInContext('combinedEmpty.value',ctx),false)
@@ -186,7 +187,7 @@ test('地图 503 后仅允许公司查重通过的当前店名手工提报，保
  vm.runInContext(ts.transpile(script,{target:ts.ScriptTarget.ES2022}),ctx)
  const run = text => vm.runInContext(text,ctx)
  const tick = () => new Promise(resolve => setImmediate(resolve))
- run("visible=true; kind.value='PUBLIC'; keyword.value=' 小铁台球 '; submitSearch(); searchMap(); submitSearch()")
+ run("visible=true; kind.value='PUBLIC'; province.value='340000'; keyword.value=' 小铁台球 '; submitSearch(); searchMap(); submitSearch()")
  assert.equal(maps.length,0)
  assert.equal(directory.length,1)
  assert.equal(run('canManual.value'),false)
@@ -197,7 +198,7 @@ test('地图 503 后仅允许公司查重通过的当前店名手工提报，保
  assert.deepEqual(added,[[null,'小铁台球']])
  assert.equal(maps.length,0)
  run('searchMap(); manual()')
- assert.equal(added.length,1)
+ assert.equal(added.length,2)
  maps[0].reject(new Error('服务暂时不可用（503）'))
  await tick()
  assert.equal(run('combinedEmpty.value || searchComplete.value'),false)
@@ -234,7 +235,7 @@ test('地图 503 后仅允许公司查重通过的当前店名手工提报，保
  run("keyword.value='另一家店'")
  ctx.hasPermission = perm => perm === 'crm:pool:public-read'
  run('manual()')
- assert.equal(added.length,1)
+ assert.equal(added.length,2)
 })
 test('company and intake-only users always check the directory first, maps are opt-in', async () => {
  const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
@@ -242,6 +243,7 @@ test('company and intake-only users always check the directory first, maps are o
  const directory = [], maps = []
  const ctx = { ref: value => ({value}), computed: get => ({get value(){return get()}}),
    apiErrorMessage: code => code, crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
+   crmAreaChildren: () => [{code:'340000'}, {code:'510000'}],
    intakeCompanySearch: async (...args) => { directory.push(args); return [] },
    customerNearbyVisitLocation: () => null,
    intakeDevicePoint: async (address) => { assert.equal(address,false); return {longitude:120,latitude:30} },
@@ -252,12 +254,15 @@ test('company and intake-only users always check the directory first, maps are o
  vm.runInContext(ts.transpile(script,{target:ts.ScriptTarget.ES2022}),ctx)
  const run = source => vm.runInContext(source,ctx)
  const tick = () => new Promise(resolve=>setImmediate(resolve))
- run("visible=true; kind.value='PUBLIC'; keyword.value='新店'; submitSearch()")
+ run("visible=true; kind.value='PUBLIC'; areas.value=[{code:'340000'},{code:'510000'}]; keyword.value='新店'; submitSearch()")
  await tick()
  assert.equal(directory.length,1)
  assert.equal(maps.length,0)
  assert.equal(run('canSearchMap.value && canManual.value'),true)
- run("keyword.value='另一家新店'")
+ await run('searchMap()')
+ assert.equal(run('sheet.value'),'area')
+ assert.equal(maps.length,0,'全国搜索不应隐式使用周边搜索')
+ run("sheet.value=''; province.value='340000'; keyword.value='另一家新店'")
  assert.equal(run('canSearchMap.value || canManual.value'),false)
  run('submitSearch()')
  await tick()
@@ -290,7 +295,7 @@ test('company and intake-only users always check the directory first, maps are o
  assert.equal(maps.length,2)
  assert.equal(run('mapRows.value.length'),0)
  ctx.crmAreaChildren = () => [{code:'340000',name:'安徽省'}]
- run("areas.value=[{code:'340000',name:'安徽省'}]; searchMap()")
+ run("province.value=''; areas.value=[{code:'340000',name:'安徽省'}]; searchMap()")
  await tick()
  assert.deepEqual(maps[2].args.slice(0,3),['另一家新店','340000',null])
  maps[2].resolve([]); await tick()
@@ -541,7 +546,24 @@ test('待审提报必须明确选择授权区县，保留手填地址及照片�
  assert.deepEqual(JSON.parse(body.command),{name:'小铁台球',address:'测试路 49 号',areaCode:'330105',longitude:120.1,latitude:30.2,
    coordinateSystem:'GCJ02',amapPoiId:null,locationPending:true,storeTypeCode:'POI_080113',publicPhone:null,requestId:'1'})
 })
-test('退回重提保留待审标识，重新选中已解析位置时正常提交不带待审字段',async()=>{
+test('新建和退回提报中的两家地图原始候选都能直入公海，不改动原提报',()=>{
+ for(const provider of ['AMAP','TIANDITU']) for(const previous of ['', 'REJECTED','PENDING_REVIEW','APPROVED']){
+  const f=fixture(),{run,ctx}=leadPage(f)
+  ctx.testLead=previous?{id:'78',status:previous}:null
+  ctx.row={poi:{...poi,provider,ticket:'signed'},state:'NEW'}
+  run("ready.value=true; picking.value=true; editing.value=true; lead.value=testLead; id.value=testLead?.id??''")
+  run("openCandidate({...row,state:'HELD'});openCandidate({...row,poi:{...row.poi,ticket:''}})")
+  assert.equal(run('candidate.value'),null)
+  run("openCandidate(row)")
+  const allowed=previous==''||previous=='REJECTED'
+  assert.equal(run("candidate.value?.poi.provider"),allowed?provider:undefined)
+  assert.equal(run('picking.value'),!allowed)
+  assert.equal(run('lead.value?.status'),previous||undefined)
+  assert.equal(f.calls.length,0)
+ }
+})
+
+test('退回重提保留待审标识，手动表单选点后仍需审核，不携带外部身份',async()=>{
  const f=fixture(),{run}=leadPage(f)
  f.respond(path=>path.endsWith('/with-photo') ? {...lead,hasStorefrontPhoto:true} : {data:{...lead,locationPending:true}})
  run("ready.value=true; pendingLocationReviewEnabled.value=true; areas.value=[{code:'330105',level:'COUNTY'}]; area.value='330105'; address.value='详细门牌'; id.value='22'; lead.value={id:'22',area:'330105',status:'REJECTED',coordinateSystem:'GCJ02',locationPending:true,longitude:120.1,latitude:30.2,revision:4}")
@@ -556,7 +578,8 @@ test('退回重提保留待审标识，重新选中已解析位置时正常提�
  await run('edit()')
  await run("photoPath.value='b.jpg'; picked({longitude:120.11,latitude:30.21,area:'330105',address:'地图门牌'}); submit()")
  const verified=JSON.parse(f.calls.at(-1)[2].command)
- assert.equal('locationPending' in verified.proposal,false)
+ assert.equal(verified.proposal.locationPending,true)
+ assert.equal(verified.proposal.amapPoiId,null)
  assert.equal(verified.proposal.longitude,120.11)
  assert.equal(run('lead.value.locationPending'),false)
 })
@@ -616,9 +639,136 @@ test('地图日限额、短时限流与一般 503 明确区分，不回显第三
  const api={}
  vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:api,require:()=>({})})
  const error=(reason,field='amap',status=503)=>api.apiResponseErrorMessage('SERVICE_UNAVAILABLE',status,object({message:'sensitive',details:[{field,reason}]}))
- assert.match(error('AMAP_DAILY_LIMIT'),/今日额度/)
+ assert.match(error('AMAP_DAILY_LIMIT'),/额度受限/)
+ assert.doesNotMatch(error('AMAP_DAILY_LIMIT'),/明日|明天/)
+ assert.match(error('AMAP_ACCOUNT_BLOCKED'),/暂停/)
+ assert.match(error('AMAP_BUDGET_LIMIT'),/系统预算/)
+ const both=api.apiResponseErrorMessage('SERVICE_UNAVAILABLE',503,object({message:'sensitive',details:[
+   {field:'amap',reason:'AMAP_DAILY_LIMIT'}, {field:'tianditu',reason:'TIANDITU_LIMIT'}]}))
+ assert.match(both,/高德和天地图.*手动新增/)
+ assert.doesNotMatch(both,/sensitive|后重试|明日/)
  assert.match(error('AMAP_RATE_LIMIT'),/繁忙/)
  assert.match(error('AMAP_DAILY_LIMIT','other'),/503/)
- assert.doesNotMatch(error('AMAP_DAILY_LIMIT','amap',403),/今日额度/)
+ assert.doesNotMatch(error('AMAP_DAILY_LIMIT','amap',403),/额度受限/)
  assert.equal(error('OTHER'),api.apiErrorMessage('',503))
+})
+
+test('returning from store detail refreshes directory ownership without firing another AMap call, and pool-poi-detail emits close on success', async () => {
+ const listSource=fs.readFileSync(path.join(__dirname,'../app/pages/customer-list/customer-list.uvue'),'utf8')
+ const listScript=listSource.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'')
+ let dirState='PUBLIC', dirCalls=0, mapCalls=0, showHook, hideHook
+ const ctx={ ref:v=>({value:v}), computed:g=>({get value(){return g()}}),
+   apiErrorMessage:c=>c, crmToday:()=>'2026-12-30', crmOwner:()=>'owner', hasPermission:()=>true,
+   session:{authenticated:true}, appEnvironment:{environment:'test'},
+   crmPublicAreas:async()=>[], crmAreaChildren:()=>[], crmMessage:e=>e.message,
+   customerNearbyOriginSnapshot:()=>null, customerNearbySnapshot:()=>null, customerNearbyLocation:async()=>null, customerNearbyVisitLocation:()=>null, customerStoreRow:s=>s,
+   intakeCompanySearch:async()=>{ dirCalls++; return [{storeId:'100',poiId:'P1',state:dirState,name:'星光台球',area:'110101',address:'一街1号',label:dirState}] },
+   intakeDiscover:async()=>{ mapCalls++; return [{state:'NEW',poi:{id:'P2',name:'星光新店',area:'110101',address:'二街2号'},label:'新店',action:'加入公海'}] },
+   intakeDevicePoint:async()=>({longitude:116.4,latitude:39.9,area:'',address:''}),
+   intakeAction:s=>s, intakeManual:()=>{}, openIntakeStore:()=>{},
+   crmList:async()=>({items:[],total:0,cursor:''}), crmListSnapshot:()=>null,
+   uni:{showToast:()=>{}}, onLoad(){}, onShow(fn){showHook=fn}, onHide(fn){hideHook=fn}, onBackPress(){}, onUnload(){}, watch(){},
+   setInterval:()=>1, clearInterval:()=>{}
+ }
+ vm.createContext(ctx)
+ vm.runInContext(ts.transpile(listScript,{target:ts.ScriptTarget.ES2022}),ctx)
+ const run=s=>vm.runInContext(s,ctx), tick=()=>new Promise(r=>setImmediate(r))
+ run("kind.value='PUBLIC'")
+ showHook()
+ run("county.value='110101';keyword.value='星光'; submitSearch()")
+ await tick()
+ await run('searchMap()')
+ assert.equal(dirCalls,1); assert.equal(mapCalls,1)
+ assert.equal(run('companyRows.value[0].state'),'PUBLIC')
+ // 模拟跳转到详情认领后返回：onHide -> 服务端变更为 MINE -> onShow
+ hideHook()
+ dirState='MINE'
+ showHook()
+ await tick()
+ assert.equal(dirCalls,2); assert.equal(mapCalls,1)
+ assert.equal(run('companyRows.value[0].state'),'MINE')
+ assert.equal(run('visibleMapRows.value.length'),1)
+ // 30s 定时刷新也只更新公司名录，不增加高德调用
+ run('refreshVisibleList()')
+ await tick()
+ assert.equal(dirCalls,3); assert.equal(mapCalls,1)
+
+ // 验证 pool-poi-detail 准入成功后先解除 busy 并发出 changed + close
+ const poiSource=fs.readFileSync(path.join(__dirname,'../app/components/pool-poi-detail/pool-poi-detail.uvue'),'utf8')
+ const poiScript=poiSource.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'')
+ const events=[]
+ const pCtx={
+   defineProps:()=>({item:{state:'NEW',poi:{id:'P2',name:'星光新店',area:'110101',address:'二街2号',type:'',phone:'',longitude:116.4,latitude:39.9},label:'新店',action:'加入公海',distance:''},areas:[],directoryReady:true,directoryError:''}),
+   defineEmits:()=>(ev,val)=>events.push(val===undefined?ev:[ev,val]),
+   ref:v=>({value:v}), computed:g=>({get value(){return g()}}),
+   apiErrorMessage:c=>c, hasPermission:()=>true, crmOwner:()=>'owner', crmMessage:e=>e.message,
+   intakeTypes:async()=>[], intakeAdmit:async()=>'200', openIntakeStore:()=>{},
+   uni:{showToast:()=>{}}, onMounted(){}, onUnmounted(){}
+ }
+ vm.createContext(pCtx)
+ vm.runInContext(ts.transpile(poiScript,{target:ts.ScriptTarget.ES2022}),pCtx)
+ await vm.runInContext('admit()',pCtx)
+ assert.ok(events.includes('changed'))
+ assert.ok(events.includes('close'))
+})
+
+test('跨地图搜到已有档案时保留原建档来源，明确标注这次匹配的地图',()=>{
+ const f=fixture()
+ const row={poi:{...poi,provider:'TIANDITU'},state:'PUBLIC',storeId:'46'}
+ const found=f.api.parseIntakeCandidate(object({...row,creationSource:'MANUAL'}))
+ assert.equal(found.creationSource,'MANUAL')
+ assert.equal(found.poi.provider,'TIANDITU')
+ assert.match(found.label,/天地图匹配/)
+ assert.equal(f.api.parseIntakeCandidate(object(row)).creationSource,'UNKNOWN')
+ const same=f.api.parseIntakeCandidate(object({...row,creationSource:'TIANDITU'}))
+ assert.doesNotMatch(same.label,/地图匹配/)
+ const fresh=f.api.parseIntakeCandidate(object({poi:row.poi,state:'NEW'}))
+ assert.equal(fresh.creationSource,'')
+ assert.equal(fresh.action,'加入公海')
+})
+
+test('高德与天地图只提交签发的候选回执，入库不走手动提报或高德详情',async()=>{
+ for (const provider of ['AMAP','TIANDITU']) {
+   const f=fixture()
+   f.respond(path=>path.includes('/discover?')?{data:{coordinateSystem:'GCJ02',items:[{state:'NEW',poi:{...poi,provider,ticket:'ticket-'+provider}}]}}:{data:{storeId:'42'}})
+   const hit=(await f.api.intakeDiscover('门店','330105',null,3000))[0]
+   assert.equal(hit.poi.provider,provider)
+   assert.equal(hit.action,'加入公海')
+   assert.equal(await f.api.intakeAdmit(hit.poi.id,hit.poi.ticket,hit.poi.provider),'42')
+   assert.equal(f.calls.length,2)
+   assert.equal(f.calls[1][0],'/crm/stores/intake/map')
+   assert.deepEqual({...f.calls[1][2]},{ticket:'ticket-'+provider})
+   await assert.rejects(f.api.intakeAdmit('T01','','TIANDITU'),/重新搜索/)
+   assert.equal(f.calls.length,2)
+   assert.throws(()=>f.api.parseIntakePoi(object({...poi,provider:'future'})),/来源/)
+ }
+})
+test('公司名录使用建档来源，后补高德标识不能覆盖手动或天地图来源',async()=>{
+ const f=fixture()
+ f.respond(()=>({data:['MANUAL','TIANDITU','AMAP',null].map(creationSource=>({...poi,poiId:'B1',creationSource,state:'PUBLIC',storeId:'12'}))}))
+ const hits=await f.api.intakeCompanySearch('门店','330105',1,true)
+ assert.equal(hits.map(r=>r.creationSource).join(','),'MANUAL,TIANDITU,AMAP,UNKNOWN')
+})
+test('两家地图都不可用时，手动新增仅凭授权地区、现场定位、地址及照片提交人工审核',async()=>{
+ const f=fixture()
+ const {run}=leadPage(f)
+ run("ready.value=true; pendingLocationReviewEnabled.value=true; areas.value=[{code:'330105',level:'COUNTY'}]; area.value=selectedArea.value='330105'; address.value='文一路十号'; photoPath.value='photo.jpg'")
+ const fix=run('useDevice()')
+ assert.equal(run('locating.value'),true)
+ await run('useDevice()')
+ assert.equal(f.gps.length,1)
+ const now=Date.now()
+ f.gps[0]({longitude:120.1,latitude:30.2,accuracy:16,requestedAt:now,observedAt:now,coordinateSystem:'WGS84'})
+ await fix
+ assert.equal(f.calls.length,0)
+ assert.equal(run('point.value.locationPending'),true)
+ assert.equal(run('address.value'),'文一路十号')
+ f.respond(()=>({...lead,locationPending:true}))
+ await run('submit()')
+ assert.equal(f.calls.length,1)
+ assert.equal(f.calls[0][0],'/crm/stores/leads/with-photo')
+ const form=JSON.parse(f.calls[0][2].command)
+ assert.equal(form.amapPoiId,null)
+ assert.equal(form.locationPending,true)
+ assert.equal(form.longitude,coordinates.gpsToMapPoint(120.1,30.2).longitude)
 })

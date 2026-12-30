@@ -8,7 +8,16 @@
       <text v-if="needsAddress && !busy && error.length == 0" class="i-caption">确认位置后解析地址，可继续拖动调整。</text>
       <text v-if="point?.locationPending == true && !busy && error.length == 0" class="i-notice-text">地址解析暂不可用。请确认选点在门店，地区与地址待人工核验。</text>
       <text v-if="busy" class="i-caption">正在获取位置…</text><view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text></view>
-      <view v-for="row in results" :key="row.poi.id" class="i-row" @click="select(row)"><text class="i-name">{{ row.poi.name }}</text><text class="i-address">{{ row.poi.address }}</text></view>
+      <view v-for="row in results" :key="row.poi.provider + '-' + row.poi.id" class="i-row" @click="select(row)">
+        <text class="i-name">{{ row.poi.name }}</text>
+        <store-source-badge :source="row.creationSource.length > 0 ? row.creationSource : row.poi.provider" />
+        <text class="i-address">{{ row.poi.address }}</text>
+        <text v-if="row.creationSource.length > 0" class="i-caption">{{ row.label }}</text>
+        <view v-if="allowAdmission == true && row.state == 'NEW' && row.poi.ticket.length > 0" class="sw-between">
+          <text class="i-caption">仅用此位置</text>
+          <button class="i-link" :disabled="busy" @click.stop="emit('candidate', row)">直接加入公海</button>
+        </view>
+      </view>
     </view></scroll-view>
     <view class="i-footer"><button class="i-primary" :disabled="busy || moving || point == null || (!needsAddress && error.length > 0)" @click="confirm">使用此位置</button></view>
   </view>
@@ -16,9 +25,9 @@
 <script setup lang="uts">
 import { crmOwner, crmMessage } from '../../services/crm.uts'
 import { IntakePoint, IntakeCandidate, intakeDiscover, intakeResolve, intakeDevicePoint } from '../../services/store-intake.uts'
-type LocationPickerProps = { initial: IntakePoint | null, area: string, storeName?: string, nearbyOnly?: boolean, allowPending?: boolean }
+type LocationPickerProps = { initial: IntakePoint | null, area: string, storeName?: string, nearbyOnly?: boolean, allowPending?: boolean, allowAdmission?: boolean }
 const props = defineProps<LocationPickerProps>()
-const emit = defineEmits<{ (event: 'selected', point: IntakePoint): void; (event: 'close'): void }>()
+const emit = defineEmits<{ (event: 'candidate', row: IntakeCandidate): void; (event: 'selected', point: IntakePoint): void; (event: 'close'): void }>()
 const point = ref<IntakePoint | null>(props.initial); const busy = ref(false); const error = ref(''); const keyword = ref(props.storeName ?? ''); const results = ref<IntakeCandidate[]>([])
 const moving = ref(false)
 let generation = 0; const account = crmOwner()
@@ -60,7 +69,7 @@ function pick(longitude: number, latitude: number): void {
   needsAddress.value = props.nearbyOnly != true
 }
 async function search(): Promise<void> { if (busy.value || account != crmOwner()) return; if (keyword.value.trim().length == 0) { error.value = '请输入门店或地址关键词'; return }; const request = ++generation; busy.value = true; error.value = ''; results.value = []; try { const rows = await intakeDiscover(keyword.value, props.area, props.area.length > 0 ? null : point.value, 5000); if (!current(request)) return; results.value = rows; if (rows.length == 0) error.value = '未找到匹配位置，可点选地图或调整关键词' } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) busy.value = false } }
-function select(row: IntakeCandidate): void { const p = row.poi; cancelPick(); needsAddress.value = false; point.value = { poiId: p.id, poiName: p.name, longitude: p.longitude, latitude: p.latitude, area: p.area, address: p.address } as IntakePoint; results.value = []; error.value = '' }
+function select(row: IntakeCandidate): void { const p = row.poi; cancelPick(); needsAddress.value = false; point.value = { poiId: p.provider == 'AMAP' ? p.id : '', poiName: p.name, longitude: p.longitude, latitude: p.latitude, area: p.area, address: p.address } as IntakePoint; results.value = []; error.value = '' }
 function close(): void { cancelPick(); emit('close') }
 async function confirm(): Promise<void> {
   if (busy.value || moving.value || point.value == null || account != crmOwner()) return
@@ -78,7 +87,7 @@ async function confirm(): Promise<void> {
   } catch (e) { if (current(request)) error.value = crmMessage(e) }
   finally { if (current(request)) busy.value = false }
 }
-onMounted(() => { if (props.storeName == null && point.value == null) locate() })
+onMounted(() => { if ((props.storeName ?? '').trim().length == 0 && point.value == null) locate() })
 onUnmounted(cancelPick)
 </script>
 <style>

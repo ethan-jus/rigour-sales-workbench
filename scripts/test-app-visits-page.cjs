@@ -23,14 +23,16 @@ function fixture(t,enrolledIntent=''){
    attendance.day=value;return value
   }finally{attendance.busy=false}
  }
+ const check={rows:[],local:[],calls:[],read:null}
  const returnIntent=reactive({owner:'',store:'',name:'',plan:''})
  const modules={
+  '../../services/unfinished-visits.uts':{loadUnfinishedVisits:async id=>{check.calls.push(id);return check.read?check.read():check.rows}},
   '../../services/api.uts':{apiErrorMessage:code=>code,isTransientReadError:message=>message==='超时'},
   '../../services/voice-profile.uts':{takeEnrolledAction:intent=>{if(intent!==enrolledIntent)return false;enrolledIntent='';return true}},
  '../../services/visit-return.uts':{visitReturn:returnIntent,visitReturnReady:()=>returnIntent.owner===owner()&&returnIntent.store.length>0,clearVisitReturn:()=>{returnIntent.owner='';returnIntent.store=''},returnToVisitStore:()=>{navigation.push('/pages/customer-detail/customer-detail?id='+returnIntent.store+'&source=MINE');returnIntent.store=''}},
  '../../services/session.uts':{hasPermission:p=>session.authenticated&&session.permissions.includes(p),requireSession:()=>session.authenticated},
  '../../services/crm.uts':{crmOwner:owner,crmMessage:e=>e.message,crmObject:r=>r,crmCall:url=>new Promise((resolve,reject)=>plans.push({url,resolve,reject}))},
- '../../services/offline-visit.uts':{pendingLocalVisit:()=>null},
+ '../../services/offline-visit.uts':{pendingLocalVisit:()=>null,localVisits:()=>check.local,openLocalVisit:v=>navigation.push('/local/'+v.capture)},
  '../../services/crm-media.uts':{crmRecording:()=>local.recording,crmUploadState:{pending:0},crmRunUploadQueue:async()=>{}},
  '../../services/visits.uts':{visitToday:()=> '2026-11-13',visitReadKey:owner,loadLocalVisits:()=>{},visitDraftCount:()=>0,hasActiveVisitRecording:()=>local.recording,resumeVisitPath:()=>'/active'},
  '../../services/attendance.uts':{workDurationLabel:day=>Math.floor(day.workMinutes/60)+'小时'+day.workMinutes%60+'分',attendance,attendanceClock:s=>s?new Date(Date.parse(s)+8*3600000).toISOString().substring(11,16):'—',refreshAttendance:async()=>{const identity=owner();const value=await deferred(reads);if(identity!==owner())throw Error('账号已变更');attendance.day=value;return value},punchAttendance:(checkOut,retake=false)=>writePunch({checkOut,retake}),resumeAttendance:(reason,retake=false)=>writePunch({reason,retake})},
@@ -42,7 +44,7 @@ function fixture(t,enrolledIntent=''){
  class ClockDate extends Date {static now(){return clock.now}}
  const context={exports:{},require:n=>modules[n],ref,computed,watch,Date:ClockDate,setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId},clearTimeout:id=>timers.delete(id),onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,uni:{showModal:v=>modals.push(v),showToast:v=>toasts.push(v.title),navigateTo:v=>navigation.push(v.url),showActionSheet:()=>{}}}
  const scope=effectScope();scope.run(()=>vm.runInNewContext(code,context));t.after(()=>scope.stop())
- return {...context.exports,returnIntent,owner,attendance,session,local,reads,boards,plans,writes,navigation,toasts,modals,hooks,clock,timers}
+ return {...context.exports,check,returnIntent,owner,attendance,session,local,reads,boards,plans,writes,navigation,toasts,modals,hooks,clock,timers}
 }
 test('opening visits only reads; unknown and failed attendance cannot create a punch',async(t)=>{
  const f=fixture(t);f.hooks.show();f.actions.punch()
@@ -63,20 +65,21 @@ test('sign-in changes to working only after success and rapid taps cannot duplic
 })
 test('checkout submits once without a modal and uses accumulated server minutes',async(t)=>{
  const f=fixture(t);f.hooks.show();f.reads[0].resolve(day('ACTIVE'));await flush()
- f.actions.punch();f.actions.punch();assert.equal(f.modals.length,0);assert.equal(f.writes.length,1)
+ f.actions.punch();f.actions.punch();await flush();assert.equal(f.modals.length,0);assert.equal(f.writes.length,1);assert.deepEqual(f.check.calls,["day"])
  assert.equal(f.writes[0].checkOut,true);f.writes[0].resolve(day('FINISHED'));await flush()
  assert.equal(f.view.workDuration.value,'7小时30分');assert.equal(f.view.workStateLabel.value,'已签退')
  f.actions.punch();assert.equal(f.writes.length,1);assert.equal(f.view.canPunch.value,false)
 })
 test('ongoing visit or recording prevents checkout and resumes the same work',async(t)=>{
  const f=fixture(t);f.hooks.show();f.reads[0].resolve(day('ACTIVE'));f.boards[0].resolve(object({active:{id:'existing'}}));await flush()
- f.actions.punch();assert.equal(f.view.visitConflict.value,true);assert.equal(f.modals.length,0);assert.equal(f.writes.length,0)
+ f.check.rows=[{captureId:'existing'}]
+ f.actions.punch();await flush();assert.match(f.navigation.shift(),/unfinished-visits\?day=day/);assert.equal(f.view.visitConflict.value,true);assert.equal(f.modals.length,0);assert.equal(f.writes.length,0)
  f.actions.start();assert.equal(f.navigation[0],'/visit/existing')
- f.view.active.value=null;f.local.recording=true;f.actions.punch();const resumed=f.actions.start();f.boards[1].resolve(object({active:{id:'recording'}}));await resumed
+ f.view.active.value=null;f.local.recording=true;f.actions.punch();assert.match(f.navigation.pop(),/unfinished-visits/);const resumed=f.actions.start();f.boards[1].resolve(object({active:{id:'recording'}}));await resumed
  assert.equal(f.modals.length,0);assert.equal(f.navigation[1],'/visit/recording')
 })
 test('account change discards pending writes and stale reads',async(t)=>{
- const f=fixture(t);f.hooks.show();f.reads[0].resolve(day('ACTIVE'));await flush();f.actions.punch()
+ const f=fixture(t);f.hooks.show();f.reads[0].resolve(day('ACTIVE'));await flush();f.actions.punch();await flush()
  f.hooks.hide();f.session.revision++;await nextTick();f.writes[0].resolve(day('FINISHED'))
  f.plans[0].resolve(object({items:[{planId:'old'}]}));await flush()
  assert.equal(f.attendance.day?.status,'ACTIVE');assert.equal(f.view.ready.value,false);assert.equal(f.view.plans.value.length,0)
@@ -133,7 +136,7 @@ test('pending punches identify the exact action while an unknown or closed day h
  f.actions.punch();assert.equal(f.writes[0].checkOut,false);f.writes[0].reject(Error('网络中断'));await flush()
  f.attendance.day=day('ACTIVE')
  assert.equal(f.view.workStateLabel.value,'签退待确认');assert.equal(f.view.punchLabel.value,'重试签退')
- f.actions.punch();assert.equal(f.writes[1].checkOut,true);f.writes[1].reject(Error('网络中断'));await flush()
+ f.actions.punch();await flush();assert.equal(f.writes[1].checkOut,true);f.writes[1].reject(Error('网络中断'));await flush()
  f.attendance.day=day('FINISHED')
  assert.equal(f.view.workStateLabel.value,'恢复作业待确认');assert.equal(f.view.showPunch.value,false)
  f.attendance.pending=false;f.attendance.day=day('MISSING_CHECK_OUT')
@@ -206,4 +209,52 @@ test('business errors and hidden or replaced sessions never replay old reads',as
  f.plans[0].reject(Error('超时'));await flush();f.session.revision++;await nextTick()
  assert.equal(f.timers.size,1);f.reads[1].reject(Error('超时'));await flush()
  f.hooks.hide();f.plans[1].reject(Error('超时'));await flush();assert.equal(f.timers.size,0)
+})
+
+test('checkout goes directly to missing results even on retry and photo retake, then rechecks after return',async t=>{
+ const f=fixture(t);f.hooks.show();f.reads[0].resolve(day('ACTIVE'));await flush()
+ f.check.rows=[{status:'CHECKED_OUT',captureId:'auto'}]
+ f.attendance.pending=true; f.attendance.pendingPhoto=true
+ f.actions.retakePhoto();f.actions.punch();await flush()
+ assert.deepEqual(f.navigation,['/pages/unfinished-visits/unfinished-visits?day=day'])
+ assert.deepEqual(f.writes,[]);assert.deepEqual(f.modals,[])
+ f.hooks.hide();f.check.rows=[];f.hooks.show();f.reads[1].resolve(day('ACTIVE'));await flush()
+ assert.equal(f.writes.length,0);f.actions.punch();await flush()
+ assert.equal(f.writes.length,1);f.writes[0].resolve(day('FINISHED'));await flush()
+})
+test('an unsent offline result routes before asking Sales, an older draft or a media-only queue does not block',async t=>{
+ const f=fixture(t);f.hooks.show();f.reads[0].resolve(day('ACTIVE'));await flush()
+ f.check.local=[{kit:{day:'day'},capture:'offline-a',server:'',ended:55}]
+ f.actions.punch();await flush()
+ assert.equal(f.check.calls.length,0);assert.equal(f.navigation.length,1);assert.equal(f.writes.length,0)
+ f.hooks.hide();f.check.local[0].kit.day='old';f.hooks.show();f.reads[1].resolve(day('ACTIVE'));await flush()
+ f.actions.punch();await flush();assert.equal(f.writes.length,1);f.writes[0].resolve(day('FINISHED'));await flush()
+})
+test('signout stays blocked on a failed read, a changed user, a hidden page or a changed workday',async t=>{
+ for(const step of ['network','user','hide','day']){
+   const f=fixture(t);f.hooks.show();f.reads[0].resolve(day('ACTIVE'));await flush()
+   let resolve,reject; f.check.read=()=>new Promise((res,rej)=>{resolve=res;reject=rej})
+   f.actions.punch()
+   if(step==='network')reject(Error('断网'))
+   if(step==='user')f.session.revision++
+   if(step==='hide')f.hooks.hide()
+   if(step==='day')f.attendance.day={...day('ACTIVE'),id:'next'}
+   resolve([]);await flush()
+   assert.equal(f.writes.length,0);assert.deepEqual(f.navigation,[])
+   if(step==='network')assert.match(f.view.attendanceError.value,/断网/)
+ }
+})
+test('server rejection after preflight always opens the unfinished list and unrelated conflicts stay on the page',async t=>{
+ for(const message of ['UNFINISHED_VISITS','记录状态已变化，请刷新后重试。']){
+  const f=fixture(t);f.hooks.show();f.reads[0].resolve(day('ACTIVE'));await flush()
+  f.actions.punch();await flush();f.writes[0].reject(Error(message));await flush()
+  assert.equal(f.navigation.length,message==='UNFINISHED_VISITS'?1:0)
+ }
+})
+test('attendance-only permission still uses the server checkout guard without reading visit details',async t=>{
+ const f=fixture(t); f.session.permissions=['sales:context:read','sales:work-day:write'];await nextTick()
+ f.hooks.show();f.reads[0].resolve(day('ACTIVE'));await flush()
+ f.actions.punch();await flush()
+ assert.equal(f.check.calls.length,0);assert.equal(f.writes.length,1)
+ f.writes[0].reject(Error('UNFINISHED_VISITS'));await flush();assert.equal(f.navigation.length,1)
 })

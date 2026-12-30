@@ -121,6 +121,8 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null,
   const owner = crmOwner(); const scope = fieldStorageScope()
   const startedAt = Date.now()
   let operationId = ''
+  let sentCheckout: UTSJSONObject | null = null
+  let checkoutKey = ''
   recordWorkDiagnostic(action, 'STARTED', { workDayId: attendance.day?.id ?? '' } as UTSJSONObject)
   actionOwner = owner; attendance.busy = true; attendance.error = ''; attendance.phase = '确认状态…'
   try {
@@ -212,6 +214,7 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null,
       assertOwner(owner)
     }
     attendance.phase = file.length > 0 ? '提交照片…' : '提交中…'
+    if (checkOut) { sentCheckout = saved; checkoutKey = key }
     let data: UTSJSONObject
     if (file.length > 0) {
       let rejectionCode = ''
@@ -267,6 +270,16 @@ async function performAttendance(checkOut: boolean, resumeReason: string | null,
     return result
   } catch (e) {
     if (owner == crmOwner()) {
+      // A definite refusal is not a lost receipt. A later checkout needs a fresh time and photo.
+      if (sentCheckout != null && crmMessage(e) == apiErrorMessage('UNFINISHED_VISITS', 409)) {
+        generation++; readPromise = null
+        try { await clearPunchDraft(scope, checkoutKey, sentCheckout!) } catch (_) {
+          sentCheckout!['requiresRetake'] = true
+          try { await writeFieldValue(scope, checkoutKey, sentCheckout!) } catch (_) {}
+        }
+        if (owner != crmOwner()) throw e
+        attendance.pending = false; attendance.pendingPhoto = false; attendance.photoNeedsRetake = false
+      }
       recordWorkDiagnostic(action, 'FAILED', { workDayId: attendance.day?.id ?? '', operationId,
         durationMs: Date.now() - startedAt, reason: workDiagnosticReason(e) } as UTSJSONObject)
       attendance.error = crmMessage(e)

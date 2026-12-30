@@ -30,7 +30,9 @@ export function uploadFieldFile(path: string, file: string, form: UTSJSONObject,
             result.statusCode >= 200 && result.statusCode < 300 && body?.getString('code') == 'OK', '', operationId)
           if (result.statusCode >= 200 && result.statusCode < 300 && body?.getString('code') == 'OK') { resolve(body?.getJSON('data') ?? {} as UTSJSONObject); return }
           const code = body?.getString('code') ?? ''
-          const message = punch && code == 'SALES_VOICE_PROFILE_REQUIRED' ? apiResponseErrorMessage(code, result.statusCode, body) : body?.getString('message') ?? '材料上传失败，已保留本机文件，可重试'
+          const message = result.statusCode == 503 || (punch && (code == 'SALES_VOICE_PROFILE_REQUIRED' || code == 'SALES_WORK_DAY_INVALID_STATE'))
+            ? apiResponseErrorMessage(code, result.statusCode, body)
+            : body?.getString('message') ?? apiResponseErrorMessage(code, result.statusCode, body)
           if (onServerError != null) onServerError!(result.statusCode, code)
           reject(new Error(message))
         }, fail: (error) => {

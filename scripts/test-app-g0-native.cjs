@@ -212,6 +212,23 @@ test('confirmed missing file retention checks storage and reacquires only the ve
   assert.deepEqual(recovered,[journal.clip])
   assert.equal(resumed.storage.size,0)
 })
+test('retained segment whose file never existed warns only once across repeated foreground recoveries',async()=>{
+  const h=harness('APP-ANDROID'),capture=startVisit(h)
+  const path='/tmp/never-written.aac'
+  h.setTime(310000);h.event('Stop',{tempFilePath:path})
+  await new Promise(resolve=>setTimeout(resolve,1800))
+  assert.equal(capture.snapshot().missingSegment,true)
+  assert.equal(await capture.retainMissing(),true)
+  const journal=JSON.parse([...h.storage.values()][0])
+  assert.equal(journal.retained,true);assert.equal(journal.digest,'')
+  const warnings=[], recovered=[]
+  for (let i=0;i<3;i++) {
+    await h.service.recoverPendingVisitClips(visitBinding.owner,clip=>recovered.push(clip),msg=>warnings.push(msg))
+  }
+  assert.equal(warnings.length,1)
+  assert.equal(recovered.length,0)
+  assert.equal(h.storage.size,1)
+})
 test('a reused temporary path cannot be assigned to an older visit when the original copy failed',async()=>{
   const h=harness('APP-ANDROID'),capture=startVisit(h)
   h.files.set('/tmp/reused.aac',new Uint8Array([2,4,6]).buffer)

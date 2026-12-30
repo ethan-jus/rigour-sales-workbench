@@ -2,25 +2,25 @@
   <scroll-view class="sw-page" direction="vertical">
     <view class="offline-body">
       <text class="offline-title">本机拜访</text>
-      <text class="offline-hint">请在签到时段内完成拜访，7 天内联网自动同步。同步前请保留本机数据，上传后由系统自动审核。</text>
+      <text class="offline-hint">请在签到时段内完成拜访，7 天内联网自动同步；下班签退前，请联网确认今天的拜访结果已提交。同步前请保留本机数据，上传后由系统自动审核。</text>
       <view v-for="v in visits" :key="v.capture" class="offline-row">
-        <text class="offline-name">{{ v.kit.name }}</text>
-        <text class="offline-hint">{{ v.ended == 0 ? '进行中' : v.lastError ?? (v.message.length > 0 ? v.message : '已保存，等待联网同步') }}</text>
-        <button v-if="v.ended == 0" class="sw-button sw-primary" @click="resume(v)">继续拜访</button>
-        <view v-else>
-          <button v-if="requiresConfirmation(v)" class="sw-button sw-primary" :disabled="crmUploadState.busy" @click="resume(v)">确认门店资料</button>
-          <button v-else class="sw-button sw-primary" :disabled="crmUploadState.busy" @click="retry(v.capture)">{{ crmUploadState.busy ? '同步中…' : '重新同步' }}</button>
-          <button v-if="v.server.length > 0" class="sw-button" @click="resume(v)">查看详情或取消拜访</button>
+        <view class="sw-between"><text class="offline-name sw-grow">{{ v.kit.name }}</text><text :class="v.ended == 0 ? 'offline-tag offline-tag-live' : 'offline-tag'">{{ v.ended == 0 ? '进行中' : v.resultBlocked == true ? '待处理' : '待同步' }}</text></view>
+        <text class="offline-hint">{{ v.ended == 0 ? '离线记录中，可随时返回继续填写与录音' : (v.lastError ?? '').length > 0 ? v.lastError : (v.message.length > 0 ? v.message : '已保存，等待联网同步') }}</text>
+        <button v-if="v.ended == 0" class="sw-button sw-primary offline-btn" @click="resume(v)">继续拜访</button>
+        <view v-else class="offline-actions">
+          <button v-if="requiresConfirmation(v)" class="sw-button sw-primary offline-btn" :disabled="crmUploadState.busy" @click="resume(v)">确认门店资料</button>
+          <button v-else class="sw-button sw-primary offline-btn" :disabled="crmUploadState.busy" @click="retry(v.capture)">{{ crmUploadState.busy ? '同步中…' : '重新同步' }}</button>
+          <button v-if="v.server.length > 0" class="sw-button offline-btn" @click="resume(v)">查看详情或取消拜访</button>
         </view>
       </view>
-      <text class="offline-title">今天已准备的客户</text>
-      <text v-if="kits.length == 0" class="offline-hint">请在有网络时签到，打开本人客户详情，确认出现离线拜访入口。</text>
+      <text class="offline-title offline-section">今天已准备的客户</text>
+      <view v-if="kits.length == 0" class="offline-empty"><text class="offline-hint">请在有网络时签到，打开本人客户详情，确认出现离线拜访入口。</text></view>
       <view v-for="kit in kits" :key="kit.store" class="offline-row">
         <text class="offline-name">{{ kit.name }}</text>
         <text class="offline-hint">{{ kit.address }}</text>
-        <button class="sw-button" :disabled="busy" @click="start(kit.store)">开始离线拜访</button>
+        <button class="sw-button offline-btn" :disabled="busy" @click="start(kit.store)">开始离线拜访</button>
       </view>
-      <text class="offline-hint">{{ message }}</text>
+      <text v-if="message.length > 0" class="offline-err">{{ message }}</text>
     </view>
   </scroll-view>
 </template>
@@ -49,9 +49,20 @@ async function start(id: string): Promise<void> {
 }
 </script>
 <style>
-.offline-body { padding: 16px; }
-.offline-title { font-size: 19px; font-weight: bold; color: #222b35; margin-top: 12px; }
-.offline-name { font-size: 17px; color: #222b35; }
-.offline-hint { font-size: 14px; color: #626a73; line-height: 21px; margin: 8px 0; }
-.offline-row { padding: 14px; margin: 8px 0; background-color: #ffffff; border-radius: 10px; }
+@import '../../styles/workbench-ui.css';
+.offline-body { padding: 14px 16px 32px; max-width: 560px; width: 100%; align-self: center; }
+.offline-title { font-size: 17px; font-weight: bold; color: #181d24; margin-top: 4px; }
+.offline-section { margin-top: 20px; }
+.offline-name { font-size: 16px; font-weight: bold; color: #181d24; line-height: 22px; }
+.offline-hint { font-size: 13px; color: #5b6470; line-height: 20px; margin-top: 6px; }
+.offline-row { padding: 16px; margin-top: 10px; background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #eaedf0; border-radius: 16px; }
+.offline-empty { padding: 16px; margin-top: 10px; background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #eaedf0; border-radius: 14px; }
+.offline-tag { font-size: 11px; font-weight: 600; color: #b85c14; background-color: #fff6eb; padding: 2px 8px; border-radius: 10px; margin-left: 8px; }
+.offline-tag-live { color: #c64c1c; background-color: #fff3ec; }
+.offline-actions { margin-top: 4px; }
+.offline-btn { margin-top: 10px; }
+.offline-err { font-size: 13px; color: #c22e24; margin-top: 12px; }
+/* #ifdef APP-ANDROID */
+.offline-title,.offline-name { font-family: sans-serif; }
+/* #endif */
 </style>

@@ -1,27 +1,27 @@
-.page { flex: 1; background-color: #ffffff; }
-.content { padding: 20px; padding-bottom: 36px; }
+.page { flex: 1; background-color: #f4f5f7; }
+.content { padding: 16px 16px 36px; }
 .row { flex-direction: row; align-items: center; }
 .row-between { flex-direction: row; align-items: center; justify-content: space-between; }
 .grow { flex: 1; }
-.h1 { font-size: 28px; color: #21252b; font-weight: bold; line-height: 38px; }
-.h2 { font-size: 19px; color: #21252b; font-weight: bold; line-height: 28px; }
-.h3 { font-size: 16px; color: #21252b; font-weight: bold; line-height: 24px; }
-.body { font-size: 14px; color: #444b52; line-height: 23px; }
-.muted { font-size: 13px; color: #777d84; line-height: 21px; }
-.fine { font-size: 11px; color: #8e9297; line-height: 18px; }
-.primary { background-color: #e56335; color: #ffffff; border-radius: 6px; font-size: 16px; font-weight: bold; margin-top: 16px; margin-left: 0; margin-right: 0; width: 100%; }
-.secondary { background-color: #f7f6f3; color: #bc481f; border-radius: 6px; font-size: 15px; margin-top: 12px; margin-left: 0; margin-right: 0; width: 100%; }
-.section { margin-top: 26px; }
-.card { background-color: #f8f7f4; padding: 18px; border-radius: 8px; }
-.link { font-size: 13px; color: #bc481f; line-height: 24px; }
-.divider { height: 1px; background-color: #e9e8e5; margin-top: 20px; margin-bottom: 20px; }
+.h1 { font-size: 24px; color: #181d24; font-weight: bold; line-height: 32px; }
+.h2 { font-size: 18px; color: #181d24; font-weight: bold; line-height: 26px; }
+.h3 { font-size: 15px; color: #181d24; font-weight: bold; line-height: 22px; }
+.body { font-size: 14px; color: #4e5865; line-height: 22px; }
+.muted { font-size: 13px; color: #5b6470; line-height: 20px; }
+.fine { font-size: 11px; color: #5b6470; line-height: 18px; }
+.primary { background-color: #c64c1c; color: #ffffff; border-width: 0; border-radius: 12px; font-size: 15px; font-weight: bold; min-height: 46px; line-height: 22px; padding: 12px 16px; margin-top: 16px; margin-left: 0; margin-right: 0; width: 100%; }
+.secondary { background-color: #ffffff; color: #181d24; border-width: 1px; border-style: solid; border-color: #d8dee4; border-radius: 12px; font-size: 14px; min-height: 46px; line-height: 22px; padding: 12px 16px; margin-top: 12px; margin-left: 0; margin-right: 0; width: 100%; }
+.section { margin-top: 20px; }
+.card { background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #eaedf0; padding: 16px; border-radius: 16px; }
+.link { font-size: 13px; color: #c64c1c; line-height: 24px; font-weight: 500; }
+.divider { height: 1px; background-color: #f0f2f5; margin-top: 16px; margin-bottom: 16px; }
 .empty { padding: 28px 16px; align-items: center; }
-.empty-title { font-size: 16px; color: #515961; margin-bottom: 8px; }
-.empty-copy { font-size: 13px; color: #777d84; line-height: 22px; text-align: center; }
-.error { padding: 14px; border-radius: 6px; background-color: #fff0e9; margin-top: 12px; }
-.error-text { color: #a94c2a; font-size: 13px; line-height: 21px; }
-.badge { color: #bc481f; background-color: #ffe8d9; border-radius: 4px; padding: 4px 8px; font-size: 11px; align-self: flex-start; }
-.field { height: 48px; border-radius: 6px; border-width: 1px; border-color: #e0e1df; padding: 12px; color: #21252b; font-size: 15px; margin-top: 9px; }
+.empty-title { font-size: 16px; color: #181d24; font-weight: 600; margin-bottom: 6px; }
+.empty-copy { font-size: 13px; color: #5b6470; line-height: 20px; text-align: center; }
+.error { padding: 14px; border-radius: 12px; background-color: #fff1f0; border-width: 1px; border-style: solid; border-color: #f8d0cd; margin-top: 12px; }
+.error-text { color: #c22e24; font-size: 13px; line-height: 20px; }
+.badge { color: #c64c1c; background-color: #fff3ec; border-width: 1px; border-style: solid; border-color: #f6d2be; border-radius: 11px; padding: 3px 9px; font-size: 11px; font-weight: 600; align-self: flex-start; }
+.field { height: 48px; border-radius: 12px; border-width: 1px; border-style: solid; border-color: #d8dee4; background-color: #ffffff; padding: 12px; color: #181d24; font-size: 15px; margin-top: 8px; }
 
 /* #ifdef APP-ANDROID */
 .h1,

@@ -1,0 +1,91 @@
+import { crmCall, crmOwner } from './crm.uts'
+import { hasPermission } from './session.uts'
+import { LocalVisit, localVisits, openLocalVisit } from './offline-visit.uts'
+import { attendance } from './attendance.uts'
+
+export type UnfinishedVisit = {
+  captureId: string, storeId: string, visitId: string, storeName: string,
+  checkedInAt: string, checkedOutAt: string, status: string, local: boolean, resultSubmitted: boolean
+}
+
+function localRow(v: LocalVisit): UnfinishedVisit {
+  return {
+    captureId: v.capture, storeId: v.kit.store, visitId: v.visit, storeName: v.kit.name,
+    checkedInAt: new Date(v.started).toISOString(), checkedOutAt: v.ended > 0 ? new Date(v.ended).toISOString() : '',
+    status: v.ended > 0 ? 'PENDING_SYNC' : 'CHECKED_IN', local: true, resultSubmitted: false
+  } as UnfinishedVisit
+}
+
+function dayDrafts(dayId: string): LocalVisit[] {
+  if (dayId.length == 0 || crmOwner().length == 0) throw new Error('请重新确认本人工作日')
+  return localVisits().filter((v: LocalVisit): boolean => v.kit.day == dayId)
+}
+
+// Only use these unconfirmed rows as a recovery view when the server cannot be reached.
+export function localUnfinishedVisits(dayId: string): UnfinishedVisit[] {
+  return dayDrafts(dayId).map((v: LocalVisit): UnfinishedVisit => localRow(v))
+}
+
+function remoteRow(data: UTSJSONObject): UnfinishedVisit {
+  const capture = data.getString('captureId') ?? ''
+  const status = data.getString('status') ?? ''
+  const arrived = data.getString('checkedInAt') ?? ''
+  const submitted = data.getBoolean('resultSubmitted')
+  if (capture.length == 0 || arrived.length == 0 || submitted == null ||
+      (status != 'CHECKED_IN' && status != 'CHECKED_OUT') || (status == 'CHECKED_OUT' && submitted)) {
+    throw new Error('拜访状态不完整，请刷新后重试')
+  }
+  return {
+    captureId: capture, visitId: data.getString('visitId') ?? '', storeId: data.getString('storeId') ?? '',
+    storeName: data.getString('storeName') ?? '', status, resultSubmitted: submitted, local: false,
+    checkedInAt: arrived, checkedOutAt: data.getString('checkedOutAt') ?? ''
+  } as UnfinishedVisit
+}
+
+export async function loadUnfinishedVisits(dayId: string): Promise<UnfinishedVisit[]> {
+  const account = crmOwner()
+  if (account.length == 0 || dayId.length == 0) throw new Error('请重新确认本人工作日')
+  if (!hasPermission('sales:visit:own:read')) throw new Error('当前账号没有查看本人拜访记录的权限')
+  const response = await crmCall('/sales/work-days/' + encodeURIComponent(dayId) + '/unfinished-visits')
+  if (account != crmOwner()) throw new Error('账号已变更，请返回拜访页')
+  const data = response.getArray<UTSJSONObject>('data')
+  if (data == null) throw new Error('未收到未完成拜访列表，请刷新重试')
+  const drafts = dayDrafts(dayId)
+  const rows = [] as UnfinishedVisit[]
+  const ids = [] as string[]
+  for (const raw of data) {
+    const row = remoteRow(raw)
+    if (ids.includes(row.captureId)) continue
+    ids.push(row.captureId)
+    const local = drafts.find((v: LocalVisit): boolean => v.server == row.captureId || v.capture == row.captureId)
+    // Recover pending offline results by their original local ID. An online snapshot alone
+    // never overrides a confirmed submission, cancellation or automatic departure.
+    if (local != null && local.ended > 0 && !row.resultSubmitted) rows.push(localRow(local))
+    else rows.push(row)
+  }
+  for (const v of drafts) {
+    if (v.server.length == 0 && !ids.includes(v.capture)) {
+      rows.push(localRow(v)); ids.push(v.capture)
+    }
+  }
+  return rows
+}
+
+export function openUnfinishedVisit(row: UnfinishedVisit): void {
+  const day = attendance.day
+  if (day == null || day.status != 'ACTIVE') throw new Error('请返回拜访页确认工作日')
+  if (row.local) {
+    const current = dayDrafts(day.id).find((v: LocalVisit): boolean => v.capture == row.captureId)
+    if (current == null) throw new Error('本机拜访状态已变化，请刷新列表')
+    openLocalVisit(current)
+    return
+  }
+  if (!hasPermission('sales:visit:own:read')) throw new Error('请确认本人拜访查看权限')
+  const capture = encodeURIComponent(row.captureId)
+  if (row.visitId.length == 0 || row.resultSubmitted) {
+    uni.navigateTo({ url: '/pages/unfinished-action/unfinished-action?capture=' + capture + '&day=' + encodeURIComponent(day.id) })
+    return
+  }
+  uni.navigateTo({ url: '/pages/crm-visit/crm-visit?store=' + encodeURIComponent(row.storeId) +
+    '&visit=' + encodeURIComponent(row.visitId) + '&capture=' + capture })
+}

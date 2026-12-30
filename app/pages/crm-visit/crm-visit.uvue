@@ -14,8 +14,8 @@
             <view class="sw-grow"><text class="cv-result-label">{{ interrupted ? '拜访已异常结束' : cancelled ? '拜访已取消' : resultLabel }}</text><text v-if="interrupted || cancelled || reviewReason.length > 0" class="cv-small cv-result-reason">{{ interrupted ? '作业权限中断，现场材料已保留' : cancelled ? '本次未计为完成拜访' : reviewReason }}</text></view>
             <work-image v-if="!cancelled" class="cv-arrow" src="/static/home/chevron-right.svg" />
           </view>
-          <view v-if="ready && !submitted && captureId.length > 0" class="cv-recording" hover-class="sw-pressed" @click="openRecordings">
-            <view :class="recordingHere && crmRecorder.phase == 'recording' ? 'cv-dot cv-dot-active' : 'cv-dot'" /><text class="cv-recording-text">{{ recordingStatus }}</text><button v-if="status == 'CHECKED_IN' && !ending && (userPaused || (recordingHere && crmRecorder.phase == 'recording'))" class="cv-text-action" :disabled="busy || (userPaused && recordingActive)" @click.stop="toggleRecording">{{ userPaused ? '继续录音' : '暂停录音' }}</button><text v-else class="cv-small">查看状态</text>
+          <view v-if="ready && !submitted && captureId.length > 0" :class="recordingHere && crmRecorder.phase == 'recording' ? 'cv-recording cv-recording-live' : userPaused ? 'cv-recording cv-recording-paused' : 'cv-recording'" hover-class="sw-pressed" @click="openRecordings">
+            <view :class="recordingHere && crmRecorder.phase == 'recording' ? 'cv-dot cv-dot-active' : 'cv-dot'" /><text class="cv-recording-text">{{ recordingStatus }}</text><button v-if="status == 'CHECKED_IN' && !ending && (userPaused || (recordingHere && crmRecorder.phase == 'recording'))" class="cv-text-action cv-rec-btn" :disabled="busy || (userPaused && recordingActive)" @click.stop="toggleRecording">{{ userPaused ? '继续录音' : '暂停录音' }}</button><text v-else class="cv-small">查看状态</text>
           </view>
           <text v-if="ready && !submitted && inputWarning.length > 0" class="cv-field-error">{{ inputWarning }}</text>
         </view>
@@ -24,7 +24,7 @@
         <view v-if="pendingDraft != null" class="cv-card">
           <text class="cv-heading">拜访已保存，待同步</text>
           <text class="cv-paragraph">{{ pendingError.length > 0 ? pendingError : pendingDraft!.lastError ?? (pendingDraft!.message.length > 0 ? pendingDraft!.message : '联网后可重新同步，提交前请保留本机数据。') }}</text>
-          <button v-if="pendingDraft!.server.length > 0 && (pendingDraft!.message.length > 0 || (pendingDraft!.lastError ?? '').length > 0)" class="cv-text-action" :disabled="busy || crmUploadState.busy" @click="supplementPending">核对门头照并回店补拍</button>
+          <button v-if="pendingDraft!.server.length > 0 && pendingNeedsPhotoHint" class="cv-text-action" :disabled="busy || crmUploadState.busy" @click="supplementPending">核对门头照并回店补拍</button>
           <view class="cv-footer-inner">
             <button v-if="pendingDraft!.server.length > 0 && canWriteVisit" class="cv-cancel" :disabled="busy || crmUploadState.busy" @click="confirmPendingCancel">取消拜访</button>
             <button class="cv-complete cv-primary" :disabled="busy || crmUploadState.busy" @click="retryPending">{{ busy ? '处理中…' : crmUploadState.busy ? '同步中…' : pendingConfirmation ? '确认门店资料' : '重新同步' }}</button>
@@ -54,10 +54,10 @@
             <text class="cv-muted cv-notice">完成拜访即可延续客户保护；录音时长用于有效拜访核验，不是完成拜访的门槛。</text>
             <view class="cv-card">
               <view class="cv-heading-row"><text class="cv-section-number">01</text><text class="cv-heading">门店现状</text></view>
-              <view id="visit-status" class="cv-field" hover-class="sw-pressed" @click="openOptions('status', 'CRM_STORE_BUSINESS_STATUS', '营业状态')"><text class="cv-label">营业状态 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('CRM_STORE_BUSINESS_STATUS', fieldwork.businessStatus) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+              <view id="visit-status" class="cv-field" hover-class="sw-pressed" @click="openOptions('status', 'CRM_STORE_BUSINESS_STATUS', '营业状态')"><text class="cv-label">营业状态 <text class="cv-required">*</text></text><text :class="fieldwork.businessStatus.length == 0 ? 'cv-field-value cv-field-placeholder' : fieldwork.businessStatus == 'UNKNOWN' ? 'cv-field-value cv-field-warn' : 'cv-field-value'">{{ optionName('CRM_STORE_BUSINESS_STATUS', fieldwork.businessStatus) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
               <text v-if="fieldError('status').length > 0" class="cv-field-error">{{ fieldError('status') }}</text>
-              <view v-if="fieldwork.businessStatus == 'TEMP_CLOSED' || fieldwork.businessStatus == 'CLOSED'" id="visit-status-reason" class="cv-input-block"><text class="cv-label">停业依据 <text class="cv-required">*</text></text><input class="cv-input" v-model="fieldwork.businessStatusReason" :disabled="busy" maxlength="500" placeholder="如现场告示、负责人确认" @input="saveDraft" /><text v-if="fieldError('status-reason').length > 0" class="cv-field-error">{{ fieldError('status-reason') }}</text></view>
-              <view id="visit-type" class="cv-field cv-field-last" hover-class="sw-pressed" @click="openOptions('type', 'STORE_BUSINESS_TYPE', '经营类型')"><text class="cv-label">经营类型 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('STORE_BUSINESS_TYPE', fieldwork.businessTypeCode) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+              <view v-if="fieldwork.businessStatus == 'TEMP_CLOSED' || fieldwork.businessStatus == 'CLOSED'" id="visit-status-reason" class="cv-input-block"><text class="cv-label">停业依据 <text class="cv-required">*</text></text><input class="cv-input" v-model="fieldwork.businessStatusReason" placeholder-style="color: #a1a9b3" :disabled="busy" maxlength="500" placeholder="如现场告示、负责人确认" @input="saveDraft(true)" /><text v-if="fieldError('status-reason').length > 0" class="cv-field-error">{{ fieldError('status-reason') }}</text></view>
+              <view id="visit-type" class="cv-field cv-field-last" hover-class="sw-pressed" @click="openOptions('type', 'STORE_BUSINESS_TYPE', '经营类型')"><text class="cv-label">经营类型 <text class="cv-required">*</text></text><text :class="fieldwork.businessTypeCode.length == 0 ? 'cv-field-value cv-field-placeholder' : 'cv-field-value'">{{ optionName('STORE_BUSINESS_TYPE', fieldwork.businessTypeCode) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
               <text v-if="fieldError('type').length > 0" class="cv-field-error">{{ fieldError('type') }}</text>
             </view>
             <view class="cv-card">
@@ -65,7 +65,7 @@
               <view id="visit-outcome" class="cv-outcome"><button v-for="option in options('VISIT_CONTACT_OUTCOME')" :key="option.code" :class="outcome == option.code ? 'cv-outcome-button cv-chip-selected' : 'cv-outcome-button'" hover-class="sw-pressed" :disabled="busy" @click="chooseOutcome(option.code)">{{ outcome == option.code ? '✓ ' : '' }}{{ option.name }}</button></view>
               <text v-if="fieldError('outcome').length > 0" class="cv-field-error">{{ fieldError('outcome') }}</text>
               <template v-if="outcome == 'CONTACTED'">
-                <view id="visit-contacts" class="cv-field" hover-class="sw-pressed" @click="openPeople"><text class="cv-label">接待人 <text class="cv-required">*</text></text><text class="cv-field-value">{{ selectedPeople }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+                <view id="visit-contacts" class="cv-field" hover-class="sw-pressed" @click="openPeople"><text class="cv-label">接待人 <text class="cv-required">*</text></text><text :class="selectedPeople == '选择接待人' ? 'cv-field-value cv-field-placeholder' : 'cv-field-value'">{{ selectedPeople }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
                 <text v-if="fieldError('contacts').length > 0" class="cv-field-error">{{ fieldError('contacts') }}</text>
 
                 <view id="visit-businesses" class="cv-progress">
@@ -77,9 +77,9 @@
                 <view id="visit-communication-note" class="cv-input-block"><text class="cv-label">沟通要点 <text class="cv-required">*</text></text><visit-note-input :initial-value="note" :disabled="busy" placeholder="例如：店长想先看报价，约好周五再联系" @edit="editNote" /><text v-if="fieldError('communication-note').length > 0" class="cv-field-error">{{ fieldError('communication-note') }}</text></view>
               </template>
               <template v-else-if="outcome.length > 0">
-                <view id="visit-reason" class="cv-field cv-field-last" hover-class="sw-pressed" @click="openOptions('reason', 'VISIT_NO_CONTACT_REASON', '未接触原因')"><text class="cv-label">未接触原因 <text class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('VISIT_NO_CONTACT_REASON', fieldwork.noContactReason) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+                <view id="visit-reason" class="cv-field cv-field-last" hover-class="sw-pressed" @click="openOptions('reason', 'VISIT_NO_CONTACT_REASON', '未接触原因')"><text class="cv-label">未接触原因 <text class="cv-required">*</text></text><text :class="fieldwork.noContactReason.length == 0 ? 'cv-field-value cv-field-placeholder' : 'cv-field-value'">{{ optionName('VISIT_NO_CONTACT_REASON', fieldwork.noContactReason) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
                 <text v-if="fieldError('reason').length > 0" class="cv-field-error">{{ fieldError('reason') }}</text>
-                <view v-if="fieldwork.noContactReason == 'OTHER'" id="visit-reason-detail" class="cv-input-block"><text class="cv-label">原因说明 <text class="cv-required">*</text></text><input class="cv-input" v-model="fieldwork.noContactDetail" :disabled="busy" maxlength="500" placeholder="请补充未接触原因" @input="saveDraft" /><text v-if="fieldError('reason-detail').length > 0" class="cv-field-error">{{ fieldError('reason-detail') }}</text></view>
+                <view v-if="fieldwork.noContactReason == 'OTHER'" id="visit-reason-detail" class="cv-input-block"><text class="cv-label">原因说明 <text class="cv-required">*</text></text><input class="cv-input" v-model="fieldwork.noContactDetail" placeholder-style="color: #a1a9b3" :disabled="busy" maxlength="500" placeholder="请补充未接触原因" @input="saveDraft(true)" /><text v-if="fieldError('reason-detail').length > 0" class="cv-field-error">{{ fieldError('reason-detail') }}</text></view>
               </template>
             </view>
           </template>
@@ -126,8 +126,8 @@
           <view id="visit-followup" class="cv-card cv-card-last">
             <view class="cv-section-title"><view class="cv-heading-row"><text v-if="!submitted" class="cv-section-number">04</text><text class="cv-heading">后续跟进</text></view><button v-if="!submitted && (fieldwork.nextAction.length > 0 || fieldwork.nextContactDate.length > 0)" class="cv-text-action" :disabled="busy" @click="clearFollowup">清除</button></view>
             <template v-if="!submitted">
-              <view class="cv-field" hover-class="sw-pressed" @click="openOptions('followup', 'VISIT_NEXT_ACTION', '跟进行动')"><text class="cv-label">下次行动 <text v-if="fieldwork.nextContactDate.length > 0" class="cv-required">*</text></text><text class="cv-field-value">{{ optionName('VISIT_NEXT_ACTION', fieldwork.nextAction) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
-              <view class="cv-field cv-field-last" hover-class="sw-pressed" @click="openFollowupDate"><text class="cv-label">跟进日期 <text v-if="fieldwork.nextAction.length > 0" class="cv-required">*</text></text><text class="cv-field-value">{{ followupDateLabel }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+              <view class="cv-field" hover-class="sw-pressed" @click="openOptions('followup', 'VISIT_NEXT_ACTION', '跟进行动')"><text class="cv-label">下次行动 <text v-if="fieldwork.nextContactDate.length > 0" class="cv-required">*</text></text><text :class="fieldwork.nextAction.length == 0 ? 'cv-field-value cv-field-placeholder' : 'cv-field-value'">{{ optionName('VISIT_NEXT_ACTION', fieldwork.nextAction) }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
+              <view class="cv-field cv-field-last" hover-class="sw-pressed" @click="openFollowupDate"><text class="cv-label">跟进日期 <text v-if="fieldwork.nextAction.length > 0" class="cv-required">*</text></text><text :class="!hasValidFollowup ? 'cv-field-value cv-field-placeholder' : 'cv-field-value'">{{ followupDateLabel }}</text><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view>
               <text v-if="fieldError('followup').length > 0" class="cv-field-error">{{ fieldError('followup') }}</text>
               <view v-if="outcome != 'CONTACTED'" class="cv-notes"><text class="cv-label">补充记录 <text class="cv-small">选填</text></text><visit-note-input :initial-value="note" :disabled="busy" placeholder="记录沟通要点或后续安排" @edit="editNote" /></view>
               <view v-if="draftSaved" class="cv-saved"><work-image class="cv-saved-icon" src="/static/visits/check.svg" /><text class="cv-small">草稿已保存在本机</text></view>
@@ -148,7 +148,7 @@
       <scroll-view v-if="sheet != 'followup-date'" class="cv-sheet-scroll" direction="vertical">
         <template v-if="sheet == 'people'">
           <text class="cv-muted">选择本次实际接待人员，可多选</text>
-          <input v-if="offlineMode && selected.length == 0" v-model="offlineName" class="cv-input" placeholder="可直接填写现场接待人姓名" :maxlength="64" @blur="saveDraft" />
+          <input v-if="offlineMode && selected.length == 0" v-model="offlineName" class="cv-input" placeholder="可直接填写现场接待人姓名" :maxlength="64" @blur="saveDraft(true)" />
           <text v-if="!offlineMode && contacts.length == 0" class="cv-muted cv-loading">暂无接待人，请先新增</text>
           <button v-for="person in contacts" :key="person.id" :class="selected.includes(person.id) ? 'cv-person cv-person-selected' : 'cv-person'" hover-class="sw-pressed" :disabled="busy || person.status != 'ACTIVE'" @click="toggle(person.id)">{{ selected.includes(person.id) ? '✓  ' : '' }}{{ person.name }} · {{ person.roleText ?? person.role }}</button>
           <button v-if="!offlineMode" class="cv-text-action" :disabled="busy" @click="manageContacts">＋ 新增接待人</button>
@@ -214,7 +214,7 @@ import { invalidateCustomerCache } from '../../services/customer-cache.uts'
 import { readVisitVerification, verificationIcon, verificationTone, VisitVerification } from '../../services/visit-verification.uts'
 import { crmCall, crmObject, crmContacts, crmReception, crmContact, crmRecentVisitLocation, CrmVisitLocation, crmLocationEvidence, workFixTimeoutReporter, crmId, crmMessage, crmOwner, crmVisitRecords, crmVisitReason, CrmVisitRecord, CrmContact } from '../../services/crm.uts'
 import { visitCaptureRules, emptyCaptureRules, CaptureRules } from '../../services/visit-policy.uts'
-import { crmRunUploadQueue, retryLocalUpload, cancelPendingVisit, cancelLocalCapture, crmUserPaused, crmPauseVisitRecording, crmContinueVisitRecording, crmEnsureAutomaticRecording, crmResumeAutomaticRecording, crmRefreshRecordingStatus, crmFinishRecording, crmCompleteRecording, crmEndingVisit, crmUploadState } from '../../services/crm-media.uts'
+import { crmRunUploadQueue, retryLocalUpload, cancelPendingVisit, cancelLocalCapture, crmUserPaused, crmPauseVisitRecording, crmContinueVisitRecording, crmEnsureAutomaticRecording, crmResumeAutomaticRecording, crmRefreshRecordingStatus, crmFinishRecording, crmCompleteRecording, crmEndingVisit, crmClearEndingVisit, crmUploadState } from '../../services/crm-media.uts'
 import { attendance, attendanceClock } from '../../services/attendance.uts'
 import { crmMedia, crmRecoverVisitPhotos, crmPhotoPending, crmPhotoPath, crmTakePhoto, crmRemovePhoto, crmUpload, crmUploadPhotos, crmRecorder, crmRecording, crmStartRecording, crmStopRecording, crmRetryRecording, crmMediaOwner, CrmMedia, CrmPhoto, CrmAudio } from '../../services/crm-media.uts'
 import { loadVisitFieldwork, emptyVisitFieldwork, visitFieldworkDraft, visitFieldworkBody, validateVisitFieldwork, validVisitFollowupDate, visitFollowupTomorrow, visitOptions, visitOptionName, VisitFieldworkDraft, VisitFieldworkForm, VisitDictionary, VisitOption, VisitFieldError, VisitBusinessProgress, visitServerFieldError } from '../../services/visit-fieldwork.uts'
@@ -348,7 +348,7 @@ const confirmedPhotoCount = computed((): number => Math.max(photoCount.value, me
 const rejectedPhotos = computed((): CrmPhoto[] => media.value.photos.filter((photo: CrmPhoto): boolean => photo.rejection != null))
 const visiblePhotoCount = computed((): number => confirmedPhotoCount.value + media.value.photos.filter((photo: CrmPhoto): boolean => crmPhotoPending(photo)).length)
 const pendingMaterials = computed((): number => media.value.photos.filter((photo: CrmPhoto): boolean => photo.withdrawPending == true || crmPhotoPending(photo)).length + media.value.recordings.filter((a: CrmAudio): boolean => !a.uploaded && a.captureSource != 'FILE_IMPORT' && a.clip.fileName.length > 0).length)
-let owner = ''; let generation = 0; let completionBody: UTSJSONObject | null = null; let locationTimer = 0
+let owner = ''; let generation = 0; let completionBody: UTSJSONObject | null = null; let completionAttempted = false; let locationTimer = 0
 const sceneVisible = ref(false)
 let pageVisible = false
 let startOnEntry = false
@@ -382,13 +382,26 @@ const supplementBlockReason = computed((): string => {
 const canSupplement = computed((): boolean => ready.value && status.value == 'CHECKED_OUT' && !submitted.value && supplementBlockReason.value.length == 0)
 const photoCaptureActive = ref(false); let photoReturnPending = false; let departureRevisionAtHide = 0
 function draftKey(): string { return 'rigour.crm.result.v1.' + encodeURIComponent(crmMediaOwner()) + '.' + captureId.value }
+function completionStorageKey(): string { return 'rigour.crm.complete.v1.' + encodeURIComponent(crmMediaOwner()) + '.' + captureId.value }
+function clearCompletionAttempt(): void { completionAttempted = false }
 let editedNoteKey = ''
 function validateFields(): void { refreshFollowupDay(); fieldwork.value.contactIds = selected.value; fieldwork.value.contactOutcome = outcome.value; fieldErrors.value = validateVisitFieldwork(fieldwork.value, dictionaries.value, visiblePhotoCount.value, requiredPhotos.value, note.value, firstFollowupDay.value)
   if (offlineMode.value && selected.value.length == 0 && offlineName.value.trim().length > 0)
     fieldErrors.value = fieldErrors.value.filter((item: VisitFieldError): boolean => item.field != 'contacts')
 }
-function saveDraft(): void {
+function saveDraft(userEdited: boolean = false): void {
   if (!ready.value || submitted.value) return
+  if (userEdited) {
+    // 丢弃旧表单载荷以免提交过期字段，同时保留“上次提交需先查服务端回执”的轻量标记（不额外占用 storage 键）。
+    try {
+      const hadPending = completionBody != null || completionAttempted || ((uni.getStorageSync(completionStorageKey()) as string | null) ?? '').length > 0
+      completionBody = null
+      if (hadPending) {
+        completionAttempted = true
+        uni.setStorageSync(completionStorageKey(), JSON.stringify({ reconcileOnly: true } as UTSJSONObject))
+      }
+    } catch (_) {}
+  }
   fieldwork.value.contactIds = selected.value; fieldwork.value.contactOutcome = outcome.value
   if (validationAttempted.value) validateFields()
   try { uni.setStorageSync(draftKey(), JSON.stringify({ offlineName:offlineName.value, note: note.value, outcome: outcome.value, selected: selected.value, fieldwork: fieldwork.value } as UTSJSONObject)); draftSaved.value = true }
@@ -403,10 +416,10 @@ function editNote(value: string): void {
   if (!ready.value || submitted.value || owner != crmOwner() || note.value == value) return
   note.value = value
   editedNoteKey = draftKey()
-  saveDraft()
+  saveDraft(true)
 }
-function chooseOutcome(value: string): void { outcome.value = value; saveDraft() }
-function toggle(id: string): void { if (submitted.value || busy.value) return; selected.value = selected.value.includes(id) ? selected.value.filter((v: string): boolean => v != id) : selected.value.concat([id]); saveDraft() }
+function chooseOutcome(value: string): void { outcome.value = value; saveDraft(true) }
+function toggle(id: string): void { if (submitted.value || busy.value) return; selected.value = selected.value.includes(id) ? selected.value.filter((v: string): boolean => v != id) : selected.value.concat([id]); saveDraft(true) }
 function openPeople(): void { if (submitted.value || busy.value) return; sheetTitle.value = '选择接待人'; sheet.value = 'people' }
 function manageContacts(): void {
   if (submitted.value || busy.value) return
@@ -416,7 +429,7 @@ function setContactSaving(saving: boolean): void { contactBusy.value = saving }
 function contactSaved(person: CrmContact): void {
   contacts.value = contacts.value.filter((c: CrmContact): boolean => c.id != person.id).concat([person])
   selected.value = selected.value.filter((id: string): boolean => id != person.id).concat([person.id])
-  sheet.value = ''; saveDraft()
+  sheet.value = ''; saveDraft(true)
 }
 function openOptions(field: string, dictionary: string, title: string): void { if (submitted.value || busy.value) return; sheetField.value = field; sheetTitle.value = title; sheetOptions.value = options(dictionary); sheet.value = 'options' }
 function openBusiness(index: number): void { if (submitted.value || busy.value) return; businessIndex.value = index; sheetField.value = 'progress'; sheetTitle.value = '合作进展'; sheetOptions.value = options('CUSTOMER_INTENTION_LEVEL').concat(options('CUSTOMER_COOP_STATUS')); sheet.value = 'options' }
@@ -427,10 +440,10 @@ function selectOption(code: string): void {
   else if (sheetField.value == 'followup') fieldwork.value.nextAction = code
   else if (sheetField.value == 'business') { if (!fieldwork.value.businesses.some((b: VisitBusinessProgress): boolean => b.businessLineCode == code)) fieldwork.value.businesses.push({ businessLineCode: code, intentionLevel: '', cooperationStatus: '' } as VisitBusinessProgress); fieldwork.value.noIntention = false }
   else if (sheetField.value == 'progress' && businessIndex.value >= 0) { const b = fieldwork.value.businesses[businessIndex.value]; const cooperation = options('CUSTOMER_COOP_STATUS').some((o: VisitOption): boolean => o.code == code); b.cooperationStatus = cooperation ? code : ''; b.intentionLevel = cooperation ? '' : code }
-  sheet.value = ''; saveDraft()
+  sheet.value = ''; saveDraft(true)
 }
-function removeBusiness(index: number): void { if (submitted.value || busy.value) return; fieldwork.value.businesses.splice(index, 1); saveDraft() }
-function chooseNoIntention(): void { if (submitted.value || busy.value) return; fieldwork.value.noIntention = !fieldwork.value.noIntention; if (fieldwork.value.noIntention) fieldwork.value.businesses = []; saveDraft() }
+function removeBusiness(index: number): void { if (submitted.value || busy.value) return; fieldwork.value.businesses.splice(index, 1); saveDraft(true) }
+function chooseNoIntention(): void { if (submitted.value || busy.value) return; fieldwork.value.noIntention = !fieldwork.value.noIntention; if (fieldwork.value.noIntention) fieldwork.value.businesses = []; saveDraft(true) }
 function openFollowupDate(): void {
   if (busy.value || submitted.value) return
   refreshFollowupDay()
@@ -440,9 +453,9 @@ function chooseNextDate(day: string): void {
   if (busy.value || submitted.value || sheet.value != 'followup-date') return
   refreshFollowupDay()
   if (!validVisitFollowupDate(day, firstFollowupDay.value)) { uni.showToast({ title: '跟进日期最早可选明天，请重新选择', icon: 'none' }); return }
-  fieldwork.value.nextContactDate = day; sheet.value = ''; saveDraft()
+  fieldwork.value.nextContactDate = day; sheet.value = ''; saveDraft(true)
 }
-function clearFollowup(): void { fieldwork.value.nextAction = ''; fieldwork.value.nextContactDate = ''; saveDraft() }
+function clearFollowup(): void { fieldwork.value.nextAction = ''; fieldwork.value.nextContactDate = ''; saveDraft(true) }
 function closeSheet(): void {
   if (contactBusy.value) return
   if (sheet.value == 'people') saveDraft()
@@ -570,6 +583,10 @@ async function finishLocal(v: LocalVisit): Promise<void> {
 const pendingDraft = ref<LocalVisit | null>(null)
 const pendingError = ref('')
 const pendingConfirmation = computed((): boolean => pendingDraft.value != null && needsStoreConfirmation(pendingDraft.value!))
+const pendingNeedsPhotoHint = computed((): boolean => {
+  const text = (pendingDraft.value?.message ?? '') + ' ' + (pendingDraft.value?.lastError ?? '')
+  return text.includes('门头') || text.includes('照片') || text.includes('拍照') || text.includes('补拍')
+})
 async function supplementPending(): Promise<void> {
   const draft = pendingDraft.value
   if (draft == null || draft.server.length == 0 || !pageVisible || owner != crmOwner() || busy.value || crmUploadState.busy) return
@@ -836,7 +853,6 @@ async function upload(): Promise<void> {
   } catch (e) { if (current()) { error.value = crmMessage(e); refreshMedia() } }
   finally { busy.value = false }
 }
-function completionStorageKey(): string { return 'rigour.crm.complete.v1.' + encodeURIComponent(crmMediaOwner()) + '.' + captureId.value }
 async function completionLocation(): Promise<CrmVisitLocation> {
   completionStage.value = '更新位置…'
   return await measureVisitDistance()
@@ -883,14 +899,22 @@ async function confirmShortRecording(): Promise<boolean> {
       cancelText: '返回拜访', confirmText: '仍要提交', success: (result) => resolve(result.confirm), fail: (_) => resolve(false) })
   })
 }
+function openedFromUnfinishedList(): boolean {
+  const pages = getCurrentPages()
+  return pages.length >= 2 && pages[pages.length - 2].route == 'pages/unfinished-visits/unfinished-visits'
+}
 function acknowledgeCompletion(receipt: UTSJSONObject, version: number, startedAt: number): void {
   removeLocalVisit(crmMediaOwner(),captureId.value)
   rememberVisitReceipt(captureId.value, 'SUBMITTED', receipt.getString('checkedOutAt') ?? '')
   submitted.value = true; status.value = 'CHECKED_OUT'; invalidateCustomerCache()
-  uni.removeStorageSync(draftKey()); uni.removeStorageSync(completionStorageKey()); completionBody = null
+  uni.removeStorageSync(draftKey()); uni.removeStorageSync(completionStorageKey()); completionBody = null; clearCompletionAttempt()
   crmCompleteRecording(captureId.value); stopCrmDeparture(captureId.value)
   if (appEnvironment.environment == 'development') console.log('[DEV VISIT COMPLETE] totalMs=' + (Date.now() - startedAt).toString())
-  if (version == generation && pageVisible) { uni.showToast({ title: '拜访已提交', icon: 'success' }); uni.redirectTo({ url: verificationUrl() + '&submitted=1' }) }
+  if (version == generation && pageVisible) {
+    uni.showToast({ title: '拜访已提交', icon: 'success' })
+    if (openedFromUnfinishedList()) uni.navigateBack()
+    else uni.redirectTo({ url: verificationUrl() + '&submitted=1' })
+  }
 }
 function requiresSupplement(): boolean {
   if (!needsSupplement.value) return false
@@ -901,9 +925,18 @@ function requiresSupplement(): boolean {
 }
 async function completeVisit(): Promise<void> {
   if (busy.value || !ready.value || submitted.value || cancelled.value || owner != crmOwner()) return
+  let savedReconcileOnly = false
   if (completionBody == null) {
     const saved = uni.getStorageSync(completionStorageKey())
-    if (saved != null && (saved as string).length > 0) completionBody = JSON.parse<UTSJSONObject>(saved as string)
+    if (saved != null && (saved as string).length > 0) {
+      const parsed = JSON.parse<UTSJSONObject>(saved as string)
+      if (parsed != null && parsed!['reconcileOnly'] == true) {
+        savedReconcileOnly = true
+        completionAttempted = true
+      } else {
+        completionBody = parsed
+      }
+    }
   }
   if (completionBody == null || offlineMode.value) {
     if (!offlineMode.value && !allowVisitWrite()) return
@@ -926,7 +959,8 @@ async function completeVisit(): Promise<void> {
     const local = localVisit(captureId.value)
     if (offlineMode.value && local != null) { await finishLocal(local); return }
     let checkoutPoint: CrmVisitLocation | null = null
-    if (completionBody != null) {
+    const pendingReconcile = completionBody != null || completionAttempted || savedReconcileOnly
+    if (pendingReconcile) {
       // A lost response may already have closed this visit. Read its receipt before considering any new write.
       const latest = crmObject(await crmCall('/sales/me/visits/' + captureId.value))
       if (account != crmOwner() || version != generation) return
@@ -970,6 +1004,7 @@ async function completeVisit(): Promise<void> {
     // Never send a saved checkout point on a later tap. Reconcile first, then create a fresh attempt.
     completionBody!['checkout'] = checkoutPoint == null ? null : { idempotencyKey: eventId, deviceEventId: eventId, clientOccurredAt: new Date(checkoutPoint!.observedAt + attendance.serverOffset).toISOString(), location: checkoutPoint!.location } as UTSJSONObject
     uni.setStorageSync(completionStorageKey(), JSON.stringify(completionBody))
+    completionAttempted = true
     if (appEnvironment.environment == 'development') console.log('[DEV VISIT COMPLETE] prepareMs=' + (Date.now() - startedAt).toString())
     completionStage.value = '提交拜访…'
     const receipt = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/complete', 'POST', completionBody))
@@ -995,8 +1030,12 @@ async function completeVisit(): Promise<void> {
       return
     }
     const locationFailure = message == apiErrorMessage('SALES_VISIT_OUTSIDE_RADIUS', 409) || message == apiErrorMessage('LOCATION_ACCURACY_INSUFFICIENT', 409)
+    const voiceRequired = message == apiErrorMessage('SALES_VOICE_PROFILE_REQUIRED', 409)
     const conflict = message.includes('已变化') || message.includes('已更新') || message.includes('已变更') || message.includes('已提交')
-    if (field != null || locationFailure || conflict) { uni.removeStorageSync(completionStorageKey()); completionBody = null }
+    if (field != null || locationFailure || voiceRequired || conflict) {
+      uni.removeStorageSync(completionStorageKey()); completionBody = null; clearCompletionAttempt()
+      if (status.value == 'CHECKED_IN' && !conflict) crmClearEndingVisit(captureId.value)
+    }
     if (conflict) { saveDraft(); await reload(); if (account == crmOwner() && error.value.length == 0 && !submitted.value) error.value = message; return }
     if (field != null) { fieldErrors.value = [field]; uni.showToast({ title: message, icon: 'none' }); scrollTarget.value = ''; nextTick(() => { scrollTarget.value = 'visit-' + field.field }) }
     else {
@@ -1050,7 +1089,7 @@ async function cancelVisit(): Promise<void> {
     if (account != crmOwner()) return
     rememberVisitReceipt(captureId.value, 'CANCELLED', receipt.getString('checkedOutAt') ?? '')
     status.value = 'CANCELLED'; submitted.value = true; invalidateCustomerCache()
-    uni.removeStorageSync(completionStorageKey()); completionBody = null
+    uni.removeStorageSync(completionStorageKey()); completionBody = null; clearCompletionAttempt()
     if (recordingSaved) crmCompleteRecording(captureId.value)
     stopCrmDeparture(captureId.value)
     if (version == generation && pageVisible) {
@@ -1073,7 +1112,7 @@ async function interruptVisit(): Promise<void> {
     const receipt = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/interrupt','POST', evidence))
     if (account != crmOwner()) return
     stopCrmDeparture(captureId.value); if (recordingSaved) crmCompleteRecording(captureId.value)
-    uni.removeStorageSync(completionStorageKey()); completionBody = null
+    uni.removeStorageSync(completionStorageKey()); completionBody = null; clearCompletionAttempt()
     interrupted.value = true; submitted.value = true; status.value = 'PENDING_REVIEW'
     rememberVisitReceipt(captureId.value,'PENDING_REVIEW',receipt.getString('checkedOutAt') ?? '')
     invalidateCustomerCache(); uni.showToast({ title: '已异常结束，材料已保留', icon: 'none' })
@@ -1118,7 +1157,7 @@ watch((): boolean => crmUploadState.busy, (uploading: boolean) => {
     pendingDraft.value = localVisit(previous.capture)
     if (pendingDraft.value == null) {
       invalidateCustomerCache()
-      if (previous.server.length == 0) uni.navigateBack()
+      if (previous.server.length == 0 || openedFromUnfinishedList()) uni.navigateBack()
       else { captureId.value = previous.server; visitId.value = previous.visit; reload() }
     }
   } else if (ready.value) { refreshPhotoStatus(); refreshRecordingTime() }
@@ -1133,96 +1172,101 @@ watch((): boolean => session.authenticated, (_authenticated: boolean) => { if (p
 <style>
 @import '../../styles/workbench-ui.css';
 @import '../../styles/visit-status.css';
-.cv-page { --cv-positive: #277a55; --cv-positive-soft: #e9f5ef; background-color: var(--sw-canvas); }
+.cv-page { --cv-positive: #1d7a50; --cv-positive-soft: #eaf7f0; background-color: var(--sw-bg); }
 .cv-scroll { flex: 1; }
-.cv-content { width: 100%; max-width: 560px; align-self: center; padding: 20px; padding-bottom: 24px; }
-.cv-summary { padding: 0; }
-.cv-store { color: var(--sw-ink); font-size: 21px; line-height: 30px; font-weight: bold; }
-.cv-muted { color: var(--sw-muted); font-size: 14px; line-height: 22px; }
-.cv-address { margin-top: 8px; }
-.cv-time { color: var(--sw-muted); font-size: 12px; line-height: 20px; margin-top: 8px; }
+.cv-content { width: 100%; max-width: 560px; align-self: center; padding: 12px 16px 28px; }
+.cv-summary { padding: 16px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-border); border-radius: 16px; }
+.cv-store { color: var(--sw-ink); font-size: 20px; line-height: 28px; font-weight: bold; }
+.cv-muted { color: var(--sw-muted); font-size: 13px; line-height: 20px; }
+.cv-address { margin-top: 6px; }
+.cv-time { color: var(--sw-muted); font-size: 12px; line-height: 18px; margin-top: 6px; }
 .cv-heading { color: var(--sw-ink); font-size: 16px; line-height: 24px; font-weight: bold; }
-.cv-label { color: var(--sw-ink); font-size: 15px; line-height: 24px; }
-.cv-small { color: var(--sw-muted); font-size: 12px; line-height: 20px; }
+.cv-label { color: var(--sw-ink); font-size: 15px; line-height: 22px; font-weight: 500; }
+.cv-small { color: var(--sw-muted); font-size: 12px; line-height: 19px; }
 .cv-required { color: var(--sw-error); font-size: 14px; }
-.cv-card { padding: 24px 0 20px; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: var(--sw-border); }
-.cv-section-title { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.cv-recording { flex-direction: row; align-items: center; min-height: 32px; margin-top: 16px; padding: 8px 12px; background-color: var(--sw-surface); border-radius: 8px; }
-.cv-dot { width: 6px; height: 6px; border-radius: 3px; background-color: var(--sw-muted); margin-right: 8px; }
+.cv-card { margin-top: 12px; padding: 16px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-border); border-radius: 16px; }
+.cv-section-title { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.cv-recording { flex-direction: row; align-items: center; min-height: 44px; margin-top: 12px; padding: 6px 12px; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #eaedf0; border-radius: 12px; }
+.cv-recording-live { background-color: #fff3ec; border-color: #f6d2be; }
+.cv-recording-paused { background-color: #fff6eb; border-color: #f8dfc0; }
+.cv-dot { width: 7px; height: 7px; border-radius: 4px; background-color: #9aa2ac; margin-right: 8px; }
 .cv-dot-active { background-color: var(--sw-accent); }
-.cv-recording-text { flex: 1; color: var(--sw-ink); font-size: 14px; line-height: 22px; }
-.cv-arrow { width: 16px; height: 16px; margin-left: 8px; }
-.cv-icon { width: 24px; height: 24px; }
-.cv-result-link { min-height: 48px; line-height: 24px; margin: 4px 0 0; padding: 12px 0; border-width: 0; border-radius: 0; background-color: transparent; color: var(--sw-accent); font-size: 14px; text-align: left; }
-.cv-text-action { min-height: 48px; line-height: 24px; margin: 0; padding: 12px 8px; border-width: 0; border-radius: 8px; color: var(--sw-accent); background-color: transparent; font-size: 14px; }
-.cv-field { flex-direction: row; align-items: center; min-height: 28px; padding: 12px 0; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: var(--sw-border); }
-.cv-field-last { border-bottom-width: 0; }
-.cv-field-value { flex: 1; color: var(--sw-ink); font-size: 15px; line-height: 24px; text-align: right; margin-left: 12px; }
-.cv-outcome { flex-direction: row; margin-top: 12px; margin-bottom: 8px; margin-right: -8px; }
-.cv-outcome-button { flex: 1; min-height: 48px; line-height: 24px; margin: 0 8px 0 0; padding: 12px 8px; border-width: 1px; border-color: var(--sw-border); border-radius: 8px; background-color: var(--sw-canvas); color: var(--sw-muted); font-size: 15px; }
-.cv-person { min-height: 48px; line-height: 24px; margin: 0 0 8px; padding: 12px; border-width: 0; border-radius: 8px; background-color: var(--sw-surface); color: var(--sw-ink); font-size: 14px; text-align: left; }
-.cv-person-selected { color: var(--sw-accent); background-color: var(--sw-accent-soft); }
-.cv-progress { padding-top: 4px; }
-.cv-business { flex-direction: row; align-items: center; min-height: 48px; padding: 6px 0 6px 12px; background-color: var(--sw-surface); border-radius: 8px; margin-top: 8px; }
-.cv-business-name { flex: 1; margin-right: 8px; color: var(--sw-ink); font-size: 15px; line-height: 24px; }
-.cv-progress-button { min-height: 48px; line-height: 24px; padding: 12px; margin: 0; border-width: 0; border-radius: 8px; background-color: transparent; color: var(--sw-accent); font-size: 14px; }
+.cv-recording-text { flex: 1; color: var(--sw-ink); font-size: 13px; line-height: 20px; font-weight: 500; }
+.cv-rec-btn { min-height: 32px; padding: 4px 8px; font-weight: 600; }
+.cv-arrow { width: 14px; height: 14px; margin-left: 6px; opacity: 0.55; }
+.cv-icon { width: 22px; height: 22px; }
+.cv-result-link { min-height: 44px; line-height: 22px; margin: 6px 0 0; padding: 10px 0; border-width: 0; border-radius: 0; background-color: transparent; color: var(--sw-accent); font-size: 14px; font-weight: 500; text-align: left; }
+.cv-text-action { min-height: 40px; line-height: 22px; margin: 0; padding: 9px 8px; border-width: 0; border-radius: 8px; color: var(--sw-accent); background-color: transparent; font-size: 13px; font-weight: 600; }
+.cv-field { flex-direction: row; align-items: center; min-height: 48px; padding: 10px 0; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #f0f2f5; }
+.cv-field-last { border-bottom-width: 0; padding-bottom: 4px; }
+.cv-field-value { flex: 1; color: var(--sw-ink); font-size: 15px; line-height: 22px; text-align: right; margin-left: 12px; }
+.cv-field-placeholder { color: var(--sw-placeholder); }
+.cv-field-warn { color: var(--sw-warning); font-weight: 500; }
+.cv-outcome { flex-direction: row; margin-top: 12px; margin-bottom: 6px; margin-right: -8px; }
+.cv-outcome-button { flex: 1; min-height: 44px; line-height: 22px; margin: 0 8px 0 0; padding: 10px 8px; border-width: 1px; border-style: solid; border-color: #e2e6ea; border-radius: 10px; background-color: #f8f9fb; color: var(--sw-ink-secondary); font-size: 14px; font-weight: 500; }
+.cv-person { min-height: 46px; line-height: 22px; margin: 0 0 8px; padding: 12px; border-width: 1px; border-style: solid; border-color: #eaedf0; border-radius: 10px; background-color: #f8f9fb; color: var(--sw-ink); font-size: 14px; text-align: left; }
+.cv-person-selected { color: var(--sw-accent); background-color: var(--sw-accent-soft); border-color: var(--sw-accent-border); font-weight: 600; }
+.cv-progress { padding-top: 6px; }
+.cv-business { flex-direction: row; align-items: center; min-height: 46px; padding: 4px 4px 4px 12px; background-color: #f8f9fb; border-width: 1px; border-style: solid; border-color: #eef0f3; border-radius: 10px; margin-top: 8px; }
+.cv-business-name { flex: 1; margin-right: 8px; color: var(--sw-ink); font-size: 14px; line-height: 22px; font-weight: 500; }
+.cv-progress-button { min-height: 36px; line-height: 20px; padding: 8px 10px; margin: 0; border-width: 0; border-radius: 8px; background-color: transparent; color: var(--sw-accent); font-size: 13px; font-weight: 600; }
 .cv-progress-cooperated { background-color: var(--cv-positive-soft); color: var(--cv-positive); }
-.cv-remove { width: 48px; height: 48px; line-height: 48px; margin: 0; padding: 0; border-width: 0; background-color: transparent; color: var(--sw-muted); font-size: 24px; }
-.cv-no-intention { align-self: flex-start; min-height: 48px; line-height: 24px; margin: 8px 0 0; padding: 12px; border-width: 1px; border-color: var(--sw-border); border-radius: 8px; background-color: var(--sw-surface); color: var(--sw-muted); font-size: 14px; }
-.cv-chip-selected { background-color: var(--sw-accent-soft); color: var(--sw-accent); border-color: var(--sw-accent); }
-.cv-detail-row { flex-direction: row; align-items: flex-start; padding: 8px 0; }
-.cv-detail-label { width: 88px; padding-right: 12px; color: var(--sw-muted); font-size: 14px; line-height: 24px; }
-.cv-detail-value { flex: 1; color: var(--sw-ink); font-size: 16px; line-height: 24px; }
-.cv-note-record { margin-top: 12px; padding: 12px; background-color: var(--sw-surface); border-radius: 8px; }
-.cv-paragraph { color: var(--sw-ink); font-size: 15px; line-height: 25px; margin-top: 4px; }
-.cv-photos { flex-direction: row; flex-wrap: wrap; margin-top: 4px; }
-.cv-photo-control { width: 96px; height: 96px; margin-right: 8px; margin-bottom: 8px; }
-.cv-photo { width: 96px; height: 96px; border-radius: 8px; }
-.cv-remove-badge { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; border-radius: 12px; background-color: rgba(20, 24, 30, 0.8); align-items: center; justify-content: center; }
-.cv-remove-cross { color: #ffffff; font-size: 18px; }
-.cv-remove-hit { position: absolute; top: 0; right: 0; width: 44px; height: 44px; margin: 0; padding: 0; border-width: 0; background-color: transparent; }
-.cv-photo-check { position: absolute; bottom: 4px; right: 4px; width: 20px; height: 20px; border-radius: 10px; background-color: var(--sw-accent); align-items: center; justify-content: center; }
-.cv-photo-check-icon { width: 14px; height: 14px; }
-.cv-photo-pending { position: absolute; bottom: 0; left: 0; right: 0; background-color: var(--sw-surface); color: var(--sw-muted); font-size: 12px; text-align: center; }
-.cv-camera { width: 96px; height: 96px; margin-bottom: 8px; background-color: var(--sw-surface); border-width: 1px; border-color: var(--sw-border); border-style: dashed; border-radius: 8px; align-items: center; justify-content: center; }
-.cv-camera-label { width: 100%; text-align: center; }
+.cv-remove { width: 40px; height: 40px; line-height: 40px; margin: 0; padding: 0; border-width: 0; background-color: transparent; color: var(--sw-muted); font-size: 22px; }
+.cv-no-intention { align-self: flex-start; min-height: 40px; line-height: 20px; margin: 8px 0 0; padding: 9px 14px; border-width: 1px; border-style: solid; border-color: #e2e6ea; border-radius: 20px; background-color: #f8f9fb; color: var(--sw-ink-secondary); font-size: 13px; }
+.cv-chip-selected { background-color: var(--sw-accent-soft); color: var(--sw-accent); border-color: var(--sw-accent-border); font-weight: 600; }
+.cv-detail-row { flex-direction: row; align-items: flex-start; padding: 8px 0; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #f2f4f7; }
+.cv-detail-label { width: 84px; padding-right: 12px; color: var(--sw-muted); font-size: 13px; line-height: 22px; }
+.cv-detail-value { flex: 1; color: var(--sw-ink); font-size: 15px; line-height: 22px; }
+.cv-note-record { margin-top: 10px; padding: 12px; background-color: #f8f9fb; border-radius: 10px; }
+.cv-paragraph { color: var(--sw-ink); font-size: 14px; line-height: 23px; margin-top: 4px; }
+.cv-photos { flex-direction: row; flex-wrap: wrap; margin-top: 8px; }
+.cv-photo-control { width: 92px; height: 92px; margin-right: 8px; margin-bottom: 8px; }
+.cv-photo { width: 92px; height: 92px; border-radius: 10px; }
+.cv-remove-badge { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 11px; background-color: rgba(20, 24, 30, 0.72); align-items: center; justify-content: center; }
+.cv-remove-cross { color: #ffffff; font-size: 16px; }
+.cv-remove-hit { position: absolute; top: 0; right: 0; width: 42px; height: 42px; margin: 0; padding: 0; border-width: 0; background-color: transparent; }
+.cv-photo-check { position: absolute; bottom: 4px; right: 4px; width: 20px; height: 20px; border-radius: 10px; background-color: var(--cv-positive); align-items: center; justify-content: center; }
+.cv-photo-check-icon { width: 13px; height: 13px; }
+.cv-photo-pending { position: absolute; bottom: 0; left: 0; right: 0; background-color: rgba(24, 29, 36, 0.65); color: #ffffff; font-size: 11px; line-height: 20px; text-align: center; border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
+.cv-camera { width: 92px; height: 92px; margin-bottom: 8px; background-color: #f8f9fb; border-width: 1px; border-color: #d0d7de; border-style: dashed; border-radius: 10px; align-items: center; justify-content: center; }
+.cv-camera-label { width: 100%; text-align: center; font-size: 12px; }
 .cv-camera-icon { width: 24px; height: 24px; margin-bottom: 4px; }
-.cv-audio-row { flex-direction: row; align-items: center; min-height: 64px; margin-top: 8px; padding-top: 8px; border-top-width: 1px; border-top-style: solid; border-top-color: var(--sw-border); }
+.cv-audio-row { flex-direction: row; align-items: center; min-height: 58px; margin-top: 10px; padding-top: 10px; border-top-width: 1px; border-top-style: solid; border-top-color: #f0f2f5; }
 .cv-audio-copy { flex: 1; margin-left: 12px; }
-.cv-file-row { flex-direction: row; align-items: center; min-height: 48px; }
-.cv-input-block { padding: 12px 0; }
-.cv-input { width: 100%; height: 48px; padding: 8px 12px; background-color: var(--sw-surface); border-radius: 8px; color: var(--sw-ink); font-size: 15px; margin-top: 8px; }
-.cv-field-error { color: var(--sw-error); font-size: 13px; line-height: 20px; padding: 4px 0; }
-.cv-notes { padding-top: 12px; }
-.cv-saved { flex-direction: row; align-items: center; margin-top: 8px; }
+.cv-file-row { flex-direction: row; align-items: center; min-height: 40px; margin-top: 4px; }
+.cv-input-block { padding: 10px 0; }
+.cv-input { width: 100%; height: 46px; padding: 8px 12px; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #e2e6ea; border-radius: 10px; color: var(--sw-ink); font-size: 14px; margin-top: 8px; }
+.cv-field-error { color: var(--sw-error); font-size: 12px; line-height: 19px; padding: 4px 0; }
+.cv-notes { padding-top: 10px; }
+.cv-saved { flex-direction: row; align-items: center; margin-top: 10px; }
 .cv-saved-icon { width: 14px; height: 14px; margin-right: 4px; }
-.cv-error { flex-direction: row; align-items: center; background-color: var(--sw-accent-soft); padding: 8px 12px; margin-top: 12px; border-radius: 8px; }
-.cv-error-text { flex: 1; color: var(--sw-error); font-size: 14px; line-height: 22px; }
-.cv-loading { padding: 24px 4px; }
-.cv-notice { padding: 12px 4px 0; }
+.cv-error { flex-direction: row; align-items: center; background-color: var(--sw-error-soft); border-width: 1px; border-style: solid; border-color: var(--sw-error-border); padding: 10px 12px; margin-top: 12px; border-radius: 12px; }
+.cv-error-text { flex: 1; color: var(--sw-error); font-size: 13px; line-height: 20px; }
+.cv-loading { padding: 24px 4px; text-align: center; }
+.cv-notice { padding: 10px 4px 0; }
 .cv-footer { background-color: var(--sw-canvas); padding-bottom: env(safe-area-inset-bottom); border-top-width: 1px; border-top-style: solid; border-top-color: var(--sw-border); }
-.cv-footer-inner { flex-direction: row; align-items: center; width: 100%; max-width: 560px; align-self: center; padding: 12px 20px; }
-.cv-complete { min-height: 52px; line-height: 24px; padding: 14px 12px; margin: 0; border-width: 0; border-radius: 10px; background-color: var(--sw-accent); color: var(--sw-canvas); font-size: 16px; font-weight: bold; }
+.cv-footer-inner { flex-direction: row; align-items: center; width: 100%; max-width: 560px; align-self: center; padding: 10px 16px 12px; }
+.cv-complete { min-height: 48px; line-height: 22px; padding: 13px 12px; margin: 0; border-width: 0; border-radius: 12px; background-color: var(--sw-accent); color: var(--sw-canvas); font-size: 15px; font-weight: bold; }
 .cv-primary { flex: 1; }
-.cv-permission { flex-direction: row; align-items: center; justify-content: space-between; padding: 4px 14px; }
-.cv-paused { background-color: var(--sw-accent-soft); }
+.cv-permission { flex-direction: row; align-items: center; justify-content: space-between; padding: 6px 16px; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #f0f2f5; }
+.cv-paused { background-color: var(--sw-warning-soft); }
 .cv-permission .cv-small { flex: 1; }
-.cv-cancel { min-height: 48px; line-height: 24px; padding: 12px 8px; margin: 0 12px 0 0; border-width: 0; background-color: transparent; color: var(--sw-muted); font-size: 14px; }
-.cv-sheet-mask { position: fixed; top: 0; bottom: 0; left: 0; right: 0; background-color: rgba(0,0,0,0.32); padding-top: 24px; justify-content: flex-end; z-index: 50; }
+.cv-cancel { min-height: 46px; line-height: 22px; padding: 11px 12px; margin: 0 10px 0 0; border-width: 1px; border-style: solid; border-color: #d8dee4; border-radius: 12px; background-color: #ffffff; color: var(--sw-ink-secondary); font-size: 14px; font-weight: 500; }
+.cv-sheet-mask { position: fixed; top: 0; bottom: 0; left: 0; right: 0; background-color: rgba(16, 22, 30, 0.36); padding-top: 24px; justify-content: flex-end; z-index: 50; }
 .cv-sheet { flex-shrink: 1; background-color: var(--sw-canvas); border-top-left-radius: 20px; border-top-right-radius: 20px; padding: 6px 20px 24px; padding-bottom: env(safe-area-inset-bottom); }
 .cv-sheet-scroll { max-height: 520px; flex-shrink: 1; }
-.cv-option { min-height: 52px; line-height: 24px; text-align: left; margin: 0; padding: 14px 0; border-width: 0; border-bottom-width: 1px; border-bottom-color: var(--sw-border); border-radius: 0; background-color: var(--sw-canvas); color: var(--sw-ink); font-size: 16px; }
-.cv-contact-save { margin-top: 20px; }
+.cv-option { min-height: 50px; line-height: 22px; text-align: left; margin: 0; padding: 14px 0; border-width: 0; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #f0f2f5; border-radius: 0; background-color: var(--sw-canvas); color: var(--sw-ink); font-size: 15px; }
+.cv-contact-save { margin-top: 16px; }
 /* #ifdef APP-ANDROID */
-.cv-store,.cv-heading,.cv-label,.cv-field-value,.cv-complete,.cv-business-name,.cv-progress-button,.cv-outcome-button { font-family: sans-serif; }
+.cv-store,.cv-heading,.cv-label,.cv-field-value,.cv-complete,.cv-business-name,.cv-progress-button,.cv-outcome-button,.cv-section-number { font-family: sans-serif; }
 /* #endif */
-.cv-card-last { border-bottom-width: 0; }
-.cv-heading-row { flex-direction: row; align-items: center; }
-.cv-section-number { margin-right: 8px; line-height: 24px; color: var(--sw-muted); font-size: 12px; font-weight: normal; }
-.cv-result-label { color: var(--sw-ink); font-size: 15px; line-height: 24px; font-weight: bold; }
+.cv-card-last { margin-bottom: 4px; }
+.cv-heading-row { flex-direction: row; align-items: center; margin-bottom: 4px; }
+.cv-section-number { width: 22px; height: 22px; line-height: 22px; text-align: center; border-radius: 6px; background-color: #fff3ec; color: #c64c1c; font-size: 11px; font-weight: bold; margin-right: 8px; }
+.cv-result-label { color: var(--sw-ink); font-size: 15px; line-height: 22px; font-weight: bold; }
 .cv-result-reason { margin-top: 3px; }
-.cv-sheet-handle { width: 32px; height: 4px; background-color: var(--sw-border); border-radius: 2px; align-self: center; margin: 5px 0 9px; }
-.cv-option-selected { color: var(--sw-accent); }
-.cv-input-label { margin-top: 16px; }
-.cv-photo-hint { margin-top: 8px; }
+.cv-sheet-handle { width: 34px; height: 4px; background-color: #d8dee4; border-radius: 2px; align-self: center; margin: 6px 0 10px; }
+.cv-option-selected { color: var(--sw-accent); font-weight: 600; }
+.cv-input-label { margin-top: 14px; }
+.cv-photo-hint { margin-top: 8px; color: var(--sw-warning); }
 </style>

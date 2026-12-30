@@ -66,7 +66,7 @@ function ensureCaptureDirectory(success: () => void, fail: (message: string) => 
 }
 // #ifdef APP-ANDROID || APP-HARMONY
 // 设备回调结束到可读之间可能有短暂延迟。只重试本次回调的同一个文件，不按目录、时间猜测其他录音。
-type PendingSegment = { clip: SavedClip, temporaryPath: string, digest: string, size: number, retained?: boolean }
+type PendingSegment = { clip: SavedClip, temporaryPath: string, digest: string, size: number, retained?: boolean, missingNotified?: boolean }
 const savingSegments = new Set<string>()
 const pendingPrefix = 'rigour.recording.pending.v1.'
 function segmentPathOptions(path: string): string[] {
@@ -186,6 +186,15 @@ export async function recoverPendingVisitClips(owner: string, saved: (clip: Save
       capture = clip.captureId ?? ''
       if (!/^\d+-\d+$/.test(clip.id) || clip.fileName != clip.id + '.aac' || key != pendingPrefix + clip.id ||
           capture.length == 0 || savingSegments.has(clip.id)) continue
+      // 用户已确认保留待查且从未取得摘要的缺失段，只记录一次告警并保留核验线索，后续回前台不再反复弹窗报错。
+      if (pending!.retained == true && pending!.digest.length == 0) {
+        if (pending!.missingNotified != true) {
+          pending!.missingNotified = true
+          rememberSegment(pending!)
+          warn('有一段本机录音文件缺失，已保留待查记录（本段不计入时长）', capture)
+        }
+        continue
+      }
       await persistSegment(pending!, true)
       saved(clip)
     } catch (_) { warn('有一段本机录音尚未确认保存，请保留应用数据并检查录音', capture) }

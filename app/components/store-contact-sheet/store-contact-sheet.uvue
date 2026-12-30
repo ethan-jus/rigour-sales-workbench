@@ -5,7 +5,7 @@
       <view class="cv-section-title"><text class="cv-heading">{{ inVisit ? '新增接待人' : '新增联系人' }}</text><button class="cv-remove" :disabled="contactBusy" aria-label="关闭" @click="close">×</button></view>
       <scroll-view class="cv-sheet-scroll" direction="vertical">
         <text class="cv-label">姓名或称呼 <text class="cv-required">*</text></text><input class="cv-input" ref="nameInput" @input="editContactName" @blur="blurContactName" :adjust-position="false" @keyboardheightchange="onSheetKeyboard" maxlength="100" placeholder="如张店长、前台小李" :disabled="contactBusy" />
-        <text class="cv-label cv-input-label">门店角色（可多选，首项供旧版显示） <text class="cv-required">*</text></text>
+        <text class="cv-label cv-input-label">门店角色（可多选） <text class="cv-required">*</text></text>
         <view class="cv-role-options">
           <button v-for="role in rolesToShow" :key="role.code" :class="selectedRoles.includes(role.name) ? 'cv-role-button cv-chip-selected' : 'cv-role-button'" hover-class="sw-pressed" :disabled="contactBusy" @click="chooseRole(role.name)">{{ selectedRoles.includes(role.name) ? '✓ ' : '' }}{{ role.name }}</button>
           <button v-if="!inVisit && rolesToShow.length > 0" class="cv-role-button" :disabled="contactBusy" @click="customRole = true">自填</button>
@@ -134,8 +134,8 @@ async function addContact(): Promise<void> {
 .cv-input { width: 100%; height: 48px; padding: 8px 12px; background-color: var(--sw-surface); border-radius: 8px; color: var(--sw-ink); font-size: 15px; margin-top: 8px; }
 .cv-input-label { margin-top: 16px; }
 .cv-role-options { flex-direction: row; flex-wrap: wrap; }
-.cv-role-button { min-height: 44px; margin: 8px 8px 0 0; padding: 10px 12px; line-height: 22px; border-width: 1px; border-color: var(--sw-border); border-radius: 8px; background-color: var(--sw-canvas); color: var(--sw-muted); font-size: 15px; }
-.cv-chip-selected { background-color: var(--sw-accent-soft); color: var(--sw-accent); border-color: var(--sw-accent); }
+.cv-role-button { min-height: 40px; margin: 8px 8px 0 0; padding: 8px 14px; line-height: 22px; border-width: 1px; border-style: solid; border-color: #e2e6ea; border-radius: 20px; background-color: #f4f5f7; color: #4e5865; font-size: 14px; }
+.cv-chip-selected { background-color: #fff3ec; color: #c64c1c; border-color: #f6d2be; font-weight: 600; }
 .cv-small { color: var(--sw-muted); font-size: 12px; line-height: 20px; }
 .cv-field-error { color: var(--sw-error); font-size: 13px; line-height: 20px; padding: 4px 0; }
 .cv-complete { min-height: 52px; line-height: 24px; padding: 14px 12px; margin: 0; border-width: 0; border-radius: 10px; background-color: var(--sw-accent); color: var(--sw-canvas); font-size: 16px; font-weight: bold; }

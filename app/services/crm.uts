@@ -6,7 +6,7 @@ import { routeDistance } from './track-motion.uts'
 import { requestDeviceLocation, DeviceLocation } from './location.uts'
 import { readCustomerSnapshot, refreshCustomerSnapshot, invalidateCustomerCache } from './customer-cache.uts'
 
-export type CrmStore = { id: string, name: string, address: string, displayAddress: string, cooldown: string, publicPhone: string, revision: number, ownerEmployeeId: string, ownershipId: string, pool: string, phase: string, deadline: string, businessStatus: string, claimBlocked: string, lastVisit: string, lastSubmittedVisit: string, lastSubmittedVisitStatus: string, lastOrder: string, holdReason: string, longitude: number | null, latitude: number | null, coordinateSystem: string, storeType: string | null }
+export type CrmStore = { creationSource: string, id: string, name: string, address: string, displayAddress: string, cooldown: string, publicPhone: string, revision: number, ownerEmployeeId: string, ownershipId: string, pool: string, phase: string, deadline: string, businessStatus: string, claimBlocked: string, lastVisit: string, lastSubmittedVisit: string, lastSubmittedVisitStatus: string, lastOrder: string, holdReason: string, longitude: number | null, latitude: number | null, coordinateSystem: string, storeType: string | null }
 export type CrmMethod = { id: string, type: string, value: string, status: string, revision: number }
 export type CrmWecomRelation = { employeeId: string, employeeName: string, status: string, addedAt: string }
 export type CrmRole = { code: string | null, name: string }
@@ -106,7 +106,7 @@ export async function crmPublicAreas(): Promise<CrmArea[]> {
   return areas.map((a: UTSJSONObject): CrmArea => ({ code: a.getString('code') ?? '', name: a.getString('name') ?? '', level: a.getString('level') ?? '', parent: a.getString('parentCode') ?? '' } as CrmArea))
 }
 export function crmStore(row: UTSJSONObject): CrmStore {
-  return { id: row.getString('id') ?? '', name: row.getString('name') ?? '', address: row.getString('address') ?? '', displayAddress: crmDisplayAddress(row), cooldown: row.getString('cooldownUntil') ?? '', publicPhone: row.getString('publicPhone') ?? '', revision: row.getNumber('revision') ?? 0, ownerEmployeeId: row.getString('ownerEmployeeId') ?? '', ownershipId: row.getString('currentOwnershipId') ?? '', pool: row.getString('poolType') ?? '', phase: row.getString('phase') ?? '', deadline: row.getString('deadlineAt') ?? '', businessStatus: row.getString('businessStatus') ?? '', claimBlocked: row.getString('claimBlockedReason') ?? '', lastVisit: row.getString('lastVisitAt') ?? '', lastSubmittedVisit: row.getString('lastSubmittedVisitAt') ?? '', lastSubmittedVisitStatus: row.getString('lastSubmittedVisitStatus') ?? '', lastOrder: row.getString('lastOrderAt') ?? '', holdReason: row.getString('holdReason') ?? '', longitude: row.getNumber('longitude'), latitude: row.getNumber('latitude'), coordinateSystem: row.getString('coordinateSystem') ?? '', storeType: row.getString('storeTypeCode') } as CrmStore
+  return { creationSource: row.getString('creationSource') ?? 'UNKNOWN', id: row.getString('id') ?? '', name: row.getString('name') ?? '', address: row.getString('address') ?? '', displayAddress: crmDisplayAddress(row), cooldown: row.getString('cooldownUntil') ?? '', publicPhone: row.getString('publicPhone') ?? '', revision: row.getNumber('revision') ?? 0, ownerEmployeeId: row.getString('ownerEmployeeId') ?? '', ownershipId: row.getString('currentOwnershipId') ?? '', pool: row.getString('poolType') ?? '', phase: row.getString('phase') ?? '', deadline: row.getString('deadlineAt') ?? '', businessStatus: row.getString('businessStatus') ?? '', claimBlocked: row.getString('claimBlockedReason') ?? '', lastVisit: row.getString('lastVisitAt') ?? '', lastSubmittedVisit: row.getString('lastSubmittedVisitAt') ?? '', lastSubmittedVisitStatus: row.getString('lastSubmittedVisitStatus') ?? '', lastOrder: row.getString('lastOrderAt') ?? '', holdReason: row.getString('holdReason') ?? '', longitude: row.getNumber('longitude'), latitude: row.getNumber('latitude'), coordinateSystem: row.getString('coordinateSystem') ?? '', storeType: row.getString('storeTypeCode') } as CrmStore
 }
 export function crmRoles(row: UTSJSONObject): CrmRole[] {
   const items = (row['roles'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
@@ -250,7 +250,24 @@ export function crmPoolReviewAt(store: CrmStore): number {
 export async function crmClaimStore(id: string, revision: number, current: () => boolean): Promise<void> {
   const account = crmOwner()
   try {
-    const store = await crmDetail(id, 'PUBLIC')
+    let store: CrmStore
+    try {
+      store = await crmDetail(id, 'PUBLIC')
+    } catch (readError) {
+      // 上次认领超时但服务端实际已成功时，再查公海会返回 403；回查私海确认已归属本人则按成功收口。
+      if (account == crmOwner() && current() && crmMessage(readError) == apiErrorMessage('FORBIDDEN', 403) && session.permissions.includes('crm:pool:private-read')) {
+        try {
+          const mine = await crmDetail(id, 'MINE')
+          const context = crmObject(await crmCall('/crm/stores/context?view=MINE'))
+          const employee = context.getString('employeeId') ?? ''
+          if (account == crmOwner() && current() && mine.id == id && mine.pool == 'PRIVATE' && employee.length > 0 && mine.ownerEmployeeId == employee) {
+            invalidateCustomerCache()
+            return
+          }
+        } catch (_) { /* 无法确认本人私海归属时保留原始错误。 */ }
+      }
+      throw readError
+    }
     if (account != crmOwner() || !current()) throw new Error('操作已取消')
     if (store.claimBlocked.length > 0) throw new Error(crmClaimMessage(store.claimBlocked, store.cooldown))
     if (store.id != id || store.pool != 'PUBLIC' || store.revision <= 0 || store.revision != revision) throw new Error('门店状态已变化，请核对后再认领')

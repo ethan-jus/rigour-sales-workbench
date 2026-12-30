@@ -323,3 +323,18 @@ test('voice enrollment rejection survives reopening and requires a new photo and
   assert.equal(previous.command.location.longitude, 120)
   assert.equal(current.command.location.longitude, 121)
 })
+
+test('a definitive unfinished-visits refusal clears only the rejected checkout and never reuses an old fix or photo',async()=>{
+ for(const camera of [true,false]) {
+  const f=fixture(new Map(),{out:camera})
+  f.respond((p,m)=>{if(m==='POST')throw Error('UNFINISHED_VISITS');return day('ACTIVE')})
+  await assert.rejects(f.api.punchAttendance(true),/UNFINISHED_VISITS/)
+  assert.equal(f.api.attendance.pending,false);assert.equal(f.api.attendance.pendingPhoto,false)
+  assert.equal(f.storage.size,0);assert.equal(f.deleted.length,camera?1:0)
+  f.respond((p,m)=>day(m==='POST'?'FINISHED':'ACTIVE'))
+  await f.api.punchAttendance(true)
+  const sent=camera?f.uploads.map(x=>x.command):f.writes.map(x=>x.body)
+  assert.equal(sent.length,2);assert.notEqual(sent[0].idempotencyKey,sent[1].idempotencyKey)
+  assert.equal(camera?f.captures.length:f.gps(),2)
+ }
+})

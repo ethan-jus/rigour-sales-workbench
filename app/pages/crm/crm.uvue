@@ -9,7 +9,7 @@
         <template v-if="mode == 'business'"><text class="body">记录本次核实的经营情况。暂停营业会暂停新拜访；确认停业会结束本人归属，保留客户历史。</text><button v-for="code in businessOptions" :key="code" :class="businessStatus == code ? 'primary' : 'secondary'" @click="businessStatus = code">{{ businessLabel(code) }}</button></template>
         <template v-if="mode == 'link'"><text class="label">来源门店</text><view class="search-row"><input class="field grow" v-model="sourceKeyword" placeholder="搜索本人其他门店" /><button class="small-button" @click="searchSource">查询</button></view><button v-for="item in sourceStores" :key="item.id" class="secondary" @click="chooseSource(item.id)">{{ sourceId == item.id ? '已选 · ' : '' }}{{ item.name }}</button><button v-for="person in sourcePeople" :key="person.id" class="secondary" @click="sourceContact = person.id">{{ sourceContact == person.id ? '已选 · ' : '' }}{{ person.name }} · {{ person.roleText ?? person.role }}</button></template>
         <template v-if="mode == 'edit'"><text class="label">姓名或称呼 *</text><input class="field" v-model="name" maxlength="100" /></template>
-        <template v-if="mode == 'edit' || mode == 'link'"><text class="label">本店角色 *（可多选，首项供旧版显示）</text>
+        <template v-if="mode == 'edit' || mode == 'link'"><text class="label">本店角色 *（可多选）</text>
           <view v-if="status == 'ACTIVE'" class="role-options">
             <button v-for="option in roleOptions" :key="option.name" :class="hasRole(option.name) ? 'small-button role-selected' : 'small-button'" :disabled="busy" @click="toggleRole(option)">{{ hasRole(option.name) ? '✓ ' : '' }}{{ option.name }}</button>
           </view>
@@ -203,5 +203,5 @@ watch((): string => crmOwner(), (_owner: string) => { if (pageVisible) showPage(
 <style>
 @import '../../styles/crm.css';
 .role-options { flex-direction: row; flex-wrap: wrap; }
-.role-selected { background-color: #e56335; color: #ffffff; }
+.role-selected { background-color: #c64c1c; border-color: #c64c1c; color: #ffffff; }
 </style>

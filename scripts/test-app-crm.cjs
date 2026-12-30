@@ -245,6 +245,7 @@ function mediaFixture(storage = new Map(), visit = {}) {
     './customer-nearby.uts': { customerNearbyVisitLocation: () => recentPoint },
     './recording-background.uts': { retainVisitRecording: () => protection.push('retain'), releaseVisitRecording: () => protection.push('release') },
     './auth.uts': { ensureAccessToken: (_retry, success) => success('test-token') },
+    './api.uts': { apiResponseErrorMessage: (_code, status) => '服务暂时不可用（' + status + '），请稍后重试。' },
     './config.uts': { appEnvironment: { gatewayOrigin: 'https://dev.invalid' } },
     './json.uts': { parseApiJson: s => object(JSON.parse(s)) },
     './visit-policy.uts': { visitCaptureRules: async () => { ruleCalls++; return { maximumLocationAccuracyMeters: 100, allowPhotoImport: false, allowRecordingImport: false } } },
@@ -1119,7 +1120,7 @@ test('a temporary network or upstream failure after manual retry can sync in the
     assert.equal(f.media.crmUploadState.pending,0)
   }
 })
-test('a rejected offline segment cannot stall a healthy photo or a second clip that initially times out',async()=>{
+test('a rejected offline segment cannot stall a healthy photo, visit completion, or a second clip that initially times out',async()=>{
   const f=pendingMedia()
   const key='rigour.crm.media.v1.tenant%3Aone.offline-one'
   const other={...f.clip,id:'second',fileName:'second.aac'}
@@ -1129,13 +1130,15 @@ test('a rejected offline segment cannot stall a healthy photo or a second clip t
   await f.media.crmRunUploadQueue()
   assert.equal(f.uploads.length,3)
   assert.equal(f.media.crmMedia(f.draft.capture).photos[0].uploaded,true)
-  assert.equal(f.draft.message,'')
+  // 必需照片上传完成后拜访结果即可解耦提交，解除下班签退阻塞；坏录音与待补传录音保留在队列中。
+  assert.equal(f.offline.localVisits().length,0)
+  assert.equal(f.media.crmUploadState.pending,1)
   f.failingUploadFiles.clear()
   await f.media.crmRunUploadQueue()
   assert.equal(f.uploads.length,4)
   assert.equal(f.uploads[3].formData.clientClipId,other.id)
   assert.equal(f.media.crmMedia(f.draft.capture).recordings[1].uploaded,true)
-  assert.match(f.draft.message,/暂停自动重传/)
+  assert.match(f.media.crmUploadState.message,/暂停自动重传/)
   await f.media.crmRunUploadQueue()
   assert.equal(f.uploads.length,4)
   f.responses.clear()
@@ -1180,18 +1183,140 @@ function pendingMedia() {
   return {...f,draft,queueKey}
 }
 
-test('a rejected recording explains why the ended visit is pending and explicit retry really uploads',async()=>{
+test('a rejected offline recording still lets the visit complete and keeps local audio for explicit retry',async()=>{
   const f=pendingMedia()
   f.responses.set(f.clip.fileName,{statusCode:400,data:JSON.stringify({code:'SALES_RECORDING_INVALID',message:'录音文件不是完整有效的AAC音频'})})
   await f.media.crmRunUploadQueue()
-  assert.match(f.draft.message,/录音/)
+  // 拜访结果已解耦提交（草稿清零可正常下班签退），同时录音原文件与拒收提示保留在同步队列中。
+  assert.equal(f.offline.localVisits().length,0)
+  assert.equal(f.media.crmUploadState.pending,1)
+  assert.match(f.media.crmUploadState.message,/录音/)
+  assert.equal(f.media.crmMedia(f.draft.capture).recordings[0].rejected,true)
+  assert.equal(f.media.crmMedia(f.draft.capture).recordings[0].uploaded,false)
   await f.media.crmRunUploadQueue()
   assert.equal(f.uploads.length,1)
   f.responses.clear()
   f.media.retryLocalUpload(f.draft.capture)
   await new Promise(setImmediate)
   assert.equal(f.uploads.length,2)
-  assert.equal(f.offline.localVisits().length,0)
+  assert.equal(f.media.crmUploadState.pending,0)
+})
+
+test('offline visit persists local-to-server link across restart, isolates accounts, and allows post-submit audio retry or permanent failure without blocking checkout',async()=>{
+  const storage=new Map(), requests=[], session={authenticated:true,tenantId:'T',userId:'A'}
+  const server=async(url,method)=>{
+    if (url.endsWith('store-visits')) return {captureId:'srv-99',visitId:'v-99'}
+    if (url.endsWith('/complete')) return {resultSubmittedAt:'2026-12-30T10:00:00Z'}
+    return {status:'CHECKED_OUT',resultSubmittedAt:'2026-12-30T10:00:00Z'}
+  }
+  const off=offlineFixture(storage,session,requests,server)
+  off.cacheVisitKit({id:'12',revision:5,ownershipId:'77',pool:'PRIVATE',name:'球房',businessStatus:'OPEN'},object({}),[],{automaticRecording:true})
+  await off.startLocalVisit('12')
+  const v=off.localVisits()[0]
+  v.ended=v.started+120000
+  v.result=JSON.stringify({result:{fieldwork:{storeRevision:5}},offlineEndedAt:new Date(v.ended).toISOString()})
+  off.saveLocalVisit('T:A',v)
+  // 模拟照片已成功上传且服务端完成拜访后移除了 localVisit
+  await off.syncLocalVisit(v.capture,async()=>{})
+  assert.equal(off.localVisits().length,0)
+  // 重启后新实例依然能通过持久化 links 解析出原服务端编号 srv-99，且不会重复提交 /complete
+  const restarted=offlineFixture(storage,{authenticated:true,tenantId:'T',userId:'A'},requests,server)
+  assert.equal(restarted.remoteCapture(v.capture),'srv-99')
+  assert.equal(requests.filter(r=>r.url.endsWith('/complete')).length,1)
+  // 切换到其他账号后严格隔离，无法解析原账号的持久化映射
+  const otherAccount=offlineFixture(storage,{authenticated:true,tenantId:'T',userId:'B'},requests,server)
+  assert.throws(()=>otherAccount.remoteCapture(v.capture),/离线材料/)
+})
+
+function legacyOfflineDraft(storage, requests, submit, visit = { status: 'CHECKED_OUT' }) {
+  const f = mediaFixture(storage, visit)
+  const session = { authenticated: true, tenantId: 'tenant', userId: 'one' }
+  const off = offlineFixture(storage, session, requests, submit)
+  Object.assign(f.offline, off)
+  const draft = {capture:'offline-legacy', server:'remote', visit:'35', ended:1000, message:'旧版录音上传被拒',
+    kit:{form:{storeRevision:4}}, result:JSON.stringify({result:{fieldwork:{storeRevision:4}}})}
+  storage.set('rigour.crm.offline.v1.tenant%3Aone.visits', JSON.stringify([draft]))
+  storage.set('rigour.crm.media.v1.tenant%3Aone.' + draft.capture, JSON.stringify({
+    photos: [{fileName:'front.jpg',id:'front',uploaded:true}],
+    recordings: [{clip:f.clip,uploaded:false,rejected:true,recordingIssue:'音频校验失败',captureSource:'APP_RECORDER'}]
+  }))
+  storage.set('rigour.crm.upload.v1.tenant%3Aone',JSON.stringify([draft.capture]))
+  return { f, off, session, draft }
+}
+
+test('旧版录音拒收单从正常提交或回查成功恢复，重启和队列超过200笔后只向原单补传一次', async()=>{
+ for (const submitted of [false,true]) {
+  const storage=new Map(), requests=[]
+  const result={resultSubmittedAt:'2026-12-30T04:00:00Z'}
+  const {f,off,session,draft}=legacyOfflineDraft(storage,requests,async()=>result, submitted?result:undefined)
+  await f.media.crmRunUploadQueue()
+  assert.equal(off.localVisits().length,0)
+  assert.equal(requests.filter(r=>r.url.endsWith('/complete')).length,submitted?0:1)
+  assert.equal(f.uploads.length,0)
+  for(let i=0;i<205;i++){
+    const other={...draft,capture:'offline-new-'+i,server:'other-'+i}
+    off.saveLocalVisit('tenant:one',other)
+    off.removeLocalVisit('tenant:one',other.capture)
+  }
+  const restarted=mediaFixture(storage,result)
+  const persisted=offlineFixture(storage,session,requests,async()=>assert.fail('不应重发完成请求'))
+  Object.assign(restarted.offline,persisted)
+  assert.equal(persisted.remoteCapture(draft.capture),'remote')
+  const other=offlineFixture(storage,{...session,tenantId:'another'},requests,null)
+  assert.throws(()=>other.remoteCapture(draft.capture),/离线材料/)
+  await Promise.all([restarted.media.crmRunUploadQueue(true,true),restarted.media.crmRunUploadQueue(true,true)])
+  assert.equal(restarted.uploads.length,1)
+  assert.match(restarted.uploads[0].url,/visits\/remote\/recordings\/clips$/)
+  assert.equal(restarted.media.crmUploadState.pending,0)
+ }
+})
+
+test('离线录音已拒收时优先显示归属或权限冲突，回前台只查回执不再自动提交', async()=>{
+ for (const reason of ['门店归属已变化，请重新核对','暂无此功能或数据的权限，请联系管理员。','请检查必填项和电话格式。']) {
+  const storage=new Map(), requests=[]
+  const {f,off,draft}=legacyOfflineDraft(storage,requests,async()=>{throw Error(reason)})
+  await f.media.crmRunUploadQueue()
+  const failed=off.localVisit(draft.capture)
+  assert.equal(failed.resultBlocked,true)
+  assert.equal(failed.lastError,reason)
+  assert.equal(f.media.crmUploadState.message,reason)
+  await f.media.crmRunUploadQueue()
+  await f.media.crmRunUploadQueue(true)
+  assert.equal(requests.filter(r=>r.url.endsWith('/complete')).length,1)
+  assert.equal(f.media.crmMedia(draft.capture).recordings[0].rejected,true)
+  assert.equal(f.uploads.length,0)
+ }
+})
+
+test('关联写入静默失败不得丢弃旧版草稿，修复存储后只回查已完成状态', async()=>{
+ const storage=new Map(), requests=[]
+ const put=storage.set.bind(storage)
+ const {f,off,draft}=legacyOfflineDraft(storage,requests,async()=>({resultSubmittedAt:'saved'}))
+ storage.set=(key,value)=>key.endsWith('.links')?storage:put(key,value)
+ await f.media.crmRunUploadQueue()
+ assert.equal(off.localVisit(draft.capture).server,'remote')
+ assert.match(off.localVisit(draft.capture).lastError,/关联未保存/)
+ storage.set=put
+ f.crm.crmCall=async()=>object({data:{status:'CHECKED_OUT',resultSubmittedAt:'saved'}})
+ await f.media.crmRunUploadQueue(true)
+ assert.equal(off.localVisits().length,0)
+ assert.equal(off.remoteCapture(draft.capture),'remote')
+ assert.equal(requests.filter(r=>r.url.endsWith('/complete')).length,1)
+})
+
+test('claim retry after timeout reconciles private ownership when public detail returns 403',async()=>{
+  const f=fixture(new Map())
+  f.session.permissions.push('crm:pool:private-read')
+  const calls=[]
+  f.respond((url)=>{
+    calls.push(url)
+    if (url.includes('view=PUBLIC')) throw new Error('FORBIDDEN')
+    if (url.includes('/crm/stores/context?view=MINE')) return {data:{employeeId:'emp-1'}}
+    if (url.includes('view=MINE')) return {data:{id:'100',name:'测试球馆',poolType:'PRIVATE',ownerEmployeeId:'emp-1',revision:2}}
+    return {data:{}}
+  })
+  await f.crm.crmClaimStore('100',1,()=>true)
+  assert.deepEqual(calls,['/crm/stores/100?view=PUBLIC','/crm/stores/100?view=MINE','/crm/stores/context?view=MINE'])
 })
 
 test('pending cancellation needs a confirmed server receipt, keeps files and uses the mapped capture',async()=>{

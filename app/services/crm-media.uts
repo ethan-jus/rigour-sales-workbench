@@ -12,7 +12,7 @@ import { crmOwner, crmId, crmCall, crmObject, crmLocation } from './crm.uts'
 import { createVisitCaptureSession, loadSavedClips, recoverPendingVisitClips, savedClipPath, CaptureSession, CaptureState, SavedClip, CaptureBinding } from './capture.uts'
 
 export type CrmPhoto = { id: string, fileName: string, capturedAt: string, prepared?: boolean, attempted?: boolean, withdrawPending?: boolean, longitude?: number, latitude?: number, accuracyMeters?: number, uploaded: boolean, captureSource?: string, rejection?: string | null }
-export type CrmAudio = { clip: SavedClip, uploaded: boolean, captureSource?: string, discarded?: boolean, verifiedDurationMs?: number, recordingDurationMs?: number, recordingIssue?: string, rejected?: boolean }
+export type CrmAudio = { clip: SavedClip, uploaded: boolean, captureSource?: string, discarded?: boolean, verifiedDurationMs?: number, recordingDurationMs?: number, recordingIssue?: string, rejected?: boolean, clockAdjusted?: boolean }
 export type CrmMedia = { cancelled?: boolean, photos: CrmPhoto[], recordings: CrmAudio[] }
 type Recorder = { captureId: string, owner: string, phase: string, message: string, durationMs: number, unindexedDurationMs: number, mediaRevision: number, unresolvedCaptures: string[], missingSegment: boolean }
 type UploadState = { busy: boolean, pending: number, message: string }
@@ -195,7 +195,7 @@ export async function crmRemovePhoto(capture: string, photoId: string): Promise<
     try { await withdrawVisitPhoto(owner, capture, photo) }
     catch (e) {
       const message = e instanceof Error ? e.message : ''
-      if (revision != crmOwner() || !(message.includes('网络连接失败') || message.includes('服务连接超时'))) throw e
+      if (revision != crmOwner() || !(message.includes('暂时无法连接服务') || message.includes('无法连接') || message.includes('网络连接失败') || message.includes('服务连接超时'))) throw e
       const current = readMedia(owner, capture)
       const pending = current.photos.find((p: CrmPhoto): boolean => p.id == photoId)
       if (pending != null) {
@@ -259,15 +259,16 @@ async function uploadRecording(capture: string, audio: CrmAudio, owner: string, 
       }
     }
     let receipt: UTSJSONObject
-    try { receipt = await send(clip.clockOffsetMs ?? 0) }
+    const currentOffset = clip.clockOffsetMs ?? 0
+    try { receipt = await send(currentOffset) }
     catch (e) {
-      // Legacy clips were saved in phone time. Only repair an explicit range rejection.
+      // Legacy clips or drifted phone clocks: repair an explicit range rejection once.
       const message = e instanceof Error ? e.message : ''
-      if (clip.clockOffsetMs != null || !invalidTime || (message != '录音开始时间早于本次拜访' && message != '录音结束时间超出本次拜访范围')) throw e
+      if (audio.clockAdjusted == true || !invalidTime || (message != '录音开始时间早于本次拜访' && message != '录音结束时间超出本次拜访范围')) throw e
       await refreshAttendance(true)
       if (revision != crmOwner()) throw new Error('账号已变更')
       const offset = attendance.serverOffset
-      if (Math.abs(offset) < 1000) throw e
+      if (Math.abs(offset - currentOffset) < 1000) throw e
       const visit = crmObject(await crmCall('/sales/me/visits/' + remoteCapture(capture)))
       if (revision != crmOwner()) throw new Error('账号已变更')
       const from = Date.parse(visit.getString('checkedInAt') ?? '')
@@ -277,7 +278,7 @@ async function uploadRecording(capture: string, audio: CrmAudio, owner: string, 
       const latest = readMedia(owner, capture)
       const saved = latest.recordings.find((item: CrmAudio): boolean => item.clip.id == clip.id)
       if (saved == null) throw e
-      saved!.clip.clockOffsetMs = offset; saved!.rejected = false
+      saved!.clip.clockOffsetMs = offset; saved!.clockAdjusted = true; saved!.rejected = false
       saveMedia(owner, capture, latest)
       receipt = await send(offset)
     }
@@ -315,7 +316,7 @@ async function uploadRecording(capture: string, audio: CrmAudio, owner: string, 
   saveMedia(owner, capture, latest)
   crmRecorder.mediaRevision++
 }
-async function uploadMedia(capture: string, background: boolean): Promise<void> {
+async function uploadMedia(capture: string, background: boolean, photosRequiredOnly: boolean = false): Promise<void> {
   const owner = crmMediaOwner(); const revision = crmOwner()
   const media = readMedia(owner, capture)
   let recordingError: Error | null = null
@@ -334,17 +335,22 @@ async function uploadMedia(capture: string, background: boolean): Promise<void> 
   }
   if (revision != crmOwner()) throw new Error('账号已变更')
   await crmUploadPhotos(capture)
-  if (recordingError != null) throw recordingError
+  // 离线拜访提交结果只需必需门头照上传完成；失败或被拒收的录音保留在队列中独立补传，不阻断结果提交和下班签退。
+  if (recordingError != null && !photosRequiredOnly) throw recordingError
 }
-export async function crmUpload(capture: string, _minimumClipSeconds: number = 0, background: boolean = false): Promise<void> {
-  if (capture.startsWith('offline-') && (localVisit(capture)?.server ?? '').length == 0) throw new Error('离线拜访完成后自动同步')
+function resolvedRemoteCapture(capture: string): string {
+  if (!capture.startsWith('offline-')) return capture
+  try { return remoteCapture(capture) } catch (_) { return '' }
+}
+export async function crmUpload(capture: string, _minimumClipSeconds: number = 0, background: boolean = false, photosRequiredOnly: boolean = false): Promise<void> {
+  if (capture.startsWith('offline-') && resolvedRemoteCapture(capture).length == 0) throw new Error('离线拜访完成后自动同步')
   const owner = crmMediaOwner()
   while (uploadPromise != null) {
     if (uploadOwner == owner && uploadCapture == capture) { await uploadPromise!; return }
     try { await uploadPromise! } catch (_error) { /* The next visit retains its independent upload. */ }
   }
   if (owner.length == 0 || owner != crmMediaOwner()) throw new Error('账号已变更')
-  uploadOwner = owner; uploadCapture = capture; uploadPromise = uploadMedia(capture,background)
+  uploadOwner = owner; uploadCapture = capture; uploadPromise = uploadMedia(capture,background,photosRequiredOnly)
   try { await uploadPromise! } finally { uploadPromise = null; uploadOwner = ''; uploadCapture = '' }
 }
 function queueKey(owner: string): string { return 'rigour.crm.upload.v1.' + encodeURIComponent(owner) }
@@ -389,6 +395,12 @@ export async function cancelPendingVisit(capture: string): Promise<void> {
     retireCancelledVisit(owner,capture)
   } finally { queueRunning = false; crmUploadState.busy = false }
 }
+function resultNeedsCorrection(reason: string): boolean {
+  return ['状态已变化','已提交','被拒绝','归属','无权','权限','已更新','已变更','时间无效','已结束','已停业','未关联','已到期',
+    '录音开始时间','录音结束时间','时间重叠','未通过','不在本人','请重新','变更','无法确认','请填写','请选择','请拍摄',
+    '必填','不符合要求','记录不存在','请联系管理员','当前不可','已不属于','请先完成','请先登记','已超出','请检查可用空间','请保留数据']
+    .some((word: string): boolean => reason.includes(word))
+}
 // 切到前台只核对已取消/已提交的回执。只有用户明确点击重新同步，才重发拒绝片段。
 export async function crmRunUploadQueue(checkBlocked: boolean = false, retryRejected: boolean = false): Promise<void> {
   const owner = crmMediaOwner()
@@ -403,12 +415,18 @@ export async function crmRunUploadQueue(checkBlocked: boolean = false, retryReje
       const capture = queue[i]
       try {
         const draft = localVisit(capture)
-        if (!checkBlocked && !retryRejected) {
+        if (!checkBlocked && !retryRejected && (draft == null || draft.ended == 0)) {
           const pending = readMedia(owner,capture)
           if (rejectedAudioOnly(pending)) { crmUploadState.message = rejectionNotice(pending); continue }
         }
         if (draft != null && draft.ended > 0) {
-          if (draft.message.length > 0 && !checkBlocked) continue
+          // 旧版把坏录音也记成了结果提交失败。只对未区分原因且媒体明确只剩拒收录音的旧单迁移一次。
+          if (draft.resultBlocked == null && draft.message.length > 0 && rejectedAudioOnly(readMedia(owner,capture))) {
+            draft.message = ''; draft.lastError = ''; draft.resultBlocked = false
+            saveLocalVisit(owner,draft)
+          }
+          const blocked = draft.resultBlocked == true || draft.message.length > 0
+          if (blocked && !checkBlocked) continue
           let submitted = false
           if (draft.server.length > 0) {
             const account = crmOwner()
@@ -417,20 +435,23 @@ export async function crmRunUploadQueue(checkBlocked: boolean = false, retryReje
             if (detail.getString('status') == 'CANCELLED') { retireCancelledVisit(owner,capture); continue }
             submitted = (detail.getString('resultSubmittedAt') ?? '').length > 0
           }
-          if (draft.message.length > 0 && !submitted) continue
+          if (blocked && !submitted) continue
           if (submitted) {
-            await crmUpload(capture,0,true)
+            await crmUpload(capture,0,true,true)
             if (owner != crmMediaOwner()) return
             removeLocalVisit(owner,capture)
-          } else await syncLocalVisit(capture, (id: string): Promise<void> => crmUpload(id,0,true))
+          } else await syncLocalVisit(capture, (id: string): Promise<void> => crmUpload(id,0,true,true))
           if (owner != crmMediaOwner() || localVisit(capture) != null) continue
           uni.removeStorageSync('rigour.crm.result.v1.' + encodeURIComponent(owner) + '.' + capture)
           uni.removeStorageSync('rigour.crm.complete.v1.' + encodeURIComponent(owner) + '.' + capture)
-        } else if (!capture.startsWith('offline-')) {
-          // Older releases can leave a media index after the local visit has already been removed.
-          if ((checkBlocked && draft == null) || retryRejected) {
+          const remainingAfterSubmit = readMedia(owner, capture)
+          if (rejectedAudioOnly(remainingAfterSubmit)) crmUploadState.message = rejectionNotice(remainingAfterSubmit)
+        } else if (draft == null && resolvedRemoteCapture(capture).length > 0) {
+          // 已提交拜访结果但仍有录音待补传（含旧版留存的在线单和已完成结果提交的离线单）。
+          const serverId = resolvedRemoteCapture(capture)
+          if (checkBlocked || retryRejected) {
             const account = crmOwner()
-            const detail = crmObject(await crmCall('/sales/me/visits/' + capture))
+            const detail = crmObject(await crmCall('/sales/me/visits/' + serverId))
             if (account != crmOwner()) return
             if (detail.getString('status') == 'CANCELLED') { retireCancelledVisit(owner,capture); continue }
           }
@@ -444,19 +465,22 @@ export async function crmRunUploadQueue(checkBlocked: boolean = false, retryReje
       } catch (e) {
         if (owner != crmMediaOwner()) return
         const reason = e instanceof Error ? e.message : '上传未完成，本机材料已保留'
-        let notice = ''; let mixed = false
-        try {
-          const failedMedia = readMedia(owner,capture)
-          if (rejectedAudioOnly(failedMedia)) notice = rejectionNotice(failedMedia)
-          else mixed = rejectedAudio(failedMedia).length > 0
-        } catch (_) { /* 本笔索引不可读时保留原始报错，不阻塞其余拜访。 */ }
-        const message = notice.length > 0 ? notice : reason
-        crmUploadState.message = message
         const failed = localVisit(capture)
         if (failed != null && failed.ended > 0) {
-          failed.lastError = message
-          if (notice.length > 0 || (!mixed && ['状态已变化','已提交','被拒绝','归属','无权','已更新','已变更','时间无效','已结束','已停业','未关联','已到期','录音开始时间','录音结束时间','时间重叠','未通过','不在本人','请重新','变更','无法确认','请填写','请选择','请拍摄'].some((word: string): boolean => message.includes(word)))) failed.message = message
+          // 拜访仍待提交。音频错误记录在对应片段，不能覆盖照片、权限、归属或结果提交错误。
+          const blocked = failed.resultBlocked == true || failed.message.length > 0 || resultNeedsCorrection(reason)
+          if (failed.message.length == 0 && blocked) failed.message = reason
+          failed.resultBlocked = blocked
+          failed.lastError = blocked ? failed.message : reason
+          crmUploadState.message = failed.lastError ?? reason
           saveLocalVisit(owner,failed)
+        } else {
+          let message = reason
+          try {
+            const media = readMedia(owner,capture)
+            if (rejectedAudioOnly(media)) message = rejectionNotice(media)
+          } catch (_) { /* 保留本次失败原因，其余拜访仍可继续。 */ }
+          crmUploadState.message = message
         }
       }
     }
@@ -467,11 +491,14 @@ export async function crmRunUploadQueue(checkBlocked: boolean = false, retryReje
 export function retryLocalUpload(capture: string): void {
   const owner = crmMediaOwner(); const draft = localVisit(capture)
   if (!session.authenticated) throw new Error('请联网登录后重新同步')
-  if (queueRunning || draft == null || draft.ended == 0) return
+  if (queueRunning) return
+  if (draft != null && draft.ended == 0) return
+  if (draft == null && resolvedRemoteCapture(capture).length == 0) return
   const media = readMedia(owner,capture)
   media.recordings.forEach((item: CrmAudio) => { item.rejected = false })
   saveMedia(owner,capture,media)
-  draft.message = ''; draft.lastError = ''; saveLocalVisit(owner,draft); crmQueueUpload(capture,owner)
+  if (draft != null) { draft.message = ''; draft.lastError = ''; draft.resultBlocked = false; saveLocalVisit(owner,draft) }
+  crmQueueUpload(capture,owner)
 }
 export function crmQueueUpload(capture: string, owner: string = crmMediaOwner()): void {
   if (owner.length == 0 || capture.length == 0 || readMedia(owner,capture).cancelled == true) return
@@ -480,6 +507,7 @@ export function crmQueueUpload(capture: string, owner: string = crmMediaOwner())
 }
 function endingKey(owner: string, capture: string): string { return 'rigour.crm.ending.v1.' + encodeURIComponent(owner) + '.' + capture }
 export function crmEndingVisit(capture: string): boolean { return uni.getStorageSync(endingKey(crmMediaOwner(), capture)) == '1' }
+export function crmClearEndingVisit(capture: string): void { const owner = crmMediaOwner(); if (owner.length > 0 && capture.length > 0) uni.removeStorageSync(endingKey(owner, capture)) }
 function pauseKey(owner: string, capture: string): string { return 'rigour.crm.pause.v1.' + encodeURIComponent(owner) + '.' + capture }
 export function crmUserPaused(capture: string): boolean { return uni.getStorageSync(pauseKey(crmMediaOwner(), capture)) == '1' }
 export function crmPauseVisitRecording(capture: string): void {

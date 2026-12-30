@@ -1,73 +1,74 @@
 <template>
   <view class="sw-page customer-list-page">
     <intake-location-picker v-if="picking" :initial="mapPoint" :area="searchArea" :nearby-only="true" @selected="pickSearchPoint" @close="picking = false" />
-    <pool-poi-detail v-else-if="detailPoi != null" :item="detailPoi!" :areas="areas" :directory-ready="companyDone && companyError.length == 0" :directory-error="companyError" @retryDirectory="moreCompany" @working="setDetailWorking" @close="detailPoi = null" @changed="search" />
+    <pool-poi-detail v-else-if="detailPoi != null" :item="detailPoi!" :areas="areas" :directory-ready="companyDone && companyError.length == 0" :directory-error="companyError" @retryDirectory="moreCompany" @working="setDetailWorking" @close="detailPoi = null" @changed="onPoiChanged" />
     <template v-else>
-    <view class="customer-nav">
-      <view class="customer-back" aria-label="返回" hover-class="c-pressed" @click="goBack">
-        <work-image class="customer-back-icon" src="/static/home/chevron-right.svg" />
-      </view>
-      <view v-if="showCustomerTabs" class="customer-tabs">
-        <view v-if="canPrivate" class="c-tab" @click="switchView('MINE')">
-          <text :class="kind == 'MINE' ? 'c-tab-text c-tab-active' : 'c-tab-text'">我的客户</text>
-          <view v-if="kind == 'MINE'" class="c-tab-line" />
+    <view class="customer-header-shell">
+      <view class="customer-nav">
+        <view class="customer-back" aria-label="返回" hover-class="c-pressed" @click="goBack">
+          <work-image class="customer-back-icon" src="/static/home/chevron-right.svg" />
         </view>
-        <view v-if="canPrivate && canOrders" class="c-tab" @click="switchView('COOPERATED')">
-          <text :class="kind == 'COOPERATED' ? 'c-tab-text c-tab-active' : 'c-tab-text'">合作客户</text>
-          <view v-if="kind == 'COOPERATED'" class="c-tab-line" />
+        <view v-if="showCustomerTabs" class="customer-tabs">
+          <view v-if="canPrivate" class="c-tab" @click="switchView('MINE')">
+            <text :class="kind == 'MINE' ? 'c-tab-text c-tab-active' : 'c-tab-text'">我的客户</text>
+            <view v-if="kind == 'MINE'" class="c-tab-line" />
+          </view>
+          <view v-if="canPrivate && canOrders" class="c-tab" @click="switchView('COOPERATED')">
+            <text :class="kind == 'COOPERATED' ? 'c-tab-text c-tab-active' : 'c-tab-text'">合作客户</text>
+            <view v-if="kind == 'COOPERATED'" class="c-tab-line" />
+          </view>
+          <view v-if="canPublic || canDevelop" class="c-tab" @click="switchView('PUBLIC')">
+            <text :class="kind == 'PUBLIC' ? 'c-tab-text c-tab-active' : 'c-tab-text'">{{ canPublic ? '公海' : '查找门店' }}</text>
+            <view v-if="kind == 'PUBLIC'" class="c-tab-line" />
+          </view>
         </view>
-        <view v-if="canPublic || canDevelop" class="c-tab" @click="switchView('PUBLIC')">
-          <text :class="kind == 'PUBLIC' ? 'c-tab-text c-tab-active' : 'c-tab-text'">{{ canPublic ? '公海' : '查找门店' }}</text>
-          <view v-if="kind == 'PUBLIC'" class="c-tab-line" />
+        <view v-else class="c-header sw-grow"><text class="c-heading">{{ title }}</text><text class="c-muted">{{ periodLabel }}</text></view>
+        <view v-if="kind == 'MINE'" class="customer-offline-pill" hover-class="c-pressed" @click="offlineVisits"><text class="customer-offline-text">离线拜访</text></view>
+        <view v-else-if="kind == 'PUBLIC' && canDevelop && canReadLeads" class="customer-offline-pill" hover-class="c-pressed" @click="myLeads"><text class="customer-offline-text">我的提报</text></view>
+      </view>
+      <view class="c-content c-list-header">
+        <view class="c-search">
+          <work-image class="c-icon" src="/static/customers/search.svg" />
+          <input class="c-input" v-model="keyword" :focus="autoFocus" :placeholder="kind == 'PUBLIC' && canDevelop && canPublic ? '输入店名或地址，先查公司名录' : '搜索门店名称或地址'" placeholder-style="color: #7e8792" confirm-type="search" @confirm="submitSearch" />
+          <button v-if="kind == 'PUBLIC' && keyword.length > 0" class="pool-clear" aria-label="清空搜索" @click="clearSearch">×</button>
+          <button :class="kind == 'PUBLIC' ? 'pool-search-submit' : 'c-search-button'" @click="submitSearch">搜索</button>
         </view>
+        <view v-if="kind == 'PUBLIC'" class="pool-tools">
+          <view class="pool-area-hit" hover-class="c-pressed" @click="openArea"><view class="pool-chip"><text class="c-region-label">{{ areaLabel }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
+          <view v-if="canPublic" class="pool-tool-hit" hover-class="c-pressed" @click="toggleRecent"><view :class="recent ? 'pool-chip pool-chip-active' : 'pool-chip'"><text :class="recent ? 'c-orange pool-chip-active-text' : 'pool-chip-text'">近7天释放</text></view></view>
+          <view v-if="canDevelop && !recent && !canPublic" class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'radius'"><view class="pool-chip"><text class="pool-chip-text">{{ radiusLabel }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
+          <view class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'filters'"><view :class="!finding && business.length > 0 ? 'pool-chip pool-chip-active' : 'pool-chip'"><text :class="!finding && business.length > 0 ? 'c-orange pool-chip-active-text' : 'pool-chip-text'">{{ !finding && business.length > 0 ? '已筛选' : '筛选' }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
+        </view>
+        <view v-if="kind != 'PUBLIC'" class="c-filters"><view class="sw-row sw-grow"><view v-if="kind == 'MINE'" class="c-filter" @click="choosePhase"><text class="c-filter-text">{{ phaseTitle }}</text><work-image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="kind == 'MINE'" class="c-filter" @click="chooseProtection"><text class="c-filter-text">{{ protectionTitle }}</text><work-image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="cohort" class="c-filter" @click="explain"><text v-if="kind == 'COOPERATED'" class="c-muted">{{ periodLabel }} · </text><text class="c-muted">统计口径 ⓘ</text></view></view><text class="c-count-pill">{{ countLabel }}</text></view>
+        <view v-if="!cohort && kind != 'PUBLIC'" class="c-nearby-bar"><view class="sw-grow"><text class="c-nearby-title">{{ nearDisplayed ? '离我最近 · 直线距离' : '默认顺序 · 定位后按距离排序' }}</text><text class="c-nearby-hint">{{ locationError.length > 0 ? locationError : loading && nearAnchor != null ? '正在更新附近排序，保留当前列表' : nearChanged ? '位置已变化，刷新后重新排序' : locationTime.length > 0 ? '距离更新于 ' + locationTime : nearAnchor != null ? '按上次位置显示，后台更新中' : '正在后台获取位置，可先查看客户' }}</text></view><button class="pool-control c-nearby-btn" :disabled="locationBusy || busy || loading" @click="refreshNearby">{{ locationBusy ? '更新中…' : '刷新附近' }}</button></view>
       </view>
-      <view v-else class="c-header sw-grow"><text class="c-heading">{{ title }}</text><text class="c-muted">{{ periodLabel }}</text></view>
-    </view>
-    <view class="c-content c-list-header">
-      <button v-if="kind == 'MINE'" class="sw-button" @click="offlineVisits">离线拜访</button>
-      <view class="c-search">
-        <work-image class="c-icon" src="/static/customers/search.svg" />
-        <input class="c-input" v-model="keyword" :placeholder="kind == 'PUBLIC' && canDevelop && canPublic ? '输入店名或地址，先查公司名录' : '搜索门店名称或地址'" confirm-type="search" @confirm="submitSearch" />
-        <button v-if="kind == 'PUBLIC' && keyword.length > 0" class="pool-clear" aria-label="清空搜索" @click="clearSearch">×</button>
-        <button :class="kind == 'PUBLIC' ? 'pool-search-submit' : 'c-search-button'" @click="submitSearch">搜索</button>
-      </view>
-      <view v-if="kind == 'PUBLIC'" class="pool-tools">
-        <view class="pool-area-hit" hover-class="c-pressed" @click="openArea"><view class="pool-chip"><text class="c-region-label">{{ areaLabel }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
-        <view v-if="canPublic" class="pool-tool-hit" hover-class="c-pressed" @click="toggleRecent"><view class="pool-chip"><text :class="recent ? 'c-orange' : 'pool-chip-text'">近7天释放</text></view></view>
-        <view v-if="canDevelop && !recent && !canPublic" class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'radius'"><view class="pool-chip"><text class="pool-chip-text">{{ radiusLabel }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
-        <view class="pool-tool-hit" hover-class="c-pressed" @click="sheet = 'filters'"><view class="pool-chip"><text class="pool-chip-text">{{ !finding && business.length > 0 ? '已筛选' : '筛选' }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
-        <view class="sw-grow" />
-        <view v-if="canDevelop && canReadLeads" class="pool-tool-hit" hover-class="c-pressed" @click="myLeads"><view class="pool-leads"><text class="pool-chip-text">我的提报</text><work-image class="pool-down" src="/static/home/chevron-right.svg" /></view></view>
-      </view>
-      <view v-if="kind != 'PUBLIC'" class="c-filters"><view class="sw-row sw-grow"><view v-if="kind == 'MINE'" class="c-filter" @click="choosePhase"><text class="c-muted">{{ phaseTitle }}</text><work-image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="kind == 'MINE'" class="c-filter" @click="chooseProtection"><text class="c-muted">{{ protectionTitle }}</text><work-image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="cohort" class="c-filter" @click="explain"><text v-if="kind == 'COOPERATED'" class="c-muted">{{ periodLabel }} · </text><text class="c-muted">统计口径 ⓘ</text></view></view><text class="c-muted">{{ countLabel }}</text></view>
-      <view v-if="!cohort && kind != 'PUBLIC'" class="c-nearby-bar"><view class="sw-grow"><text class="c-nearby-title">{{ nearDisplayed ? '离我最近 · 直线距离' : '默认顺序 · 定位后按距离排序' }}</text><text class="c-nearby-hint">{{ locationError.length > 0 ? locationError : loading && nearAnchor != null ? '正在更新附近排序，保留当前列表' : nearChanged ? '位置已变化，刷新后重新排序' : locationTime.length > 0 ? '距离更新于 ' + locationTime : nearAnchor != null ? '按上次位置显示，后台更新中' : '正在后台获取位置，可先查看客户' }}</text></view><button class="pool-control" :disabled="locationBusy || busy || loading" @click="refreshNearby">{{ locationBusy ? '更新距离…' : '刷新附近' }}</button></view>
     </view>
     <list-view v-if="!combinedEmpty" :key="listRevision" class="c-native-list" direction="vertical" @scrolltolower="more">
       <list-item v-if="kind == 'PUBLIC' && !finding && canPublic && rows.length > 0" type="pool-heading">
         <view class="pool-section c-list-content"><text class="c-heading">公海待认领</text><text class="c-muted">{{ countLabel }}</text></view>
       </list-item>
-      <list-item v-for="row in browseRows" :key="row.id" type="customer"><view class="c-list-row c-list-content"><view class="sw-row"><view class="sw-grow" @click="open(row)"><view class="sw-row"><text class="c-name c-list-name">{{ row.name }}</text><text v-if="row.tag.length > 0" class="c-tag">{{ row.tag }}</text><work-image v-if="kind != 'PUBLIC'" class="c-arrow" src="/static/home/chevron-right.svg" /></view><text v-if="row.address.length > 0" class="c-address">{{ row.address }}</text><text v-if="!cohort" class="c-nearby-distance">{{ row.distanceText }}</text><view class="c-metadata"><text class="c-muted">{{ row.meta }}</text><text class="c-muted">{{ row.deadline }}</text></view></view><view v-if="kind == 'PUBLIC' && canClaim" class="c-claim-hit" hover-class="c-pressed" @click="claim(row)"><view :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim c-claim-disabled' : 'c-claim'"><text :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim-text c-claim-text-disabled' : 'c-claim-text'">{{ row.blocked.length == 0 && (loading || error.length > 0) ? '待核实' : row.claimLabel }}</text></view></view></view><view v-if="row.blocked.length > 0" class="c-claim-notice" @click="open(row)"><text class="c-claim-message">{{ row.blocked }}</text></view></view></list-item>
+      <list-item v-for="row in browseRows" :key="row.id" type="customer"><view class="c-list-wrap"><view class="c-list-row"><view class="sw-row"><view class="sw-grow" @click="open(row)"><view class="sw-row"><text class="c-name c-list-name">{{ row.name }}</text><text v-if="row.tag.length > 0" class="c-tag">{{ row.tag }}</text><work-image v-if="kind != 'PUBLIC'" class="c-arrow" src="/static/home/chevron-right.svg" /></view><store-source-badge v-if="row.source != 'ORDER'" :source="row.creationSource ?? 'UNKNOWN'" /><text v-if="row.address.length > 0" class="c-address">{{ row.address }}</text><text v-if="!cohort" class="c-nearby-distance">{{ row.distanceText }}</text><view class="c-metadata"><text class="c-muted">{{ row.meta }}</text><text class="c-muted">{{ row.deadline }}</text></view></view><view v-if="kind == 'PUBLIC' && canClaim" class="c-claim-hit" hover-class="c-pressed" @click="claim(row)"><view :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim c-claim-disabled' : 'c-claim'"><text :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim-text c-claim-text-disabled' : 'c-claim-text'">{{ row.blocked.length == 0 && (loading || error.length > 0) ? '待核实' : row.claimLabel }}</text></view></view></view><view v-if="row.blocked.length > 0" class="c-claim-notice" @click="open(row)"><text class="c-claim-message">{{ row.blocked }}</text></view></view></view></list-item>
       <list-item v-if="!finding" type="status"><view class="c-list-content">
       <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button :class="kind == 'PUBLIC' ? 'pool-control' : 'sw-text-button'" :disabled="loading" @click="search">重试</button></view>
       <view v-if="(!loading || total != null) && error.length == 0 && rows.length == 0 && (kind != 'PUBLIC' || (canPublic && !showMapResults))" class="c-empty"><text class="c-muted">{{ kind == 'PUBLIC' ? '当前范围内没有公海门店' : '暂无符合条件的客户' }}</text><button v-if="kind != 'PUBLIC' && keyword.length > 0" class="sw-text-button" @click="clearSearch">清空搜索</button></view>
-      <button v-if="cursor.length > 0" :class="kind == 'PUBLIC' ? 'pool-control' : 'sw-text-button'" :disabled="loading" @click="more">{{ loading ? '加载中…' : '加载更多' }}</button><text v-else-if="loading && total == null && rows.length == 0" class="c-muted c-section">正在加载客户…</text>
+      <button v-if="cursor.length > 0" :class="kind == 'PUBLIC' ? 'pool-control pool-more-btn' : 'sw-text-button'" :disabled="loading" @click="more">{{ loading ? '加载中…' : '加载更多' }}</button><text v-else-if="loading && total == null && rows.length == 0" class="c-muted c-section">正在加载客户…</text>
       </view></list-item>
       <list-item v-for="(match, index) in companyRows" :key="'company-' + index.toString()" type="company-result">
-        <view class="c-list-row c-list-content pool-result">
-          <view class="pool-result-info"><text class="pool-name">{{ match.name }}</text><text class="c-address">{{ match.address }}</text><text class="pool-result-state">{{ match.label }}</text></view>
+        <view class="c-list-wrap"><view class="c-list-row pool-result">
+          <view class="pool-result-info"><text class="pool-name">{{ match.name }}</text><store-source-badge :source="match.creationSource" /><text class="c-address">{{ match.address }}</text><text class="pool-result-state">{{ match.label }}</text></view>
           <view v-if="match.storeId.length > 0" class="pool-action-hit" hover-class="c-pressed" @click="openCompanyMatch(match)"><text class="pool-action">{{ resultAction(match.state) }}</text></view>
-        </view>
+        </view></view>
       </list-item>
-      <list-item v-for="candidate in visibleMapRows" :key="candidate.poi.id" type="map-poi"><view class="c-list-row c-list-content pool-result" :hover-class="candidate.action.length > 0 ? 'c-pressed' : 'none'" @click="selectPoi(candidate)">
-        <view class="pool-result-info"><text class="pool-name">{{ candidate.poi.name }}</text><text class="c-address">{{ candidate.poi.address }}</text><text class="pool-result-state">{{ candidate.label }}</text></view>
+      <list-item v-for="candidate in visibleMapRows" :key="candidate.poi.provider + '-' + candidate.poi.id" type="map-poi"><view class="c-list-wrap"><view class="c-list-row pool-result" :hover-class="candidate.action.length > 0 ? 'c-pressed' : 'none'" @click="selectPoi(candidate)">
+        <view class="pool-result-info"><text class="pool-name">{{ candidate.poi.name }}</text><store-source-badge :source="candidate.creationSource.length > 0 ? candidate.creationSource : candidate.poi.provider" /><text class="c-address">{{ candidate.poi.address }}</text><text class="pool-result-state">{{ candidate.label }}</text></view>
         <view v-if="candidate.action.length > 0" class="pool-action-hit" hover-class="c-pressed" @click.stop="selectPoi(candidate)"><text class="pool-action">{{ resultAction(candidate.state) }}</text></view>
-      </view></list-item>
+      </view></view></list-item>
       <list-item v-if="finding" type="search-status"><view class="c-list-content">
         <view v-if="companyError.length > 0 || mapError.length > 0" class="c-error">
-          <text class="c-error-text">{{ companyError.length > 0 ? '公司门店查询失败。' + companyError : '地图查询失败。' + mapError }}</text>
+          <text class="c-error-text">{{ companyError.length > 0 ? '公司门店查询失败。' + companyError : mapError }}</text>
           <button v-if="companyError.length > 0" class="pool-control" @click="search">重查公司门店</button>
           <button v-else-if="!mapDailyLimit" class="pool-control" :disabled="!canSearchMap" @click="searchMap">重试地图搜索</button></view>
-        <text v-if="(companyBusy || mapBusy) && companyRows.length == 0 && visibleMapRows.length == 0" class="c-muted c-section">查找中…</text>
+        <text v-if="(companyBusy || mapBusy) && companyError.length == 0 && mapError.length == 0 && companyRows.length == 0 && visibleMapRows.length == 0" class="c-muted c-section">查找中…</text>
         <button v-if="companyMore" class="pool-control" :disabled="companyBusy" @click="moreCompany">更多匹配门店</button>
       </view></list-item>
     </list-view>
@@ -76,7 +77,7 @@
         <text v-if="recent" class="pool-empty-title">近7天暂无匹配的释放门店</text>
         <text v-else class="pool-empty-title">没有找到「{{ mapTerm }}」</text>
         <text v-if="!recent" class="pool-empty-hint">{{ canDevelop ? '可核对店名和地区，或提报一家新门店。' : '当前授权地区内没有匹配门店，可换个店名或门牌再搜。' }}</text>
-        <button v-if="canManual" class="sw-button sw-primary pool-add" @click="manual">新增门店</button>
+        <button v-if="canManual" class="sw-button sw-primary pool-add" @click="manual">手动新增门店</button>
       </view>
     </view>
     <view v-if="showSearchActions" class="pool-manual-bar">
@@ -85,7 +86,8 @@
         <text v-if="canSearchMap && mapError.length == 0" class="pool-map-hint">{{ mapScope }}</text>
       </view>
       <button v-if="canSearchMap && mapError.length == 0" class="pool-control" @click="searchMap">地图找店</button>
-      <button v-if="canManual" class="pool-control pool-create" @click="manual">新增门店</button>
+      <button v-if="canManual" class="pool-control pool-create" @click="manual">手动新增门店</button>
+      <button v-else-if="canManualDifferentAddress" class="pool-control pool-create" @click="manualDifferentAddress">同名不同址提报</button>
     </view>
     <view v-if="kind == 'PUBLIC' && sheet.length > 0" class="c-area-overlay">
       <view class="c-area-scrim" @click="sheet = ''" />
@@ -136,7 +138,7 @@ import { CompanyMatch, intakeCompanySearch, intakeAction, IntakePoint, IntakeCan
 const canReadLeads = computed((): boolean => hasPermission('crm:lead:read'))
 const canDevelop = computed((): boolean => hasPermission('crm:lead:create'))
 
-const kind = ref('MINE'); const from = ref(crmToday()); const to = ref(crmToday()); const denominator = ref('')
+const kind = ref('MINE'); const from = ref(crmToday()); const to = ref(crmToday()); const denominator = ref(''); const autoFocus = ref(false)
 const showCustomerTabs = computed((): boolean => ['MINE', 'COOPERATED', 'PUBLIC'].includes(kind.value))
 const cohort = computed((): boolean => kind.value != 'MINE' && kind.value != 'PUBLIC')
 const submittedTerm = ref(''); const keyword = ref(''); const rows = ref<CustomerRow[]>([]); const total = ref<number | null>(null); const cursor = ref(''); const error = ref(''); const loading = ref(false); const busy = ref(false)
@@ -190,11 +192,12 @@ const mapArea = computed((): string => {
   if (useRadius.value || mapPoint.value != null || areas.value.length == 0) return ''
   return provinces.value.length == 1 ? provinces.value[0].code : ''
 })
-const mapNearby = computed((): boolean => useRadius.value || mapPoint.value != null || mapArea.value.length == 0)
+const mapNearby = computed((): boolean => useRadius.value || mapPoint.value != null)
 const mapScope = computed((): string => mapNearby.value
   ? (mapPoint.value == null ? '我附近' : '选点附近') + radiusLabel.value
-  : '按地区查找 · ' + areaLabel.value)
-const mapDailyLimit = computed((): boolean => mapError.value.length > 0 && mapError.value == apiErrorMessage('AMAP_DAILY_LIMIT', 503))
+  : mapArea.value.length == 0 ? '请先选地区，或在筛选中选附近' : '按地区查找 · ' + areaLabel.value)
+const mapDailyLimit = computed((): boolean => mapError.value.length > 0 &&
+  ['AMAP_DAILY_LIMIT', 'AMAP_BUDGET_LIMIT', 'MAP_PAUSED'].some((code: string): boolean => mapError.value == apiErrorMessage(code, 503)))
 const companyChecked = computed((): boolean => finding.value && companyDone.value && !companyBusy.value &&
   companyError.value.length == 0 && keyword.value.trim() == mapTerm.value)
 const canSearchMap = computed((): boolean => companyChecked.value && !recent.value && canDevelop.value &&
@@ -204,25 +207,28 @@ const searchComplete = computed((): boolean => companyChecked.value && (!canDeve
 const visibleMapRows = computed((): IntakeCandidate[] => {
   if (!finding.value || !showMapResults.value) return [] as IntakeCandidate[]
   return mapRows.value.filter((item: IntakeCandidate): boolean => !companyRows.value.some((m: CompanyMatch): boolean =>
-    (m.poiId.length > 0 && m.poiId == item.poi.id) || (m.storeId.length > 0 && m.storeId == item.storeId) ||
-    (m.area == item.poi.area && m.name == item.poi.name && m.address == item.poi.address)))
+    (item.poi.provider != 'TIANDITU' && m.poiId.length > 0 && m.poiId == item.poi.id) || (m.storeId.length > 0 && m.storeId == item.storeId) ||
+    (m.state != 'PENDING' && m.area == item.poi.area && m.name == item.poi.name && m.address == item.poi.address)))
 })
 const combinedEmpty = computed((): boolean => searchComplete.value && companyRows.value.length == 0 && mapRows.value.length == 0)
 function comparableStoreName(name: string): string {
   return name.replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')').toLowerCase()
 }
 const canManual = computed((): boolean => {
-  if (recent.value || !canDevelop.value || !companyChecked.value || mapBusy.value) return false
+  if (recent.value || !canDevelop.value || !companyChecked.value) return false
   // 查过公司名录就能提报，入库前仍由服务端全库查重和核验。
   const name = comparableStoreName(mapTerm.value)
-  return !companyRows.value.some((m: CompanyMatch): boolean => comparableStoreName(m.name) == name) &&
-    !mapRows.value.some((m: IntakeCandidate): boolean => comparableStoreName(m.poi.name) == name)
+  return !companyRows.value.some((m: CompanyMatch): boolean => (m.state ?? '') != 'UNAVAILABLE' && comparableStoreName(m.name) == name) &&
+    !mapRows.value.some((m: IntakeCandidate): boolean => (m.state ?? '') != 'UNAVAILABLE' && comparableStoreName(m.poi.name) == name)
 })
+const canManualDifferentAddress = computed((): boolean => !recent.value && canDevelop.value && companyChecked.value && !canManual.value)
 const showSearchActions = computed((): boolean => !combinedEmpty.value &&
-  ((canSearchMap.value && mapError.value.length == 0) || canManual.value))
+  ((canSearchMap.value && mapError.value.length == 0) || canManual.value || canManualDifferentAddress.value))
 const searchHint = computed((): string => {
-  if (mapError.value.length > 0) return '找不到这家店？可手工提报'
+  if (mapError.value.length > 0) return '新店可先用现场定位，提交人工审核'
+  if (mapBusy.value) return '正在查地图，也可先手动新增'
   if (companyRows.value.length == 0 && visibleMapRows.value.length == 0) return '公司名录暂无匹配'
+  if (canManualDifferentAddress.value) return '已有同名门店，若地址不同可提交核验'
   return '没找到要找的店？'
 })
 function openCompanyMatch(row: CompanyMatch): void { if (row.storeId.length > 0) openIntakeStore(row.storeId, row.state, false) }
@@ -231,22 +237,28 @@ function clearMap(): void {
   mapGeneration++; mapTerm.value = ''; mapRows.value = []; mapBusy.value = false; mapDone.value = false; mapError.value = ''
   companyPage = 0; companyRows.value = []; companyBusy.value = false; companyDone.value = false; companyError.value = ''; companyMore.value = false
 }
-async function moreCompany(): Promise<void> {
+async function loadCompanyPage(reset: boolean): Promise<void> {
   if (!finding.value || companyBusy.value) return
-  const request = mapGeneration; const account = crmOwner(); const page = companyPage + 1
+  const request = mapGeneration; const account = crmOwner(); const page = reset ? 1 : companyPage + 1
   companyBusy.value = true; companyError.value = ''
   try {
-    const hits = await intakeCompanySearch(mapTerm.value, searchArea.value, page, canPublic.value,recent.value)
+    const hits = await intakeCompanySearch(mapTerm.value, searchArea.value, page, canPublic.value, recent.value)
     if (request != mapGeneration || account != crmOwner()) return
     companyRows.value = page == 1 ? hits : companyRows.value.concat(hits)
     companyPage = page; companyMore.value = hits.length == 20; companyDone.value = true
     const preview = detailPoi.value
-    if (preview != null && !visibleMapRows.value.some((c: IntakeCandidate): boolean => c.poi.id == preview.poi.id)) {
+    if (preview != null && !visibleMapRows.value.some((c: IntakeCandidate): boolean => c.poi.provider == preview.poi.provider && c.poi.id == preview.poi.id)) {
       detailPoi.value = null
       uni.showToast({ title: '已找到公司名录记录，请查看搜索结果', icon: 'none' })
     }
   } catch (e) { if (request == mapGeneration && account == crmOwner()) companyError.value = crmMessage(e) }
   finally { if (request == mapGeneration) companyBusy.value = false }
+}
+function moreCompany(): Promise<void> { return loadCompanyPage(false) }
+// 详情认领或返回列表时仅重查公司名录并合并展示最新归属，保留已有地图候选且不增加高德调用。
+function refreshDirectoryOnly(): void {
+  if (!visible || !finding.value || companyBusy.value || mapBusy.value || detailWorking.value) return
+  loadCompanyPage(true)
 }
 function searchDirectory(): void {
   clearMap()
@@ -255,9 +267,26 @@ function searchDirectory(): void {
   moreCompany()
   if (recent.value) mapDone.value = true
 }
+async function loadAreas(): Promise<void> {
+  const request = ++areaGeneration; areaLoading.value = true; areaError.value = ''
+  try {
+    const result = !canPublic.value && canDevelop.value ? (await intakeContext()).areas : await crmPublicAreas(); if (request != areaGeneration) return
+    areas.value = result
+    if (sheet.value == 'area') restoreAreaDraft()
+    // Authorized defaults are labels only; late area metadata must not change an active query/cursor.
+  }
+  catch (e) { if (request == areaGeneration) areaError.value = crmMessage(e) }
+  finally { if (request == areaGeneration) areaLoading.value = false }
+}
+function openArea(): void {
+  restoreAreaDraft()
+  sheet.value = 'area'
+  if (areas.value.length == 0 && !areaLoading.value) loadAreas()
+}
 // 只有用户明确查找地图新店才发起 POI 请求，普通搜索和页面恢复只读公司名录。
 async function searchMap(): Promise<void> {
   if (!visible || !canSearchMap.value) return
+  if (!mapNearby.value && mapArea.value.length == 0) { openArea(); return }
   const request = mapGeneration; const account = crmOwner(); const term = mapTerm.value
   mapBusy.value = true; mapError.value = ''
   try {
@@ -275,7 +304,13 @@ async function searchMap(): Promise<void> {
     if (request != mapGeneration || account != crmOwner() || !companyChecked.value || !canDevelop.value) return
     mapRows.value = result.filter((c: IntakeCandidate): boolean => area.length == 0 || origin == null || c.poi.area == area || (area.endsWith('0000') && c.poi.area.startsWith(area.substring(0,2))) || (area.endsWith('00') && c.poi.area.startsWith(area.substring(0,4))))
     mapDone.value = true
-  } catch (e) { if (request == mapGeneration && account == crmOwner()) mapError.value = crmMessage(e) }
+  } catch (e) {
+    if (request == mapGeneration && account == crmOwner()) {
+      const message = crmMessage(e)
+      mapError.value = [502,503,504].some((status: number): boolean => message == apiErrorMessage('',status))
+        ? apiErrorMessage('MAP_UNAVAILABLE',503) : message
+    }
+  }
   finally { if (request == mapGeneration) mapBusy.value = false }
 }
 function setDetailWorking(value: boolean): void { detailWorking.value = value }
@@ -285,17 +320,6 @@ function selectPoi(row: IntakeCandidate): void {
   if (keyword.value.trim() != mapTerm.value) { uni.showToast({ title: '搜索词已修改，请先点搜索', icon: 'none' }); return }
   if (row.state == 'PUBLIC' || row.state == 'MINE') openIntakeStore(row.storeId, row.state, false)
   else if (row.state == 'NEW' || row.state == 'REVIEW') { detailWorking.value = false; detailPoi.value = row }
-}
-async function loadAreas(): Promise<void> {
-  const request = ++areaGeneration; areaLoading.value = true; areaError.value = ''
-  try {
-    const result = !canPublic.value && canDevelop.value ? (await intakeContext()).areas : await crmPublicAreas(); if (request != areaGeneration) return
-    areas.value = result
-    if (sheet.value == 'area') restoreAreaDraft()
-    // Authorized defaults are labels only; late area metadata must not change an active query/cursor.
-  }
-  catch (e) { if (request == areaGeneration) areaError.value = crmMessage(e) }
-  finally { if (request == areaGeneration) areaLoading.value = false }
 }
 function filters(): string { return '&phase=' + phase.value + '&protection=' + (kind.value == 'DUE_SOON' ? 'DUE_SOON' : protection.value) + '&activity=' + (kind.value == 'DORMANT' ? 'DORMANT' : '') + '&businessStatus=' + business.value + (kind.value == 'PUBLIC' ? '&province=' + province.value + '&city=' + city.value + '&county=' + county.value : '') }
 async function load(append: boolean, preserveRows: boolean = false): Promise<void> {
@@ -350,6 +374,10 @@ async function load(append: boolean, preserveRows: boolean = false): Promise<voi
   } finally { if (request == generation) loading.value = false }
 }
 function search(): void { searchDirectory(); if (!cohort.value && nearCurrent.value != null) { nearAnchor.value = nearCurrent.value; nearChanged.value = false }; listRevision.value++; load(false) }
+function onPoiChanged(): void {
+  if (finding.value) refreshDirectoryOnly()
+  else load(false)
+}
 function toggleRecent(): void { recent.value = !recent.value; submittedTerm.value = keyword.value.trim(); search() }
 function submitSearch(): void {
   if (kind.value == 'PUBLIC' && (companyBusy.value || mapBusy.value) && keyword.value.trim() == mapTerm.value) return
@@ -357,7 +385,8 @@ function submitSearch(): void {
   search()
 }
 function manual(): void { if (keyword.value.trim() != mapTerm.value) { submitSearch(); return }; if (canManual.value) intakeManual(null, mapTerm.value) }
-function changeRadius(index: number): void { sheet.value = ''; radiusIndex.value = index; useRadius.value = true; search() }
+function manualDifferentAddress(): void { if (keyword.value.trim() != mapTerm.value) { submitSearch(); return }; if (canManualDifferentAddress.value) intakeManual(null, mapTerm.value) }
+function changeRadius(index: number): void { sheet.value = ''; radiusIndex.value = index; useRadius.value = true; county.value = ''; city.value = ''; province.value = ''; search() }
 function pickSearchPoint(p: IntakePoint): void { mapPoint.value = p; useRadius.value = true; picking.value = false; county.value = ''; city.value = ''; province.value = ''; search() }
 async function refreshLocation(reorder: boolean): Promise<void> {
   if (!visible || finding.value || cohort.value || (kind.value == 'PUBLIC' && !canPublic.value) || locationBusy.value || busy.value) return
@@ -379,6 +408,11 @@ async function refreshLocation(reorder: boolean): Promise<void> {
 function refreshNearby(): void { refreshLocation(true) }
 function refreshVisibleList(): void {
   if (!visible || busy.value) return
+  if (kind.value == 'PUBLIC' && finding.value && companyDone.value && !companyBusy.value) {
+    if (companyPage > 1 || detailPoi.value != null) return
+    refreshDirectoryOnly()
+    return
+  }
   if (!loading.value && rows.value.some((row: CustomerRow): boolean => row.poolReviewAt > 0 && row.poolReviewAt <= Date.now())) load(false, true)
   refreshLocation(false)
 }
@@ -389,11 +423,6 @@ function more(): void { if (!finding.value && !loading.value && cursor.value.len
 function goBack(): void { uni.navigateBack({}) }
 function clearSearch(): void { keyword.value = ''; submitSearch() }
 async function switchView(value: string): Promise<void> { if (busy.value || value == kind.value) return; recent.value = false; clearMap(); sheet.value = ''; generation++; loading.value = false; rows.value = []; total.value = null; cursor.value = ''; error.value = ''; locationGeneration++; locationBusy.value = false; kind.value = value; submittedTerm.value = ''; keyword.value = ''; phase.value = ''; protection.value = ''; relation.value = ''; business.value = ''; phaseTitle.value = '全部阶段'; protectionTitle.value = '保护状态'; if (value == 'PUBLIC') loadAreas(); if (!visible || kind.value != value) return; if (nearCurrent.value == null) nearCurrent.value = customerNearbyOriginSnapshot(); search(); refreshLocation(false) }
-function openArea(): void {
-  restoreAreaDraft()
-  sheet.value = 'area'
-  if (areas.value.length == 0 && !areaLoading.value) loadAreas()
-}
 function applyArea(): void { useRadius.value = false; mapPoint.value = null; province.value = draftProvince.value; city.value = draftCity.value; county.value = draftCounty.value; sheet.value = ''; search() }
 function selectAllArea(): void {
   if (areaStep.value == 0) { draftProvince.value = ''; draftCity.value = '' }
@@ -439,7 +468,7 @@ async function claim(row: CustomerRow): Promise<void> {
     uni.showModal({ title: '认领提示', content: message, showCancel: false })
   } finally { if (version == claimGeneration) busy.value = false }
 }
-onLoad((options) => { kind.value = options['kind'] ?? 'MINE'; keyword.value = options['keyword'] ?? ''; submittedTerm.value = keyword.value.trim(); from.value = options['from'] ?? crmToday(); to.value = options['to'] ?? crmToday(); denominator.value = options['denominator'] ?? '' })
+onLoad((options) => { kind.value = options['kind'] ?? 'MINE'; autoFocus.value = options['discover'] == '1'; keyword.value = options['keyword'] ?? ''; submittedTerm.value = keyword.value.trim(); from.value = options['from'] ?? crmToday(); to.value = options['to'] ?? crmToday(); denominator.value = options['denominator'] ?? '' })
 onShow(() => {
   visible = true
   const next = crmOwner()
@@ -451,7 +480,9 @@ onShow(() => {
   if (!session.authenticated) return
   if (kind.value == 'PUBLIC') {
     loadAreas()
-    if (recent.value || submittedTerm.value.length > 0) searchDirectory()
+    const keepResults = mapTerm.value == submittedTerm.value && (companyDone.value || mapDone.value)
+    if (keepResults) refreshDirectoryOnly()
+    else if (recent.value || submittedTerm.value.length > 0) searchDirectory()
   }
   if (!cohort.value) {
     if (nearCurrent.value == null) nearCurrent.value = customerNearbyOriginSnapshot()
@@ -461,52 +492,63 @@ onShow(() => {
   if (!cohort.value) refreshLocation(false)
   clearInterval(locationTimer); locationTimer = setInterval(refreshVisibleList, 30000)
 })
-onHide(() => { clearMap(); visible = false; claimGeneration++; busy.value = false; stopNearby(); generation++; loading.value = false; areaGeneration++; areaLoading.value = false })
+onHide(() => { mapGeneration++; mapBusy.value = false; companyBusy.value = false; visible = false; claimGeneration++; busy.value = false; stopNearby(); generation++; loading.value = false; areaGeneration++; areaLoading.value = false })
 onBackPress((): boolean => { if (picking.value) { picking.value = false; return true }; if (detailPoi.value != null) { if (!detailWorking.value) detailPoi.value = null; return true }; if (sheet.value.length > 0) { sheet.value = ''; return true }; return false })
 onUnload(() => { clearMap(); visible = false; claimGeneration++; busy.value = false; stopNearby(); generation++; areaGeneration++ })
 watch((): string => crmOwner(), (_value: string) => { submittedTerm.value = ''; keyword.value = ''; clearMap(); detailPoi.value = null; mapPoint.value = null; useRadius.value = false; picking.value = false; claimGeneration++; busy.value = false; resetNearby(); generation++; areaGeneration++; areas.value = []; province.value = ''; city.value = ''; county.value = ''; sheet.value = ''; rows.value = []; total.value = null; cursor.value = '' })
 </script>
 <style>
 @import '../../styles/customers.css';
-.c-nearby-bar { flex-direction: row; align-items: center; padding-bottom: 10px; }
-.c-nearby-title { color: #626970; font-size: 13px; line-height: 20px; }
-.c-nearby-hint { color: #8a9096; font-size: 11px; line-height: 17px; }
-.c-nearby-distance { color: #c64c1c; font-size: 13px; line-height: 22px; margin-top: 4px; }
-.c-nearby-refresh { color: #c64c1c; background-color: transparent; border-width: 0; font-size: 13px; padding: 0 0 0 12px; margin: 0; min-height: 44px; line-height: 44px; }
-.c-native-list { flex: 1; }
-.customer-list-page { padding-top: var(--uni-safe-area-inset-top); }
-.customer-nav { width: 100%; max-width: 560px; align-self: center; flex-direction: row; align-items: center; padding: 4px 12px 0 2px; border-bottom: 1px solid #e4e7e9; }
-.customer-back { width: 44px; height: 48px; align-items: center; justify-content: center; }
-.customer-back-icon { width: 22px; height: 22px; transform: rotate(180deg); }
+.customer-list-page { padding-top: var(--uni-safe-area-inset-top); background-color: #f4f5f7; }
+.customer-header-shell { background-color: #ffffff; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eaedf0; }
+.customer-nav { width: 100%; max-width: 560px; align-self: center; flex-direction: row; align-items: center; padding: 2px 12px 0 4px; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #f0f2f5; }
+.customer-back { width: 40px; height: 46px; align-items: center; justify-content: center; }
+.customer-back-icon { width: 20px; height: 20px; transform: rotate(180deg); }
 .customer-tabs { flex: 1; flex-direction: row; }
-.c-list-header { padding-top: 0; padding-bottom: 0; }
-.c-list-content { padding-left: 20px; padding-right: 20px; max-width: 560px; width: 100%; align-self: center; }
-.pool-tools { flex-direction: row; align-items: center; padding-top: 4px; padding-bottom: 2px; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #e4e7e9; }
-.pool-control { margin: 0; padding: 0 8px; min-height: 44px; line-height: 42px; font-size: 13px; font-weight: 500; color: #343c43; background-color: #ffffff; border: 1px solid #b9c0c5; border-radius: 8px; }
-.pool-search-submit { margin: 0 5px 0 0; padding: 0 13px; height: 36px; line-height: 36px; font-size: 14px; font-weight: 600; color: #ffffff; background-color: #b9481c; border-width: 0; border-radius: 8px; }
-.pool-clear { margin: 0; padding: 0; width: 44px; height: 44px; line-height: 44px; text-align: center; color: #686f74; font-size: 21px; background-color: transparent; border-width: 0; }
-.pool-area-hit { flex-shrink: 1; min-width: 46px; max-width: 142px; min-height: 44px; justify-content: center; }
-.pool-tool-hit { margin-left: 5px; min-height: 44px; justify-content: center; }
-.pool-chip, .pool-leads { flex-direction: row; align-items: center; justify-content: center; height: 30px; padding: 0 8px; border-radius: 7px; background-color: #f4f5f6; }
-.pool-leads { background-color: #ffffff; border: 1px solid #dce0e2; }
-.pool-chip-text { font-size: 13px; line-height: 20px; color: #3b4248; }
-.pool-down { width: 11px; height: 11px; margin-left: 3px; }
+.customer-offline-pill { height: 28px; padding: 0 10px; border-radius: 14px; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #e2e6ea; justify-content: center; align-items: center; margin-left: 6px; }
+.customer-offline-text { font-size: 12px; line-height: 18px; font-weight: 500; color: #4e5865; }
+.c-list-header { padding-top: 0; padding-bottom: 6px; }
+.c-list-content { padding-left: 16px; padding-right: 16px; max-width: 560px; width: 100%; align-self: center; }
+.c-list-wrap { padding-left: 16px; padding-right: 16px; max-width: 560px; width: 100%; align-self: center; }
+.c-filter-text { color: #4e5865; font-size: 13px; line-height: 20px; font-weight: 500; }
+.c-count-pill { font-size: 12px; line-height: 18px; color: #5b6470; background-color: #f4f5f7; padding: 2px 8px; border-radius: 10px; }
+.c-nearby-bar { flex-direction: row; align-items: center; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; background-color: #f8f9fb; border-width: 1px; border-style: solid; border-color: #eef0f3; }
+.c-nearby-title { color: #4e5865; font-size: 12px; line-height: 18px; font-weight: 500; }
+.c-nearby-hint { color: #5b6470; font-size: 11px; line-height: 16px; margin-top: 2px; }
+.c-nearby-btn { min-height: 32px; height: 32px; line-height: 30px; padding: 0 10px; border-radius: 16px; font-size: 12px; margin-left: 8px; }
+.c-nearby-distance { color: #c64c1c; font-size: 12px; line-height: 18px; font-weight: 600; margin-top: 5px; }
+.c-native-list { flex: 1; }
+.pool-tools { flex-direction: row; flex-wrap: wrap; align-items: center; padding-top: 6px; padding-bottom: 4px; }
+.pool-control { margin: 0; padding: 0 12px; min-height: 36px; line-height: 34px; font-size: 13px; font-weight: 500; color: #343c43; background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #d8dee4; border-radius: 18px; }
+.pool-more-btn { margin-top: 12px; margin-bottom: 16px; align-self: center; }
+.pool-search-submit { margin: 0 4px 0 0; padding: 0 14px; height: 34px; line-height: 34px; font-size: 13px; font-weight: 600; color: #ffffff; background-color: #c64c1c; border-width: 0; border-radius: 9px; }
+.pool-clear { margin: 0; padding: 0; width: 38px; height: 38px; line-height: 38px; text-align: center; color: #5b6470; font-size: 20px; background-color: transparent; border-width: 0; }
+.pool-area-hit { flex-shrink: 0; max-width: 168px; min-height: 36px; justify-content: center; margin-right: 6px; }
+.pool-tool-hit { margin-right: 6px; min-height: 36px; justify-content: center; }
+.pool-chip, .pool-leads { flex-direction: row; align-items: center; justify-content: center; height: 30px; padding: 0 10px; border-radius: 15px; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #eaedf0; }
+.pool-chip-active { background-color: #fff3ec; border-color: #f6d2be; }
+.pool-chip-active-text { font-size: 12px; line-height: 18px; font-weight: 600; }
+.pool-leads { background-color: #ffffff; border-color: #d8dee4; }
+.pool-chip-text { font-size: 12px; line-height: 18px; color: #4e5865; font-weight: 500; }
+.pool-down { width: 11px; height: 11px; margin-left: 3px; opacity: 0.65; }
 .pool-result { flex-direction: row; align-items: center; }
 .pool-result-info { flex: 1; min-width: 0; }
-.pool-name { font-size: 16px; font-weight: 600; line-height: 23px; color: #252a31; }
-.pool-action-hit { min-height: 48px; margin-left: 10px; justify-content: center; }
-.pool-action { padding: 0 10px; line-height: 32px; font-size: 13px; font-weight: 500; color: #a3401c; background-color: #fffaf7; border: 1px solid #e9c4b2; border-radius: 7px; }
-.pool-filter-action { margin-left: 8px; padding: 0 10px; line-height: 42px; font-size: 13px; color: #343c43; background-color: #ffffff; border: 1px solid #b9c0c5; border-radius: 8px; }
-.pool-section { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 16px; padding-bottom: 6px; }
-.pool-empty { align-items: center; padding-top: 46px; padding-bottom: 24px; }
-.pool-empty-icon { width: 48px; height: 48px; align-items: center; justify-content: center; border-radius: 24px; background-color: #f1f3f4; }
-.pool-empty-title { margin-top: 14px; font-size: 19px; line-height: 28px; font-weight: bold; color: #252a31; }
-.pool-empty-hint { margin-top: 8px; font-size: 14px; line-height: 22px; color: #626970; text-align: center; }
-.pool-result-state { margin-top: 4px; color: #637077; font-size: 12px; line-height: 18px; }
-.pool-manual-bar { flex-direction: row; align-items: center; justify-content: space-between; padding: 8px 20px; border-top-width: 1px; border-top-style: solid; border-top-color: #e4e7e9; background-color: #ffffff; }
-.pool-map-hint { color: #686d72; font-size: 12px; margin-top: 3px; }
-.pool-create { margin-left: 6px; border-color: #b9481c; color: #b9481c; }
+.pool-name { font-size: 15px; font-weight: bold; line-height: 22px; color: #181d24; }
+.pool-action-hit { min-height: 44px; margin-left: 10px; justify-content: center; }
+.pool-action { padding: 0 12px; line-height: 30px; font-size: 12px; font-weight: 600; color: #c64c1c; background-color: #fff3ec; border-width: 1px; border-style: solid; border-color: #f6d2be; border-radius: 16px; }
+.pool-filter-action { margin-left: 8px; padding: 0 12px; line-height: 34px; font-size: 13px; color: #343c43; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #e2e6ea; border-radius: 16px; }
+.pool-section { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 14px; padding-bottom: 2px; }
+.pool-empty { align-items: center; padding-top: 48px; padding-bottom: 24px; }
+.pool-empty-title { margin-top: 10px; font-size: 18px; line-height: 26px; font-weight: bold; color: #181d24; }
+.pool-empty-hint { margin-top: 8px; font-size: 13px; line-height: 21px; color: #5b6470; text-align: center; }
+.pool-result-state { margin-top: 5px; color: #5b6470; font-size: 12px; line-height: 18px; }
+.pool-manual-bar { flex-direction: row; align-items: center; justify-content: space-between; padding: 10px 16px; padding-bottom: var(--uni-safe-area-inset-bottom); border-top-width: 1px; border-top-style: solid; border-top-color: #eaedf0; background-color: #ffffff; }
+.pool-map-hint { color: #5b6470; font-size: 11px; margin-top: 2px; }
+.pool-create { margin-left: 8px; border-color: #f6d2be; background-color: #fff3ec; color: #c64c1c; font-weight: 600; }
 .pool-add { margin-top: 20px; width: 100%; }
-.pool-filter-row { min-height: 56px; flex-direction: row; align-items: center; justify-content: space-between; border-top-width: 1px; border-top-style: solid; border-top-color: #e4e7e9; }
-.pool-filter-value { flex: 1; margin-left: 12px; text-align: right; font-size: 13px; color: #626970; lines: 2; text-overflow: ellipsis; }
+.pool-filter-row { min-height: 54px; flex-direction: row; align-items: center; justify-content: space-between; border-top-width: 1px; border-top-style: solid; border-top-color: #f0f2f5; }
+.pool-filter-value { flex: 1; margin-left: 12px; text-align: right; font-size: 13px; color: #5b6470; lines: 2; text-overflow: ellipsis; }
+/* #ifdef APP-ANDROID */
+.pool-name,.pool-empty-title,.pool-search-submit { font-family: sans-serif; }
+/* #endif */
 </style>

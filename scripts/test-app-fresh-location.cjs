@@ -125,3 +125,11 @@ test('AMap GPS keeps its coordinate system and has priority over a nominally mor
   assert.equal(f.accepted.length,1); assert.equal(f.accepted[0].coordinateSystem,'GCJ02')
   assert.equal(f.accepted[0].gps,true)
 })
+
+test('Android indoor Kotlin bridge enforces monotonic or real fix.time freshness and never fakes callback wall time', () => {
+  const kt = fs.readFileSync('app/uni_modules/rigour-location-service/utssdk/app-android/FreshIndoorLocation.kt', 'utf8')
+  assert.match(kt, /SystemClock\.elapsedRealtimeNanos\(\)/)
+  assert.match(kt, /MAX_SAMPLE_AGE_MS\s*=\s*10_000L/)
+  assert.match(kt, /fixTimeMs <= 0L \|\| fixTimeMs > nowWallMs \|\| fixTimeMs < startedWallMs/)
+  assert.doesNotMatch(kt, /val observedAt = System\.currentTimeMillis\(\)/)
+})

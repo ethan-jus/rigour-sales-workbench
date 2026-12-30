@@ -8,7 +8,7 @@ import { requireWorkBackgroundLocation } from './location.uts'
 import { parseVisitForm, VisitFieldworkForm } from './visit-fieldwork.uts'
 
 export type VisitKit = { minimumRecordingSeconds?: number, store: string, ownership: string, name: string, address: string, day: string, until: number, offset: number, rules: CaptureRules, form: VisitFieldworkForm, contacts: CrmContact[] }
-export type LocalVisit = { kit: VisitKit, capture: string, visit: string, server: string, started: number, ended: number, plan: string, result: string, message: string, lastError?: string, confirmedRevision?: number, fix?: string, observed?: number }
+export type LocalVisit = { kit: VisitKit, capture: string, visit: string, server: string, started: number, ended: number, plan: string, result: string, message: string, lastError?: string, resultBlocked?: boolean, confirmedRevision?: number, fix?: string, observed?: number }
 export function localOwner(): string {
   return session.authenticated ? session.tenantId + ':' + session.userId : session.recoveryPending ? session.offlineOwner : ''
 }
@@ -17,6 +17,44 @@ function read(owner: string, key: string): string {
   if (owner.length == 0) return ''
   const raw = uni.getStorageSync(storage(owner,key))
   return typeof raw == 'string' ? raw as string : ''
+}
+type CaptureLink = { local: string, server: string }
+function readCaptureLinks(owner: string): CaptureLink[] {
+  const raw = read(owner, 'links')
+  if (raw.length == 0) return [] as CaptureLink[]
+  const links = JSON.parse<CaptureLink[]>(raw)
+  if (links == null || !Array.isArray(links)) throw new Error('本机拜访关联读取失败，请保留数据后重试')
+  return links
+}
+function rememberCaptureLink(owner: string, local: string, server: string): void {
+  if (owner.length == 0 || !local.startsWith('offline-') || server.length == 0) return
+  const links = readCaptureLinks(owner)
+  const prior = links.find((item: CaptureLink): boolean => item.local == local)
+  if (prior != null) {
+    if (prior.server != server) throw new Error('本机拜访关联不一致，请保留数据并联系管理员')
+    return
+  }
+  links.push({ local, server } as CaptureLink)
+  // 已结清的关联仅保留最近 200 笔，上传队列中的拜访不受这个上限影响。
+  const threshold = links.length - 200
+  let pending = [] as string[]
+  if (threshold > 0) {
+    const raw = uni.getStorageSync('rigour.crm.upload.v1.' + encodeURIComponent(owner))
+    if (typeof raw == 'string' && (raw as string).length > 0) {
+      const queue = JSON.parse<string[]>(raw as string)
+      if (queue == null || !Array.isArray(queue)) throw new Error('上传队列读取失败，请保留数据后重试')
+      pending = queue
+    }
+  }
+  const kept = links.filter((item: CaptureLink, index: number): boolean => index >= threshold || pending.includes(item.local))
+  const encoded = JSON.stringify(kept)
+  uni.setStorageSync(storage(owner, 'links'), encoded)
+  if (read(owner, 'links') != encoded) throw new Error('本机拜访关联未保存，请检查可用空间后重试')
+}
+function linkedRemoteCapture(capture: string): string {
+  const owner = localOwner()
+  if (owner.length == 0 || !capture.startsWith('offline-')) return ''
+  return readCaptureLinks(owner).find((item: CaptureLink): boolean => item.local == capture)?.server ?? ''
 }
 export function visitKits(): VisitKit[] {
   const raw = read(localOwner(),'kits')
@@ -65,7 +103,11 @@ export function saveLocalVisit(owner: string, row: LocalVisit): void {
 }
 export function removeLocalVisit(owner: string, capture: string): void {
   if (owner.length == 0 || owner != localOwner()) return
-  uni.setStorageSync(storage(owner,'visits'),JSON.stringify(localVisits().filter((v: LocalVisit): boolean => v.capture != capture)))
+  const rows = localVisits()
+  // 旧版本只有草稿保存了服务端编号。提交成功和回查成功都先确保持久化，再删草稿。
+  const row = rows.find((v: LocalVisit): boolean => v.capture == capture)
+  if (row != null && row.server.length > 0) rememberCaptureLink(owner, capture, row.server)
+  uni.setStorageSync(storage(owner,'visits'),JSON.stringify(rows.filter((v: LocalVisit): boolean => v.capture != capture)))
 }
 export function rememberActiveCapture(store: string, capture: string, visit: string): void {
   if (localVisit(capture) != null) return
@@ -104,8 +146,10 @@ export async function startLocalVisit(store: string, plan: string = ''): Promise
 export function remoteCapture(capture: string): string {
   if (!capture.startsWith('offline-')) return capture
   const server = localVisit(capture)?.server ?? ''
-  if (server.length == 0) throw new Error('离线材料已保存在本机')
-  return server
+  if (server.length > 0) return server
+  const linked = linkedRemoteCapture(capture)
+  if (linked.length > 0) return linked
+  throw new Error('离线材料已保存在本机')
 }
 export async function syncLocalVisit(capture: string, upload: (capture: string) => Promise<void>): Promise<void> {
   const owner = localOwner(); const account = crmOwner(); const v = localVisit(capture)

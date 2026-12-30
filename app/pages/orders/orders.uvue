@@ -1,27 +1,79 @@
 <template>
   <list-view class="page" direction="vertical">
-    <list-item :type="1"><view class="content list-header">
-    <view class="heading-row"><text class="heading">订单</text><text v-if="canBuildDraft" class="new-order" @click="newOrder">＋ 建草稿</text></view>
-    <text class="intro">订单进度与金额以供应链平台为准。</text>
-    <view v-if="!session.authenticated" class="empty"><text class="empty-icon">▤</text><text class="empty-title">登录后查看订单</text><text class="empty-copy">同一个平台账号，同步你的业务权限。</text><button class="primary" @click="login">使用平台账号登录</button></view>
-    <view v-else>
-      <view class="search"><input class="search-input" v-model="query" placeholder="搜索客户名称" confirm-type="search" @confirm="search"/><button class="search-button" @click="search">搜索</button></view>
-      <scroll-view class="filters" direction="horizontal"><view class="filter-options"><view v-for="item in filters" :key="item.code" :class="selectedStatus == item.code ? 'filter-chip active-chip' : 'filter-chip'" @click="changeStatus(item.code)"><text :class="selectedStatus == item.code ? 'filter-text active-text' : 'filter-text'">{{ item.label }}</text></view></view></scroll-view><view class="filter-row"><text class="filter-label">订单记录</text><text class="filter-caption">{{ orderCount }} 笔 · 权限范围内</text></view>
-      <view v-if="commerce.ordersError.length > 0" class="notice"><text class="notice-title">订单加载失败</text><text class="notice-copy">{{ commerce.ordersError }}</text><button class="secondary" @click="search">重新加载</button></view>
-      <view v-if="commerce.ordersLoading && commerce.orders.length == 0" class="empty"><text class="empty-copy">正在加载订单…</text></view>
+    <list-item :type="1">
+      <view class="order-top-shell">
+        <view class="order-top-inner">
+          <view class="heading-row">
+            <text class="heading">订单</text>
+            <view v-if="canBuildDraft" class="new-order-btn" hover-class="order-pressed" @click="newOrder">
+              <text class="new-order-text">＋ 建草稿</text>
+            </view>
+          </view>
+          <text class="intro">订单进度与金额以供应链平台为准</text>
+          <template v-if="session.authenticated">
+            <view class="search">
+              <input class="search-input" v-model="query" placeholder="搜索客户名称" placeholder-class="search-placeholder" confirm-type="search" @confirm="search" />
+              <view class="search-button" hover-class="order-pressed" @click="search"><text class="search-button-text">搜索</text></view>
+            </view>
+            <scroll-view class="filters" direction="horizontal" :show-scrollbar="false">
+              <view class="filter-options">
+                <view v-for="item in filters" :key="item.code" :class="selectedStatus == item.code ? 'filter-chip active-chip' : 'filter-chip'" @click="changeStatus(item.code)">
+                  <text :class="selectedStatus == item.code ? 'filter-text active-text' : 'filter-text'">{{ item.label }}</text>
+                </view>
+              </view>
+            </scroll-view>
+          </template>
+        </view>
       </view>
-    </view></list-item>
-    <list-item v-for="order in visibleOrders" :key="order.id" :type="0">
-      <view class="list-row"><view class="order-row" @click="openOrder(order)">
-        <view class="row"><text class="customer-name">{{ order.customerName.length > 0 ? order.customerName : '客户资料待完善' }}</text><text class="tag">{{ orderStatus(order.status) }}</text></view>
-        <text class="order-number">{{ order.number }}</text><view class="order-summary"><text class="summary-icon">▤</text><text class="summary-copy">查看商品明细与订单进度</text><text class="chevron">›</text></view>
-        <view class="row"><text class="time">{{ order.time }}</text><text class="amount">{{ money(order.total) }}</text></view>
-      </view></view>
+      <view class="order-body-wrap">
+        <view v-if="!session.authenticated" class="empty-card">
+          <text class="empty-title">登录后查看订单</text>
+          <text class="empty-copy">使用平台账号登录，同步查看权限范围内的客户订单。</text>
+          <button class="primary" @click="login">使用平台账号登录</button>
+        </view>
+        <template v-else>
+          <view class="filter-row">
+            <text class="filter-label">订单记录</text>
+            <text class="filter-caption">{{ orderCount }} 笔 · 权限范围内</text>
+          </view>
+          <view v-if="commerce.ordersError.length > 0" class="notice">
+            <text class="notice-title">订单加载失败</text>
+            <text class="notice-copy">{{ commerce.ordersError }}</text>
+            <button class="secondary" @click="search">重新加载</button>
+          </view>
+          <view v-if="commerce.ordersLoading && commerce.orders.length == 0" class="empty-card">
+            <text class="empty-copy">正在加载订单…</text>
+          </view>
+        </template>
+      </view>
     </list-item>
-    <list-item v-if="session.authenticated" :type="2"><view class="content list-footer">
-      <view v-if="!commerce.ordersLoading && commerce.ordersError.length == 0 && commerce.orders.length == 0" class="empty"><text class="empty-icon">▤</text><text class="empty-title">{{ query.length > 0 ? '没有找到匹配订单' : '暂无可查看订单' }}</text><text class="empty-copy">{{ query.length > 0 ? '换个客户名称再搜索试试。' : '新订单审核与处理进度将在这里展示。' }}</text></view>
-      <button v-if="commerce.orders.length < commerce.ordersTotal" class="load-more" :disabled="commerce.ordersLoading" @click="loadMore">{{ commerce.ordersLoading ? '加载中…' : '加载更多订单' }}</button>
-        </view></list-item>
+    <list-item v-for="order in visibleOrders" :key="order.id" :type="0">
+      <view class="list-row">
+        <view class="order-card" hover-class="order-pressed" @click="openOrder(order)">
+          <view class="row order-card-top">
+            <text class="customer-name">{{ order.customerName.length > 0 ? order.customerName : '客户资料待完善' }}</text>
+            <text :class="orderStatusClass(order.status)">{{ orderStatus(order.status) }}</text>
+          </view>
+          <text class="order-number">单号 {{ order.number }}</text>
+          <view class="order-card-foot">
+            <view class="order-time-col">
+              <text class="time">{{ order.time }}</text>
+              <text class="summary-copy">查看明细 ›</text>
+            </view>
+            <text class="amount">{{ money(order.total) }}</text>
+          </view>
+        </view>
+      </view>
+    </list-item>
+    <list-item v-if="session.authenticated" :type="2">
+      <view class="order-body-wrap list-footer">
+        <view v-if="!commerce.ordersLoading && commerce.ordersError.length == 0 && commerce.orders.length == 0" class="empty-card">
+          <text class="empty-title">{{ query.length > 0 ? '没有找到匹配订单' : '暂无可查看订单' }}</text>
+          <text class="empty-copy">{{ query.length > 0 ? '换个客户名称再搜索试试' : '新订单审核与处理进度将在这里展示' }}</text>
+        </view>
+        <button v-if="commerce.orders.length < commerce.ordersTotal" class="load-more" :disabled="commerce.ordersLoading" @click="loadMore">{{ commerce.ordersLoading ? '加载中…' : '加载更多订单' }}</button>
+      </view>
+    </list-item>
   </list-view>
 </template>
 <script setup lang="uts">
@@ -44,58 +96,70 @@ function newOrder(): void { if (requireSession() && canCreateCommerceDraft()) un
 function openOrder(order: SalesOrder): void { commerce.selectedOrderId = order.id; uni.navigateTo({ url: '/pages/commerce/commerce?view=order-detail&id=' + encodeURIComponent(order.id) }) }
 function money(value: number | null): string { return formatMoney(value) }
 function orderStatus(value: string): string { return orderStatusLabel(value) }
+function orderStatusClass(value: string): string { return value == 'COMPLETED' ? 'tag tag-success' : value == 'CANCELLED' ? 'tag tag-muted' : value == 'DRAFT' ? 'tag tag-warn' : 'tag' }
 </script>
 <style>
-.list-header.content { padding-bottom: 0; }
-.list-footer.content { padding-top: 0; }
-.list-row { padding-left: 22px; padding-right: 22px; }
-.page { flex: 1; background-color: #fffdf9; }
-.content { padding: 22px; padding-bottom: 36px; }
-.heading-row { flex-direction: row; align-items: center; justify-content: space-between; }
-.heading { font-size: 28px; font-weight: bold; color: #21252b; }
-.new-order { color: #e56335; font-size: 14px; padding: 8px; }
-.intro { font-size: 12px; color: #85868b; line-height: 20px; margin-top: 8px; margin-bottom: 22px; }
-.search { flex-direction: row; background-color: #f3f2ee; border-radius: 10px; padding: 6px; align-items: center; }
-.search-input { flex: 1; font-size: 14px; height: 40px; padding-left: 8px; color: #21252b; }
-.search-button { color: #ffffff; background-color: #e56335; font-size: 13px; margin: 0; width: 62px; height: 38px; line-height: 38px; border-radius: 7px; }
-.filters { width: 100%; height: 53px; margin-top: 17px; }
-.filter-options { flex-direction: row; }
-.filter-chip { background-color: #f0eee8; border-radius: 8px; padding: 9px 13px; margin-right: 8px; }
-.active-chip { background-color: #fbebdf; }
-.filter-text { font-size: 13px; color: #777a80; }
-.active-text { color: #c95c32; font-weight: bold; }
-.filter-row { flex-direction: row; justify-content: space-between; margin-top: 24px; padding-bottom: 14px; border-bottom-width: 1px; border-bottom-color: #ecebe7; }
-.filter-label { color: #e56335; font-size: 14px; font-weight: bold; }
-.filter-caption { color: #989a9e; font-size: 11px; }
-.order-row { padding-top: 22px; padding-bottom: 22px; border-bottom-width: 1px; border-bottom-color: #ecebe7; }
+.page { flex: 1; background-color: #f4f5f7; }
+.order-top-shell { background-color: #ffffff; padding-top: var(--uni-safe-area-inset-top); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eaedf0; }
+.order-top-inner { width: 100%; max-width: 560px; align-self: center; padding: 14px 16px 12px; }
+.heading-row { flex-direction: row; align-items: center; justify-content: space-between; min-height: 36px; }
+.heading { font-size: 24px; line-height: 32px; font-weight: bold; color: #181d24; }
+.new-order-btn { background-color: #c64c1c; border-radius: 17px; padding: 7px 14px; }
+.new-order-text { color: #ffffff; font-size: 13px; line-height: 18px; font-weight: 600; }
+.intro { font-size: 12px; color: #5b6470; line-height: 18px; margin-top: 4px; }
+.search { flex-direction: row; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #eaedf0; border-radius: 12px; padding: 4px 4px 4px 12px; align-items: center; margin-top: 14px; }
+.search-input { flex: 1; font-size: 14px; height: 38px; color: #181d24; }
+.search-placeholder { color: #a1a9b3; }
+.search-button { background-color: #c64c1c; border-radius: 9px; padding: 8px 14px; margin-left: 6px; }
+.search-button-text { color: #ffffff; font-size: 13px; line-height: 18px; font-weight: 600; }
+.filters { width: 100%; height: 42px; margin-top: 12px; }
+.filter-options { flex-direction: row; align-items: center; height: 42px; }
+.filter-chip { background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #eaedf0; border-radius: 16px; padding: 6px 14px; margin-right: 8px; }
+.active-chip { background-color: #fff3ec; border-color: #f6d2be; }
+.filter-text { font-size: 13px; line-height: 18px; color: #4e5865; }
+.active-text { color: #c64c1c; font-weight: 600; }
+.order-body-wrap { width: 100%; max-width: 560px; align-self: center; padding: 0 16px; }
+.filter-row { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 16px; margin-bottom: 10px; padding: 0 2px; }
+.filter-label { color: #181d24; font-size: 15px; line-height: 22px; font-weight: 600; }
+.filter-caption { color: #5b6470; font-size: 12px; line-height: 18px; }
+.list-row { width: 100%; max-width: 560px; align-self: center; padding: 0 16px 10px; }
+.order-card { background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #eaedf0; border-radius: 16px; padding: 15px 16px; }
+.order-card-top { align-items: flex-start; }
 .row { flex-direction: row; align-items: center; justify-content: space-between; }
-.customer-name { flex: 1; color: #21252b; font-size: 16px; line-height: 23px; font-weight: bold; margin-right: 12px; }
-.tag { color: #a95532; background-color: #f9eee5; font-size: 11px; padding: 5px 7px; border-radius: 5px; }
-.order-number { color: #929498; font-size: 11px; margin-top: 9px; }
-.order-summary { flex-direction: row; align-items: center; margin-top: 19px; margin-bottom: 20px; }
-.summary-icon { color: #a69a8c; font-size: 24px; margin-right: 9px; }
-.summary-copy { color: #777b81; font-size: 12px; flex: 1; }
-.chevron { color: #a0a1a4; font-size: 24px; }
-.time { color: #929498; font-size: 11px; }
-.amount { color: #21252b; font-size: 20px; font-weight: bold; }
-.empty { align-items: center; padding-top: 50px; padding-bottom: 38px; }
-.empty-icon { color: #cebea8; font-size: 42px; margin-bottom: 16px; }
-.empty-title { font-size: 18px; color: #34373d; font-weight: bold; margin-bottom: 10px; }
-.empty-copy { font-size: 13px; line-height: 22px; text-align: center; color: #85868b; }
-.primary { background-color: #e56335; color: #ffffff; border-radius: 9px; font-size: 15px; margin-top: 25px; width: 100%; }
-.secondary { background-color: #fffdf9; color: #e56335; border-radius: 9px; font-size: 13px; margin-top: 14px; }
-.notice { margin-top: 20px; background-color: #fff0e8; border-radius: 10px; padding: 16px; }
-.notice-title { color: #9b461f; font-size: 14px; font-weight: bold; }
-.notice-copy { color: #9b725d; font-size: 12px; line-height: 20px; margin-top: 7px; }
-.load-more { margin-top: 18px; color: #e56335; background-color: #f7f1e9; font-size: 13px; border-radius: 9px; }
+.customer-name { flex: 1; color: #181d24; font-size: 16px; line-height: 22px; font-weight: 600; margin-right: 10px; }
+.tag { color: #c64c1c; background-color: #fff3ec; border-width: 1px; border-style: solid; border-color: #f6d2be; font-size: 11px; line-height: 16px; font-weight: 600; padding: 3px 9px; border-radius: 11px; }
+.tag-success { color: #1d7a50; background-color: #eaf7f0; border-color: #cbebd9; }
+.tag-warn { color: #b85c14; background-color: #fff6eb; border-color: #f8dfc0; }
+.tag-muted { color: #5b6470; background-color: #eef0f3; border-color: #d8dee4; }
+.order-number { color: #5b6470; font-size: 12px; line-height: 18px; margin-top: 6px; }
+.order-card-foot { flex-direction: row; align-items: flex-end; justify-content: space-between; margin-top: 14px; padding-top: 12px; border-top-width: 1px; border-top-style: solid; border-top-color: #f0f2f5; }
+.order-time-col { flex: 1; margin-right: 10px; }
+.time { color: #5b6470; font-size: 12px; line-height: 18px; }
+.summary-copy { color: #c64c1c; font-size: 12px; line-height: 18px; margin-top: 3px; font-weight: 500; }
+.amount { color: #181d24; font-size: 20px; line-height: 26px; font-weight: bold; }
+.list-footer { padding-top: 4px; padding-bottom: 36px; }
+.empty-card { align-items: center; background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #eaedf0; border-radius: 16px; padding: 32px 20px; margin-top: 14px; }
+.empty-title { font-size: 16px; line-height: 24px; color: #181d24; font-weight: 600; margin-bottom: 6px; }
+.empty-copy { font-size: 13px; line-height: 20px; text-align: center; color: #5b6470; }
+.primary { background-color: #c64c1c; color: #ffffff; border-width: 0; border-radius: 12px; font-size: 15px; font-weight: 600; min-height: 46px; line-height: 22px; padding: 12px 16px; margin-top: 20px; width: 100%; }
+.secondary { background-color: #ffffff; color: #181d24; border-width: 1px; border-style: solid; border-color: #d8dee4; border-radius: 10px; font-size: 13px; font-weight: 500; margin-top: 12px; }
+.notice { margin-top: 12px; background-color: #fff1f0; border-width: 1px; border-style: solid; border-color: #f8d0cd; border-radius: 14px; padding: 14px 16px; }
+.notice-title { color: #c22e24; font-size: 14px; font-weight: 600; }
+.notice-copy { color: #4e5865; font-size: 12px; line-height: 19px; margin-top: 6px; }
+.load-more { margin-top: 12px; color: #c64c1c; background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #f6d2be; font-size: 13px; font-weight: 600; border-radius: 12px; min-height: 44px; line-height: 44px; }
+.order-pressed { opacity: 0.72; }
 
 /* #ifdef APP-ANDROID */
 .heading,
+.new-order-text,
+.search-button-text,
 .active-text,
 .filter-label,
 .customer-name,
 .amount,
 .empty-title,
-.notice-title { font-family: sans-serif; }
+.notice-title,
+.primary,
+.load-more { font-family: sans-serif; }
 /* #endif */
 </style>
