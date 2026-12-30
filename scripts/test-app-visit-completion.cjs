@@ -2,11 +2,13 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const flush=()=>new Promise(setImmediate)
 const fieldworkModule={exports:{},require:()=>({}),Date}
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/services/visit-fieldwork.uts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,fieldworkModule)
+const visitsModule={exports:{},require:()=>({}),Date}
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/services/visits.uts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,visitsModule)
 let commandSequence=0
 function fixture(storage=new Map()) {
  let owner='tenant:user';const calls=[],modals=[],events=[],diagnostics=[],hooks={};let finish=async()=>{},photos=async()=>{},takePhoto=async()=>{}
  const modules={
-  '../../services/visits.uts':{visitClock:ms=>new Date(ms).toISOString().slice(14,19)},
+  '../../services/visits.uts':visitsModule.exports,
   '../../services/visit-recording-time.uts':{pendingVisitRecordingTime:(local,_,ms)=>local.reduce((sum,v)=>sum+v.durationMs,ms)},'../../services/work-diagnostics.uts':{recordWorkDiagnostic:(action,stage,details)=>diagnostics.push({action,stage,...details})},
   '../../services/work-diagnostic-reason.uts':{workDiagnosticReason:()=> 'LOCATION'},'../../services/location.uts':{workPermissionIssue:()=>'',workLocationIssue:()=>''},'../../services/voice-profile.uts':{takeEnrolledAction:()=>false},'../../services/attendance.uts':{attendance:{serverOffset:0},attendanceClock:date=>date.slice(11,16)},
   '../../services/crm.uts':{workFixTimeoutReporter:()=>()=>{},crmOwner:()=>owner,crmObject:r=>({getString:k=>r[k]??null,getNumber:k=>r[k]??null,getBoolean:k=>r[k]??null}),crmMessage:e=>e.message,crmId:()=> 'completion-'+(++commandSequence),crmLocation:async()=>{events.push('locate');return {longitude:120.1,latitude:30.2,accuracyMeters:10,source:'APP_NATIVE'}},crmRecentVisitLocation:p=>p?.location??null,crmLocationEvidence:async()=>{events.push('locate');return {observedAt:Date.now(),location:{longitude:120.1,latitude:30.2,accuracyMeters:10,source:'APP_NATIVE'}}},crmCall:(url,method,body)=>url.endsWith('/evidence')?Promise.resolve({storefrontPhotoCount:1,requiredStorefrontPhotoCount:1,storefrontPhotoSatisfied:true}):new Promise((resolve,reject)=>calls.push({url,method,body,resolve,reject}))},
@@ -17,13 +19,13 @@ function fixture(storage=new Map()) {
   '../../services/crm-departure.uts':{crmDeparture:{},stopCrmDeparture:()=>events.push('stop-monitor')},
   '../../services/visit-fieldwork.uts':{...fieldworkModule.exports,visitFieldworkBody:d=>d,validateVisitFieldwork:()=>[],visitServerFieldError:m=>m==='请在门店补拍现场照片'?{field:'photos',message:m}:m==='请选择接待人'?{field:'contacts',message:m}:null},
   '../../services/visit-policy.uts':{emptyCaptureRules:()=>({maximumLocationAccuracyMeters:100})},
-  '../../services/session.uts':{session:{authenticated:true}},'../../services/api.uts':{apiErrorMessage:code=>code},
+  '../../services/session.uts':{session:{authenticated:true},hasPermission:key=>key==='sales:evidence:own:write'},'../../services/api.uts':{apiErrorMessage:code=>code},
   '../../services/customer-cache.uts':{invalidateCustomerCache:()=>events.push('invalidate')},'../../services/config.uts':{appEnvironment:{environment:'test'}}}
  const ctx={exports:{},require:n=>modules[n]??{},ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},nextTick:f=>f(),onBackPress:()=>{},onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,Promise,Error,Map,Date,console,setInterval,clearInterval,uni:{getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),showToast:v=>events.push(v.title),showModal:v=>modals.push(v),navigateBack:()=>events.push('back'),redirectTo:({url})=>events.push(url)}}
  const source=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
    + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings, sheet, offlineMode, startRecording, retainAndContinue, canRetainMissing, retainOnly, canRetainOnly, rejectedAudioHint, pendingRecordingTotal };'
    + '\nexports.followup = { openFollowupDate, closeSheet, firstFollowupDay, followupPickerDay, followupDateLabel, chooseNextDate, clearFollowup };'
- vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; owner=crmOwner(); exports.api={offlineName,selectedPeople,reload,retryPending,pendingDraft,confirmPendingCancel,minimumRecordingSeconds,confirmedRecordingTotal,remindPaused,visibleAgain:()=>{pageVisible=true},distanceLabel,refreshVisitDistance,setDistanceTarget:(t)=>{distanceTarget=t},media,visiblePhotoCount,pendingMaterials,takePhoto,photoCaptureActive,completeVisit,cancelVisit,interruptVisit,permissionMessage,interrupted,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
+ vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; owner=crmOwner(); exports.api={arrivalMs,refreshFollowupDay,canSupplement,needsSupplement,supplementBlockReason,saveDraftAndLeave,requiredPhotos,offlineName,selectedPeople,reload,retryPending,pendingDraft,confirmPendingCancel,minimumRecordingSeconds,confirmedRecordingTotal,remindPaused,visibleAgain:()=>{pageVisible=true},distanceLabel,refreshVisitDistance,setDistanceTarget:(t)=>{distanceTarget=t},media,visiblePhotoCount,pendingMaterials,takePhoto,photoCaptureActive,completeVisit,cancelVisit,interruptVisit,permissionMessage,interrupted,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
  const mediaModule = modules['../../services/crm-media.uts']
  mediaModule.crmStartRecording = id => events.push('start microphone ' + id)
  mediaModule.crmRefreshRecordingStatus = id => events.push('refresh microphone ' + id)
@@ -182,6 +184,58 @@ test('a late completion receipt clears the acknowledged command without navigati
  assert.equal(f.storage.size,0);assert.ok(f.events.includes('queue'));assert.ok(!f.events.includes('back'))
 })
 
+function checkedOutWithoutPhoto() {
+ const f=fixture(),{a,runtime}=f
+ a.status.value='CHECKED_OUT';a.photoCount.value=0;a.arrivalMs.value=Date.parse('2026-12-30T07:35:00Z')
+ runtime.Date=class extends Date { static now(){return Date.parse('2026-12-30T08:38:00Z')} }
+ a.refreshFollowupDay()
+ return f
+}
+test('checked-out visits with missing photos open the location-required original camera and then offer submission',async()=>{
+ const f=checkedOutWithoutPhoto(), {a,mediaModule}=f
+ assert.equal(a.needsSupplement.value,true);assert.equal(a.canSupplement.value,true)
+ const template=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup')[0]
+ assert.match(template,/v-if="needsSupplement && canSupplement"[^>]+@click="takePhoto"/)
+ assert.match(template,/v-else-if="needsSupplement"[^>]+@click="saveDraftAndLeave"/)
+ const shots=[]
+ mediaModule.crmTakePhoto=async(...args)=>shots.push(args)
+ f.mediaWith(()=>({photos:[{id:'at-store',captureSource:'APP_CAMERA',uploaded:false}],recordings:[]}))
+ await a.takePhoto()
+ assert.deepEqual(shots,[['capture',true,100]])
+ assert.equal(a.needsSupplement.value,false);assert.equal(a.status.value,'CHECKED_OUT')
+ a.requiredPhotos.value=2;assert.equal(a.needsSupplement.value,true)
+ a.photoCount.value=1;assert.equal(a.needsSupplement.value,false)
+ assert.equal(f.calls.length,0)
+})
+test('supplement uses the server-adjusted Beijing day again at tap and permits a draft exit after midnight',async()=>{
+ const {a,runtime,storage,calls,events}=checkedOutWithoutPhoto()
+ runtime.Date=class extends Date { static now(){return Date.parse('2026-12-30T15:59:59Z')} }
+ runtime.require('../../services/attendance.uts').attendance.serverOffset=1000
+ await a.takePhoto()
+ assert.equal(a.canSupplement.value,false);assert.match(a.supplementBlockReason.value,/签到当天/)
+ a.note.value='保留本次拜访内容';a.saveDraftAndLeave()
+ assert.equal(JSON.parse([...storage.values()][0]).note,a.note.value)
+ assert.equal(a.submitted.value,false);assert.deepEqual(events,['back']);assert.equal(calls.length,0)
+})
+test('missing permission or time prevents a supplemental photo and a storage failure stays on the draft',async()=>{
+ const {a,runtime,events,calls}=checkedOutWithoutPhoto()
+ a.arrivalMs.value=NaN;await a.takePhoto();assert.match(a.supplementBlockReason.value,/签到时间/)
+ a.arrivalMs.value=runtime.Date.now();runtime.require('../../services/session.uts').hasPermission=()=>false
+ await a.takePhoto();assert.match(a.supplementBlockReason.value,/权限/)
+ runtime.uni.setStorageSync=()=>{throw Error('storage full')}
+ a.saveDraftAndLeave();assert.match(a.error.value,/草稿保存失败/)
+ assert.equal(calls.length,0);assert.deepEqual(events,[])
+})
+test('submitted, cancelled, and switched-owner visits cannot capture, submit, or save over a draft',async()=>{
+ for(const state of ['submitted','cancelled','owner']){
+  const f=checkedOutWithoutPhoto(), {a,storage,events,calls}=f
+  if(state==='submitted') a.submitted.value=true
+  if(state==='cancelled') a.status.value='CANCELLED'
+  if(state==='owner') f.switchOwner()
+  await a.takePhoto();await a.completeVisit();a.saveDraftAndLeave()
+  assert.equal(storage.size,0);assert.equal(calls.length,0);assert.deepEqual(events,[])
+ }
+})
 test('photo button reports pending work, blocks duplicate taps and recovers after cancellation',async()=>{
  const f=fixture();let fail;f.delayTakePhoto(()=>new Promise((resolve,reject)=>fail=reject))
  const pending=f.a.takePhoto();await f.a.takePhoto()

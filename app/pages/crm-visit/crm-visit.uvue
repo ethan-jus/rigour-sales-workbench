@@ -112,11 +112,11 @@
               <view v-for="photo in media.photos" :key="photo.id" class="cv-photo-control"><work-image class="cv-photo" :src="photoPath(photo)" mode="aspectFill" aria-label="查看现场照片" @click="preview(photo)" /><text v-if="photo.withdrawPending == true" class="cv-photo-pending">待联网撤回</text><view v-else-if="photo.uploaded && !submitted" class="cv-photo-check"><work-image class="cv-photo-check-icon" src="/static/visits/check-white.svg" /></view><text v-else-if="!photo.uploaded" class="cv-photo-pending">{{ photo.captureSource == 'FILE_IMPORT' ? '历史导入' : photo.rejection != null ? '未同步' : '待同步' }}</text><template v-if="!submitted"><view class="cv-remove-badge"><text class="cv-remove-cross">×</text></view><button class="cv-remove-hit" aria-label="移除现场照片" :disabled="busy" @click.stop="removePhoto(photo)" /></template></view>
               <view v-if="(status == 'CHECKED_IN' || canSupplement) && !submitted" class="cv-camera" hover-class="sw-pressed" aria-label="拍摄现场照片" @click="takePhoto"><work-image class="cv-camera-icon" src="/static/visits/camera.svg" /><text class="cv-muted cv-camera-label">{{ photoCaptureActive ? '处理中…' : canSupplement ? '回店补拍' : '拍照' }}</text></view>
             </view>
-            <text v-if="status == 'CHECKED_OUT' && !submitted" class="cv-muted cv-notice">{{ canSupplement ? '当天可回店补拍，记录实际拍摄时间和位置，拜访时长不变。' : '已过补拍时间，仅限拜访当天回店补拍。' }}</text>
+            <text v-if="status == 'CHECKED_OUT' && !submitted" class="cv-muted cv-notice">{{ canSupplement ? '请在签到当天回到原门店范围内补拍。记录实际拍摄时间和位置，拜访时长不变。' : supplementBlockReason }}</text>
             <text v-for="item in rejectedPhotos" :key="item.id" class="cv-field-error">{{ item.rejection }}</text>
             <text v-if="!submitted && visiblePhotoCount < requiredPhotos" class="cv-small cv-photo-hint">还差 {{ requiredPhotos - visiblePhotoCount }} 张门头照</text>
-            <text v-if="media.photos.length == 0 && status == 'CHECKED_OUT'" class="cv-muted">{{ photoCount > 0 ? '照片已存档，本机暂无预览' : '暂无照片' }}</text>
-            <text v-if="fieldError('photos').length > 0 && !submitted" class="cv-field-error">{{ fieldError('photos') }}</text>
+            <text v-if="media.photos.length == 0 && status == 'CHECKED_OUT' && (submitted || photoCount > 0)" class="cv-muted">{{ photoCount > 0 ? '照片已存档，本机暂无预览' : '暂无照片' }}</text>
+            <text v-if="fieldError('photos').length > 0 && !submitted && !needsSupplement" class="cv-field-error">{{ fieldError('photos') }}</text>
             <view v-if="submitted && captureId.length > 0" class="cv-audio-row"><work-image class="cv-icon" src="/static/visits/mic.svg" /><view class="cv-audio-copy"><text class="cv-label">录音与原文</text><text class="cv-small">{{ recordingStatus }}</text></view><button class="cv-text-action" hover-class="sw-pressed" @click="openEvidence">查看 ›</button></view>
             <text v-if="rejectedAudioHint.length > 0" class="cv-field-error">{{ rejectedAudioHint }}</text>
             <view v-if="pendingMaterials > 0" class="cv-file-row"><text class="cv-muted sw-grow">{{ pendingMaterials }}项材料待同步</text><button class="cv-text-action" :disabled="busy || crmUploadState.busy" v-show="!offlineMode" @click="upload">{{ crmUploadState.busy ? '同步中' : '重试' }}</button></view>
@@ -183,7 +183,16 @@
         <button class="cv-text-action" :disabled="busy" @click="openPermissionSettings">打开设置</button>
         <button class="cv-text-action" :disabled="busy" @click="confirmInterruption">异常结束拜访</button>
       </view>
-      <view class="cv-footer-inner"><button v-if="!offlineMode || captureId.startsWith('offline-')" class="cv-cancel" :disabled="busy" @click="confirmCancellation">取消拜访</button><button class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy || !ready || (status == 'CHECKED_IN' && permissionMessage.length > 0)" :loading="busy" @click="completeVisit">{{ busy ? (completionStage.length > 0 ? completionStage : '处理中…') : status == 'CHECKED_IN' ? '完成拜访' : '提交结果' }}</button></view>
+      <view v-if="needsSupplement" class="cv-permission">
+        <text class="cv-small">还差 {{ requiredPhotos - visiblePhotoCount }} 张门头照。{{ canSupplement ? '限签到当天在原门店范围内补拍。' : supplementBlockReason }}</text>
+        <button v-if="canSupplement" class="cv-text-action" :disabled="busy" @click="saveDraftAndLeave">保存草稿并返回</button>
+      </view>
+      <view class="cv-footer-inner">
+        <button v-if="!offlineMode || captureId.startsWith('offline-')" class="cv-cancel" :disabled="busy" @click="confirmCancellation">取消拜访</button>
+        <button v-if="needsSupplement && canSupplement" class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy" :loading="busy" @click="takePhoto">{{ busy ? '处理中…' : '回店补拍' }}</button>
+        <button v-else-if="needsSupplement" class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy" @click="saveDraftAndLeave">保存草稿并返回</button>
+        <button v-else class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy || !ready || (status == 'CHECKED_IN' && permissionMessage.length > 0)" :loading="busy" @click="completeVisit">{{ busy ? (completionStage.length > 0 ? completionStage : '处理中…') : status == 'CHECKED_IN' ? '完成拜访' : '提交结果' }}</button>
+      </view>
     </view>
     <store-contact-sheet v-if="captureId.length > 0 && !submitted && !cancelled" :key="captureId" :open="ready && sheet == 'contact'" :store-id="storeId" :in-visit="true" :roles="contactRoles" @cancel="closeSheet" @saving="setContactSaving" @saved="contactSaved" />
   </view>
@@ -198,7 +207,7 @@ import { openWorkVoiceEnrollment, takeEnrolledAction } from '../../services/voic
 import { needsStoreConfirmation, pendingLocalVisit, localVisit, LocalVisit, saveLocalVisit, removeLocalVisit, visitKits } from '../../services/offline-visit.uts'
 import { apiErrorMessage } from '../../services/api.uts'
 import { appEnvironment } from '../../services/config.uts'
-import { session } from '../../services/session.uts'
+import { session, hasPermission } from '../../services/session.uts'
 import { invalidateCustomerCache } from '../../services/customer-cache.uts'
 import { readVisitVerification, verificationIcon, verificationTone, VisitVerification } from '../../services/visit-verification.uts'
 import { crmCall, crmObject, crmContacts, crmReception, crmContact, crmRecentVisitLocation, CrmVisitLocation, crmLocationEvidence, workFixTimeoutReporter, crmId, crmMessage, crmOwner, crmVisitRecords, crmVisitReason, CrmVisitRecord, CrmContact } from '../../services/crm.uts'
@@ -228,7 +237,12 @@ watch(error, (message: string) => { if (message.length > 0) { scrollTarget.value
 const media = ref<CrmMedia>({ photos: [], recordings: [] } as CrmMedia)
 const fieldwork = ref<VisitFieldworkDraft>(emptyVisitFieldwork())
 const firstFollowupDay = ref('')
-function refreshFollowupDay(): void { firstFollowupDay.value = visitFollowupTomorrow(Date.now() + attendance.serverOffset) }
+const visitToday = ref('')
+function refreshFollowupDay(): void {
+  const now = Date.now() + attendance.serverOffset
+  firstFollowupDay.value = visitFollowupTomorrow(now)
+  visitToday.value = visitTime(now).substring(0, 10)
+}
 const hasValidFollowup = computed((): boolean => validVisitFollowupDate(fieldwork.value.nextContactDate, firstFollowupDay.value))
 const followupPickerDay = computed((): string => hasValidFollowup.value ? fieldwork.value.nextContactDate : firstFollowupDay.value)
 const followupDateLabel = computed((): string => hasValidFollowup.value ? fieldwork.value.nextContactDate : (fieldwork.value.nextContactDate.length > 0 ? '请重新选择（明天起）' : '请选择（明天起）'))
@@ -348,8 +362,14 @@ function checkRecordingEntry(): void {
   try { crmEnsureAutomaticRecording(captureId.value) } catch (e) { recordingProblem.value = crmMessage(e) }
 }
 const arrivalMs = ref(0)
-const canSupplement = computed((): boolean => status.value == 'CHECKED_OUT' && !submitted.value && arrivalMs.value > 0 &&
-  visitTime(arrivalMs.value).substring(0, 10) == visitTime(Date.now() + attendance.serverOffset).substring(0, 10))
+const needsSupplement = computed((): boolean => ready.value && status.value == 'CHECKED_OUT' && !submitted.value && visiblePhotoCount.value < requiredPhotos.value)
+const supplementBlockReason = computed((): string => {
+  if (!hasPermission('sales:evidence:own:write')) return '当前账号没有拍照上传权限，请联系管理员。'
+  if (!Number.isFinite(arrivalMs.value) || arrivalMs.value <= 0 || visitToday.value.length == 0) return '暂无法确认签到时间，请保存草稿后重新进入。'
+  if (visitTime(arrivalMs.value).substring(0, 10) != visitToday.value) return '仅限签到当天补拍，请保留材料并联系管理员。'
+  return ''
+})
+const canSupplement = computed((): boolean => ready.value && status.value == 'CHECKED_OUT' && !submitted.value && supplementBlockReason.value.length == 0)
 const photoCaptureActive = ref(false); let photoReturnPending = false; let departureRevisionAtHide = 0
 function draftKey(): string { return 'rigour.crm.result.v1.' + encodeURIComponent(crmMediaOwner()) + '.' + captureId.value }
 let editedNoteKey = ''
@@ -363,6 +383,11 @@ function saveDraft(): void {
   if (validationAttempted.value) validateFields()
   try { uni.setStorageSync(draftKey(), JSON.stringify({ offlineName:offlineName.value, note: note.value, outcome: outcome.value, selected: selected.value, fieldwork: fieldwork.value } as UTSJSONObject)); draftSaved.value = true }
   catch (e) { draftSaved.value = false; error.value = '本机草稿保存失败，请保留当前页面' }
+}
+function saveDraftAndLeave(): void {
+  if (!pageVisible || busy.value || owner != crmOwner() || !needsSupplement.value) return
+  saveDraft()
+  if (draftSaved.value) uni.navigateBack()
 }
 function editNote(value: string): void {
   if (!ready.value || submitted.value || owner != crmOwner() || note.value == value) return
@@ -705,10 +730,19 @@ async function reload(): Promise<void> {
     error.value = baseLoaded.value && message == apiErrorMessage('FORBIDDEN', 403) ? '当前无权查看该客户的联系人及拜访材料' : message } } finally { if (version == generation) loading.value = false }
 }
 async function takePhoto(): Promise<void> {
-  if (busy.value) return
+  if (busy.value || !ready.value || !pageVisible || submitted.value || owner != crmOwner() || captureId.value.length == 0) return
+  const supplemental = status.value == 'CHECKED_OUT'
+  if (supplemental) {
+    refreshFollowupDay()
+    if (!canSupplement.value) { focusPhotos(); return }
+  } else if (status.value != 'CHECKED_IN') return
+  const version = generation; const account = owner; const capture = captureId.value
+  const current = (): boolean => generation == version && account == crmOwner() && capture == captureId.value && !submitted.value
   busy.value = true; photoCaptureActive.value = true; error.value = ''
-  try { await crmTakePhoto(captureId.value, status.value == 'CHECKED_OUT', rules.value.maximumLocationAccuracyMeters); refreshMedia(); focusPhotos() }
-  catch (e) { error.value = crmMessage(e) }
+  try {
+    await crmTakePhoto(capture, supplemental, rules.value.maximumLocationAccuracyMeters)
+    if (current()) { refreshMedia(); focusPhotos() }
+  } catch (e) { if (current()) error.value = crmMessage(e) }
   finally { busy.value = false; photoCaptureActive.value = false }
 }
 function photoPath(photo: CrmPhoto): string { return crmPhotoPath(photo) }
@@ -798,7 +832,7 @@ async function confirmShortRecording(): Promise<boolean> {
   })
 }
 async function completeVisit(): Promise<void> {
-  if (busy.value || !ready.value || cancelled.value) return
+  if (busy.value || !ready.value || submitted.value || cancelled.value || owner != crmOwner()) return
   if (status.value == 'CHECKED_IN') {
     refreshPermissions()
     if (permissionMessage.value.length > 0) { saveDraft(); return }
