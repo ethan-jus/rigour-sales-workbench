@@ -10,8 +10,8 @@ function object(value) {
   }
   return result
 }
-function fieldworkService() {
-  const modules = { './crm.uts': {}, './attendance.uts': { attendanceClock: value => value.substring(11, 16) } }
+function fieldworkService(crmCall) {
+  const modules = { './crm.uts': {crmCall}, './attendance.uts': { attendanceClock: value => value.substring(11, 16) } }
   class NativeDate extends Date { static parse(value) { if (value.length == 0) throw new Error('Native Date.parse requires a timestamp'); return Date.parse(value) } }
   const context = { exports: {}, require: name => modules[name], Date: NativeDate }
   vm.createContext(context)
@@ -70,13 +70,16 @@ function pageFixture(t, readCases = async () => [], platform = 'android') {
   const capture = reactive({waitingForFix:false,message:''})
   t.after(() => { hooks.unload?.(); scope.stop() })
   const owner = () => session.authenticated ? session.userId + ':' + session.permissions.join(',') : ''
+  const fieldwork = fieldworkService(() => new Promise((resolve,reject) => {
+    addressCalls.push(items => items instanceof Error ? reject(items) : resolve(object({data:items})))
+  }))
   const modules = {
     '../../services/session.uts': { session, requireSession: () => session.authenticated, hasPermission: p => session.permissions.includes(p) },
     '../../services/config.uts': { appEnvironment: { environment: 'dev', gatewayOrigin: 'gateway' } },
     '../../services/crm.uts': { crmOwner: owner, crmToday: () => '2026-11-13', crmMessage: e => e.message },
     '../../services/attendance.uts': { attendance:cached,refreshAttendance:async()=>{},readWorkDay: date => new Promise((resolve, reject) => calls.push({ date, resolve, reject })), attendanceClock: value => value, workDurationLabel: () => Math.floor(clock/60000).toString() },
     '../../services/fieldwork-review.uts': { readOwnFieldCases: readCases, fieldCaseStatus: value => value },
-    '../../services/fieldwork.uts': { fieldTrackPreview:fieldworkService().fieldTrackPreview, readFieldTrack: async () => ({...trackResult,events:trackResult.events.map(e=>({...e}))}), readPunchAddresses: () => new Promise(resolve => addressCalls.push(resolve)) },
+    '../../services/fieldwork.uts': { ...fieldwork, readFieldTrack: async () => ({...trackResult,events:trackResult.events.map(e=>({...e}))}) },
     '../../services/field-tracking.uts': { fieldTracking:capture },
     '../../services/field-track-queue.uts': { trackSync:local, localTrackPoints:id=>local.points.filter(p=>p.day===id) },
     '../../services/visit-workbench.uts': {},
@@ -89,7 +92,7 @@ function pageFixture(t, readCases = async () => [], platform = 'android') {
   }
   const source = fs.readFileSync('app/pages/fieldwork/fieldwork.uvue', 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
     .replace(/\/\/ #(ifdef|ifndef) APP-IOS\n([\s\S]*?)\/\/ #endif/g, (_, guard, body) => ((guard === 'ifdef') === (platform === 'ios')) ? body : '')
-  scope.run(() => vm.runInNewContext(ts.transpileModule(source + '\nexports.view = { loading, day, track, cases, error, mapAvailable, mapFullscreen, workDuration, selected, preview, routeNotice }; exports.live = refreshLive; exports.toggle = toggleMapFullscreen;', {
+  scope.run(() => vm.runInNewContext(ts.transpileModule(source + '\nexports.view = { loading, day, track, cases, error, mapAvailable, mapFullscreen, workDuration, selected, preview, routeNotice, eventAddress, addressError }; exports.live = refreshLive; exports.toggle = toggleMapFullscreen;', {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, context))
   return { ...context.exports, hooks, calls, addressCalls, trackResult, session, navigations, timers, cached, local, capture, advance:ms=>clock+=ms }
@@ -355,16 +358,83 @@ test('address hydration replaces the native track reference and rejects an old a
   await nextTick()
   f.hooks.show(); await settle(); f.calls[0].resolve({ id: 'day' }); await settle()
   const first = f.view.track.value
-  f.addressCalls[0]([{ key: 'punch-0', address: '真实签到地址' }]); await settle()
+  f.addressCalls[0]([{ key: 'punch-0', status:'RESOLVED', address: '真实签到地址' }]); await settle()
   assert.notEqual(f.view.track.value, first)
   assert.equal(f.view.track.value.events[0].address, '真实签到地址')
   f.hooks.show(); await settle(); f.calls[1].resolve({ id: 'day' }); await settle()
   f.session.userId = 'another-account'; await nextTick()
-  f.addressCalls[1]([{ key: 'punch-0', address: '旧账号地址' }]); await settle()
+  f.addressCalls[1]([{ key: 'punch-0', status:'RESOLVED', address: '旧账号地址' }]); await settle()
   assert.equal(f.view.track.value, null)
 })
 
 
+test('nearby store labels are display-only and real punch IDs beat shuffled array positions', async t => {
+ const f=pageFixture(t)
+ f.session.permissions.push('sales:track:own:read');await nextTick()
+ const punch={punchId:'first',eventType:'CHECK_IN',latitude:30,longitude:120,
+   clientOccurredAt:'2026-11-13T00:00:00Z',serverReceivedAt:'2026-11-13T00:00:01Z'}
+ const second={...punch,punchId:'second',eventType:'CHECK_OUT',latitude:31,clientOccurredAt:'2026-11-13T01:00:00Z',serverReceivedAt:'2026-11-13T01:00:01Z'}
+ const day={date:'2026-11-13',id:'today',status:'ACTIVE'}
+ Object.assign(f.trackResult,parse({punches:[punch,second]}))
+ f.hooks.show();await settle();f.calls[0].resolve(day);await settle()
+ const label='东城店附近，距门店约 12 米'
+ f.addressCalls[0]([
+   {key:'punch-0',punchId:'second',address:'历史门牌',source:'HISTORY',status:'RESOLVED'},
+   {key:'punch-1',punchId:'first',address:label,source:'STORE_NEARBY',distanceMeters:12,status:'RESOLVED'}
+ ]);await settle()
+ const [a,b]=f.view.track.value.events
+ assert.equal(f.view.eventAddress(a),label+'（仅供定位参考）')
+ assert.equal(a.address,label);assert.equal(a.resolvedAddress.distanceMeters,12)
+ assert.equal(a.clientOccurredAt,punch.clientOccurredAt);assert.equal(a.sortTime,punch.serverReceivedAt)
+ assert.deepEqual([a.latitude,a.longitude,a.kind,a.captureId],[30,120,'start',''])
+ assert.equal(f.view.track.value.markers[0].latitude,30)
+ assert.equal(f.view.eventAddress(b),'历史门牌')
+ f.hooks.hide();Object.assign(f.trackResult,parse({punches:[second,punch]}))
+ f.hooks.show();await settle();f.calls[1].resolve(day);await settle()
+ assert.equal(f.addressCalls.length,1)
+ const reloaded=f.view.track.value.events[0]
+ assert.equal(reloaded.key,'punch-1')
+ assert.equal(f.view.eventAddress(reloaded),label+'（仅供定位参考）')
+})
+test('an old punch response cannot replace another event at the same index, even when only the device time changes',async t=>{
+ const f=pageFixture(t)
+ f.session.permissions.push('sales:track:own:read');await nextTick()
+ const day={date:'2026-11-13',id:'today',status:'ACTIVE'}
+ const sample={key:'punch-0',punchId:'one',kind:'start',latitude:30,longitude:120,sortTime:'server',clientOccurredAt:'device1',address:'地址加载中…'}
+ f.trackResult.events=[sample]
+ f.hooks.show();await settle();f.calls[0].resolve(day);await settle()
+ async function refresh(change) {
+   Object.assign(sample,change)
+   const pending=f.live();await settle();f.calls.at(-1).resolve(day);await pending
+ }
+ await refresh({punchId:'two'})
+ f.addressCalls[0]([{key:'punch-0',punchId:'one',status:'RESOLVED',address:'应忽略'}])
+ f.addressCalls[1]([{key:'punch-0',punchId:'one',status:'RESOLVED',address:'错误的同下标记录'}])
+ await settle()
+ assert.equal(f.view.track.value.events[0].address,'地址暂未解析')
+ await refresh({clientOccurredAt:'device2'})
+ await refresh({clientOccurredAt:'device3'})
+ f.addressCalls[3]([{key:'punch-0',punchId:'two',status:'RESOLVED',address:'正确地址',source:'AMAP'}])
+ f.addressCalls[2]([{key:'punch-0',punchId:'two',status:'RESOLVED',address:'旧时间的地址',source:'AMAP'}])
+ await settle()
+ assert.equal(f.view.eventAddress(f.view.track.value.events[0]),'正确地址')
+ f.trackResult.events.push({...sample,key:'punch-1',punchId:'three',kind:'end',address:'地址加载中…'})
+ await refresh({})
+ f.addressCalls[4](new Error('503'));await settle()
+ assert.equal(f.view.track.value.events[0].address,'正确地址')
+ assert.equal(f.view.track.value.events[1].address,'地址暂未解析')
+ assert.equal(f.view.addressError.value,'打卡地址暂未加载')
+})
+test('legacy punch responses stay usable without accepting empty or unsuccessful addresses', async()=>{
+ const data=[{key:'punch-0',status:'RESOLVED',address:'真实门牌'},
+   {key:'punch-1',status:'RESOLVED',address:' ',source:'STORE_NEARBY',distanceMeters:0},
+   {key:'punch-2',status:'UNAVAILABLE',address:'不可信的地址'},
+   {key:'punch-3',status:'NO_LOCATION'}]
+ const result=await fieldworkService(async()=>object({data})).readPunchAddresses('2026-11-13')
+ assert.deepEqual(Array.from(result,r=>[r.address,r.resolved,r.source,r.punchId,r.distanceMeters]),[
+   ['真实门牌',true,'','',null],['地址暂未解析',false,'','',null],
+   ['地址暂未解析',false,'','',null],['未记录打卡位置',false,'','',null]])
+})
 test('cancelled captures never take a number, contribute dwell, or create a marker', () => {
  const result=parse({visits:[
   {visitId:'cancelled',status:'CANCELLED',checkedInAt:'2026-11-17T01:00:00Z',dwellMinutes:500,latitude:30,longitude:120},
@@ -386,7 +456,7 @@ test('live track refresh preserves map selection and hydrated addresses while up
  const f=pageFixture(t);f.session.permissions.push('sales:track:own:read');await nextTick()
  f.trackResult.events=[{key:'punch-0',sortTime:'start',kind:'start',latitude:30,longitude:120,address:'地址加载中…'}]
  f.hooks.show();await settle();f.calls[0].resolve({id:'day',status:'ACTIVE'});await settle()
- f.addressCalls[0]([{key:'punch-0',address:'已解析地址'}]);await settle()
+ f.addressCalls[0]([{key:'punch-0',status:'RESOLVED',address:'已解析地址'}]);await settle()
  f.view.mapFullscreen.value=true;f.view.selected.value='punch-0'
  const before=f.view.workDuration.value;f.advance(60000)
  Array.from(f.timers.values()).find(t=>t.delay===15000).fn()

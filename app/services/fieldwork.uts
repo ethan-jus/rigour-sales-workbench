@@ -3,7 +3,8 @@ import { attendanceClock } from './attendance.uts'
 import { LocalTrackPoint } from './field-track-queue.uts'
 import { isRouteVertexSource, routeDistance, routeGapMillis } from './track-motion.uts'
 export type FieldAction = { kind: string, label: string, detail: string, point: FieldPoint }
-export type FieldEvent = { actions?: FieldAction[], key: string, time: string, sortTime: string, endedAt: string, title: string, kind: string, sequence: number, storeLeg: string, badge: string, reason: string, address: string, timeRange: string, dwell: string, dwellMinutes: number, captureId: string, longitude: number | null, latitude: number | null }
+export type FieldPunchAddress = { key: string, punchId: string, address: string, source: string, distanceMeters: number | null, resolved: boolean }
+export type FieldEvent = { actions?: FieldAction[], punchId?: string, clientOccurredAt?: string, resolvedAddress?: FieldPunchAddress, key: string, time: string, sortTime: string, endedAt: string, title: string, kind: string, sequence: number, storeLeg: string, badge: string, reason: string, address: string, timeRange: string, dwell: string, dwellMinutes: number, captureId: string, longitude: number | null, latitude: number | null }
 export type FieldPoint = { latitude: number, longitude: number, time: number, coordinateSystem?: string }
 export type FieldLine = { points: FieldPoint[], color: string, width: number, arrow: boolean, dotted?: boolean, distanceMeters?: number }
 export type FieldMarker = { id: number, latitude: number, longitude: number, kind: string, eventIds: number[], sequences: number[] }
@@ -174,7 +175,8 @@ export function parseFieldTrack(data: UTSJSONObject): FieldTrack {
     const row = punches[index]; const type = row.getString('eventType') ?? ''
     if (type != 'CHECK_IN' && type != 'CHECK_OUT') continue
     const time = row.getString('serverReceivedAt') ?? row.getString('clientOccurredAt') ?? ''; const p = point(row); const incoming = type == 'CHECK_IN'
-    events.push({ key: 'punch-' + index.toString(), time: attendanceClock(time), sortTime: time, endedAt: time, title: incoming ? ((row.getString('resumeReason') ?? '').length > 0 ? '恢复作业' : '签到') : '签退', kind: incoming ? 'start' : 'end', sequence: 0, storeLeg: '', badge: '', reason: row.getString('resumeReason') ?? '', address: p == null ? '未记录打卡位置' : '地址加载中…', timeRange: attendanceClock(time), dwell: '', dwellMinutes: 0, captureId: '', longitude: p?.longitude ?? null, latitude: p?.latitude ?? null } as FieldEvent)
+    events.push({ key: 'punch-' + index.toString(), punchId: row.getString('punchId') ?? '', clientOccurredAt: row.getString('clientOccurredAt') ?? '',
+      time: attendanceClock(time), sortTime: time, endedAt: time, title: incoming ? ((row.getString('resumeReason') ?? '').length > 0 ? '恢复作业' : '签到') : '签退', kind: incoming ? 'start' : 'end', sequence: 0, storeLeg: '', badge: '', reason: row.getString('resumeReason') ?? '', address: p == null ? '未记录打卡位置' : '地址加载中…', timeRange: attendanceClock(time), dwell: '', dwellMinutes: 0, captureId: '', longitude: p?.longitude ?? null, latitude: p?.latitude ?? null } as FieldEvent)
   }
   let dwellMinutes = 0; let dwellIncomplete = false
   const storeSegments = rows(data, 'segments').filter((s: UTSJSONObject): boolean => (s.getNumber('fromSequence') ?? 0) > 0)
@@ -251,9 +253,16 @@ export function parseFieldTrack(data: UTSJSONObject): FieldTrack {
 }
 function distanceLabel(meters: number): string { return meters < 1000 ? meters.toString() + ' m' : (meters / 1000).toFixed(1) + ' km' }
 export async function readFieldTrack(date: string): Promise<FieldTrack> { return parseFieldTrack(crmObject(await crmCall('/sales/me/work-days/' + date + '/track'))) }
-export type FieldPunchAddress = { key: string, address: string }
 export async function readPunchAddresses(date: string): Promise<FieldPunchAddress[]> {
   const response = await crmCall('/sales/me/work-days/' + date + '/punch-addresses')
   const items = (response['data'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
-  return items.map((item: UTSJSONObject): FieldPunchAddress => ({ key: item.getString('key') ?? '', address: item.getString('status') == 'RESOLVED' ? item.getString('address') ?? '地址暂未解析' : item.getString('status') == 'NO_LOCATION' ? '未记录打卡位置' : '地址暂未解析' } as FieldPunchAddress))
+  return items.map((item: UTSJSONObject): FieldPunchAddress => {
+    const address = (item.getString('address') ?? '').trim()
+    const resolved = item.getString('status') == 'RESOLVED' && address.length > 0
+    const distance = item.getNumber('distanceMeters')
+    return { key: item.getString('key') ?? '', punchId: item.getString('punchId') ?? '', resolved: resolved,
+      address: resolved ? address : item.getString('status') == 'NO_LOCATION' ? '未记录打卡位置' : '地址暂未解析',
+      source: resolved ? item.getString('source') ?? '' : '',
+      distanceMeters: resolved && distance != null && Number.isFinite(distance!) && distance! >= 0 ? distance : null } as FieldPunchAddress
+  })
 }

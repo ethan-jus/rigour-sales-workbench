@@ -28,7 +28,7 @@
         <text v-if="events.length == 0 && !loading" class="field-empty">当天暂无外勤记录</text>
         <view v-for="(event, index) in events" :key="event.key" :id="'record-' + event.key" :class="selected == event.key ? 'field-event field-event-selected' : 'field-event'">
           <view class="field-rail"><text v-if="event.kind == 'visit'" class="field-number">{{ event.badge }}</text><work-image v-else class="field-flag" :src="event.kind == 'start' ? '/static/fieldwork/check-in.svg' : '/static/fieldwork/check-out.svg'" /><view v-if="index < events.length - 1" class="field-rail-line" /></view>
-          <view class="sw-grow"><view class="sw-row"><text class="field-event-title sw-grow">{{ event.title }}</text><text class="field-event-time">{{ event.time }}</text></view><text v-if="event.kind == 'visit'" class="field-event-meta">{{ event.timeRange }} · {{ event.dwell }}</text><text v-if="event.storeLeg.length > 0" class="field-event-meta">{{ event.storeLeg }}</text><text class="field-address">{{ event.address }}</text><text v-if="event.reason.length > 0" class="field-event-meta">恢复原因：{{ event.reason }}</text>
+          <view class="sw-grow"><view class="sw-row"><text class="field-event-title sw-grow">{{ event.title }}</text><text class="field-event-time">{{ event.time }}</text></view><text v-if="event.kind == 'visit'" class="field-event-meta">{{ event.timeRange }} · {{ event.dwell }}</text><text v-if="event.storeLeg.length > 0" class="field-event-meta">{{ event.storeLeg }}</text><text class="field-address">{{ eventAddress(event) }}</text><text v-if="event.reason.length > 0" class="field-event-meta">恢复原因：{{ event.reason }}</text>
             <view v-if="event.kind == 'visit'" class="field-event-actions"><button class="field-detail" @click="selectEvent(event)">查看拜访</button></view>
           </view>
         </view>
@@ -45,10 +45,10 @@
       <view class="field-full-map"><field-route-map :key="mapOwner + date + (hasMapPoints ? '-route-full' : '-empty-full')" :owner="mapOwner" :markers="markers" :lines="lines" :points="mapPoints" :local-lines="preview.lines" :local-tail="preview.tail" :focus="selectedPoint" :show-current="showCurrentLocation" :fullscreen="true" @select="selectMarker" @clear-selection="clearSelection" @fullscreen="toggleMapFullscreen" /></view>
       <field-route-legend :reference="(track?.referenceCount ?? 0) > 0" />
       <text v-if="routeNotice.length > 0" class="field-caption field-full-notice">{{ routeNotice }}</text>
-      <view v-if="selectedEvent != null" class="field-selected"><view class="sw-row"><text v-if="selectedEvent!.kind == 'visit'" class="field-number field-choice-number">{{ selectedEvent!.badge }}</text><text class="field-event-title sw-grow">{{ selectedEvent!.title }}</text><button class="field-detail" @click="clearSelection">取消选中</button></view><text class="field-event-meta">{{ selectedEvent!.timeRange }} {{ selectedEvent!.dwell }}</text><text class="field-address">{{ selectedEvent!.address }}</text><view v-for="(action, i) in visitActions" :key="i" class="field-action-row" @click="selectedAction = action"><text :class="action.kind == 'arrival' ? 'field-action-arrive' : 'field-action-leave'">{{ action.label }}</text><text class="field-event-meta">{{ action.detail }}</text></view><button v-if="selectedEvent!.captureId.length > 0" class="field-detail" @click="selectEvent(selectedEvent!)">查看拜访</button></view>
+      <view v-if="selectedEvent != null" class="field-selected"><view class="sw-row"><text v-if="selectedEvent!.kind == 'visit'" class="field-number field-choice-number">{{ selectedEvent!.badge }}</text><text class="field-event-title sw-grow">{{ selectedEvent!.title }}</text><button class="field-detail" @click="clearSelection">取消选中</button></view><text class="field-event-meta">{{ selectedEvent!.timeRange }} {{ selectedEvent!.dwell }}</text><text class="field-address">{{ eventAddress(selectedEvent!) }}</text><view v-for="(action, i) in visitActions" :key="i" class="field-action-row" @click="selectedAction = action"><text :class="action.kind == 'arrival' ? 'field-action-arrive' : 'field-action-leave'">{{ action.label }}</text><text class="field-event-meta">{{ action.detail }}</text></view><button v-if="selectedEvent!.captureId.length > 0" class="field-detail" @click="selectEvent(selectedEvent!)">查看拜访</button></view>
     </view>
     <view v-if="recordsOpen" class="field-sheet-scrim" @click="recordsOpen = false"><view class="field-sheet" @click.stop=""><view class="sw-row"><text class="field-heading sw-grow">行程记录</text><button class="field-step" aria-label="关闭" @click="recordsOpen = false">×</button></view><scroll-view class="field-sheet-scroll" direction="vertical">
-      <view v-for="event in recordChoices" :key="event.key" class="field-choice" @click="chooseRecord(event)"><view class="sw-row"><text v-if="event.kind == 'visit'" class="field-number field-choice-number">{{ event.badge }}</text><text class="field-event-title sw-grow">{{ event.title }}</text><text class="field-caption">{{ event.timeRange }}</text></view><text class="field-address">{{ event.address }}</text><text v-if="event.reason.length > 0" class="field-event-meta">恢复原因：{{ event.reason }}</text></view>
+      <view v-for="event in recordChoices" :key="event.key" class="field-choice" @click="chooseRecord(event)"><view class="sw-row"><text v-if="event.kind == 'visit'" class="field-number field-choice-number">{{ event.badge }}</text><text class="field-event-title sw-grow">{{ event.title }}</text><text class="field-caption">{{ event.timeRange }}</text></view><text class="field-address">{{ eventAddress(event) }}</text><text v-if="event.reason.length > 0" class="field-event-meta">恢复原因：{{ event.reason }}</text></view>
     </scroll-view></view></view>
   </view>
 </template>
@@ -145,6 +145,14 @@ function refreshTrackAddressView(current: FieldTrack): void {
 function hasPunchLocation(event: FieldEvent): boolean {
   return (event.kind == 'start' || event.kind == 'end') && event.latitude != null && event.longitude != null
 }
+function eventAddress(event: FieldEvent): string {
+  return event.resolvedAddress?.source == 'STORE_NEARBY' ? event.address + '（仅供定位参考）' : event.address
+}
+function samePunch(a: FieldEvent, b: FieldEvent): boolean {
+  const id = a.punchId ?? ''
+  return id == (b.punchId ?? '') && (id.length > 0 || a.key == b.key) && a.kind == b.kind &&
+    a.sortTime == b.sortTime && a.clientOccurredAt == b.clientOccurredAt && a.longitude == b.longitude && a.latitude == b.latitude
+}
 let addressRequest = 0
 async function loadAddresses(): Promise<void> {
   const version = generation; const owner = crmOwner(); const current = track.value; const request = ++addressRequest
@@ -153,18 +161,46 @@ async function loadAddresses(): Promise<void> {
   try {
     const addresses = await readPunchAddresses(date.value)
     if (request != addressRequest || version != generation || owner != crmOwner() || track.value == null) return
+    const legacy = !addresses.some((item): boolean => item.punchId.length > 0)
     for (const event of track.value!.events) {
       if (!hasPunchLocation(event)) continue
-      const found = addresses.find((item): boolean => item.key == event.key)
-      event.address = found?.address ?? '地址暂未解析'
+      const original = current.events.find((item: FieldEvent): boolean => samePunch(item, event))
+      if (original == null) continue
+      // 旧接口仅有数组下标。新接口按 punchId 匹配，避免签到顺序变化时串用地址。
+      const id = event.punchId ?? ''
+      const found = addresses.find((item): boolean => legacy ? original!.key == event.key && item.key == event.key : id.length > 0 && item.punchId == id)
+      if (found != null && found!.resolved) {
+        event.resolvedAddress = found!
+        event.address = found!.address
+      } else if (event.resolvedAddress == null) event.address = '地址暂未解析'
     }
     refreshTrackAddressView(track.value!)
   } catch (_) {
     if (request != addressRequest || version != generation || owner != crmOwner() || track.value == null) return
     addressError.value = '打卡地址暂未加载'
-    for (const event of track.value!.events) { if (event.kind == 'start' || event.kind == 'end') event.address = event.latitude == null ? '未记录打卡位置' : '地址暂未解析' }
+    for (const event of track.value!.events) { if (hasPunchLocation(event) && event.resolvedAddress == null) event.address = '地址暂未解析' }
     refreshTrackAddressView(track.value!)
   }
+}
+function replaceTrack(result: FieldTrack | null, live: boolean): void {
+  const previous = track.value
+  let needsAddress = false
+  let hasLocation = false
+  if (result != null) {
+    for (const event of result!.events) {
+      if (!hasPunchLocation(event)) continue
+      hasLocation = true
+      const old = previous?.events.find((item: FieldEvent): boolean => samePunch(item, event))
+      if (old != null && old!.resolvedAddress != null) {
+        event.resolvedAddress = old!.resolvedAddress!
+        event.address = old!.address
+      } else if (live && old != null && old!.key == event.key) event.address = old!.address
+      else needsAddress = true
+    }
+  }
+  track.value = result
+  if (!hasLocation) { addressRequest++; addressError.value = '' }
+  else if (needsAddress) loadAddresses()
 }
 
 function clearSelection(): void { recordAnchor.value = ''; selectedAction.value = null; selected.value = '' }
@@ -205,20 +241,8 @@ async function refreshLive(uploaded: boolean = false): Promise<void> {
     if (version != generation || owner != crmOwner()) return
     const result = hasPermission('sales:track:own:read') && current != null ? await readFieldTrack(selectedDate) : null
     if (version != generation || owner != crmOwner()) return
-    const previous = track.value
-    let needsAddress = false
-    if (result != null) {
-      for (const event of result!.events) {
-        if (!hasPunchLocation(event)) continue
-        const old = previous?.events.find((item: FieldEvent): boolean => item.key == event.key && item.kind == event.kind &&
-          item.sortTime == event.sortTime && item.longitude == event.longitude && item.latitude == event.latitude)
-        if (old != null) event.address = old!.address
-        else needsAddress = true
-      }
-    }
-    day.value = current; track.value = result; error.value = ''
+    day.value = current; replaceTrack(result, true); error.value = ''
     if (selected.value.length > 0 && !events.value.some((event: FieldEvent): boolean => event.key == selected.value)) clearSelection()
-    if (needsAddress) loadAddresses()
   } catch (e) { if (version == generation && owner == crmOwner()) error.value = '行程更新失败，当前显示上次记录：' + crmMessage(e) }
   finally {
     liveRefreshing = false
@@ -259,8 +283,7 @@ async function load(): Promise<void> {
     if (current == null || !hasPermission('sales:track:own:read')) return
     const result = await readFieldTrack(selectedDate)
     if (version != generation || owner != crmOwner()) return
-    track.value = result
-    loadAddresses()
+    replaceTrack(result, false)
   } catch (e) { if (version == generation && owner == crmOwner()) error.value = crmMessage(e).length > 0 ? crmMessage(e) : '外勤记录加载失败，请重试' }
   finally { if (version == generation) { loading.value = false; refreshIfUploaded() } }
 }
