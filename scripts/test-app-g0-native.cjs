@@ -14,7 +14,7 @@ function selectAppBranch(source, app) {
   return source.split('\n').filter((line) => {
     const directive = line.match(/^\s*\/\/ #(ifdef|ifndef) (.+)$/)
     if (directive) {
-      const matches = directive[2].split('||').some(flag => app && flag.trim() === 'APP')
+      const matches = directive[2].split('||').some(flag => app && (flag.trim() === 'APP' || flag.trim() === app))
       active.push(active.at(-1) && (directive[1] === 'ifdef' ? matches : !matches))
       return false
     }
@@ -35,10 +35,9 @@ function loadService(name, app, uni, clock = Date, background = { recentBackgrou
   return module.exports
 }
 
-function harness() {
+function harness(platform=true, files=new Map(), storage=new Map()) {
   const handlers = new Map()
   const removed = []
-  const files = new Map()
   const unlinks = []
   const copies = []
   const writes = []
@@ -56,6 +55,14 @@ function harness() {
     recorder['off' + event] = () => { removed.push(event); handlers.delete(event) }
   }
   const fileSystem = {
+    getFileInfo: options => queueMicrotask(() => {
+      const value=files.get(options.filePath)
+      if(value==null) options.fail({errMsg:'No such file or directory'})
+      else {
+        const bytes=Buffer.from(value)
+        options.success({size:bytes.length,digest:require('node:crypto').createHash('sha256').update(bytes).digest('hex')})
+      }
+    }),
     access: (options) => queueMicrotask(() => {
       if (options.path === '/data/rigour-capture' || files.has(options.path)) options.success({})
       else options.fail({ errMsg: 'File missing' })
@@ -67,15 +74,18 @@ function harness() {
     readdir: (options) => queueMicrotask(() => options.success({ files: [...files.keys()].map((name) => path.basename(name)) })),
     readFile: (options) => queueMicrotask(() => options.success({ data: files.get(options.filePath) })),
   }
-  const service = loadService('capture.uts', true, {
+  const service = loadService('capture.uts', platform, {
     env: { USER_DATA_PATH: '/data' },
+    getStorageInfoSync: () => ({keys:[...storage.keys()]}), getStorageSync:key=>storage.get(key),
+    setStorageSync:(key,value)=>storage.set(key,value), removeStorageSync:key=>storage.delete(key),
+    convert2AbsFullPath:path=>path.replace('unifile://temp/','/tmp/'),
     getRecorderManager: () => recorder,
     getFileSystemManager: () => fileSystem,
   }, { now: () => now })
   const states = []
   const session = service.createCaptureSession((state) => states.push(state))
   return {
-    service, session, states, files, removed, copies, writes, unlinks,
+    service, session, states, files, storage, removed, copies, writes, unlinks,
     setTime: (value) => { now = value },
     getStartOptions: () => startOptions,
     getStartCount: () => startCount,
@@ -87,7 +97,7 @@ function harness() {
       const request = copies.shift()
       assert.ok(request, 'copy request exists')
       if (error) request.fail({ errMsg: error })
-      else { files.set(request.destPath, 'mock audio bytes'); request.success({}) }
+      else { files.set(request.destPath,files.get(request.srcPath) ?? 'mock audio bytes'); request.success({}) }
     },
     completeWrite: (error = null) => {
       const request = writes.shift()
@@ -103,6 +113,84 @@ async function stopWithFile(h) {
   h.event('Stop', { tempFilePath: '/tmp/capture.aac' })
   await flushCallbacks()
 }
+
+const visitBinding = {owner:'tenant:user',captureId:'visit',clockOffsetMs:250}
+function startVisit(h) {
+  const capture=h.service.createVisitCaptureSession(state=>h.states.push(state),visitBinding,300000,()=>true)
+  capture.start();h.event('Start')
+  return capture
+}
+test('five-minute Android stop tolerates delayed file visibility, URI paths and a failed native copy without extending time',async()=>{
+  const h=harness('APP-ANDROID'), capture=startVisit(h)
+  h.setTime(311500)
+  h.event('Stop',{tempFilePath:'file:///tmp/live%20visit.aac'})
+  await flushCallbacks()
+  assert.equal(capture.snapshot().phase,'saving')
+  const bytes=new Uint8Array([3,2,1]).buffer
+  h.files.set('/tmp/live visit.aac',bytes)
+  await new Promise(resolve=>setTimeout(resolve,240))
+  assert.equal(h.copies[0].srcPath,'/tmp/live visit.aac')
+  h.completeCopy('No such file or directory');await flushCallbacks()
+  assert.equal(h.writes[0].data,bytes)
+  h.completeWrite();await flushCallbacks()
+  assert.equal(capture.snapshot().phase,'saving')
+  h.completeWrite();await flushCallbacks()
+  const {savedClip,phase}=capture.snapshot()
+  assert.equal(phase,'saved');assert.equal(savedClip.activeDurationEstimateMs,300000)
+  assert.equal(savedClip.savedAt,311500);assert.equal(savedClip.clockOffsetMs,250)
+  assert.equal(h.storage.size,0);assert.equal(h.files.get('/tmp/live visit.aac'),bytes)
+  assert.equal(h.unlinks.length,0)
+})
+test('a failed index is recoverable from a verified copy after restart without a temp file or a second copy',async()=>{
+  const h=harness('APP-HARMONY'), capture=startVisit(h)
+  h.files.set('/tmp/visit.aac','segment bytes')
+  h.setTime(310000);h.event('Stop',{tempFilePath:'unifile://temp/visit.aac'});await flushCallbacks()
+  h.completeCopy();await flushCallbacks()
+  h.completeWrite('No space');await flushCallbacks()
+  assert.equal(capture.snapshot().phase,'save-error')
+  h.files.delete('/tmp/visit.aac')
+  const resumed=harness('APP-HARMONY',h.files,h.storage)
+  await resumed.service.recoverPendingVisitClips('other:owner',assert.fail,assert.fail)
+  assert.equal(resumed.storage.size,1)
+  const recovered=[]
+  const finished=resumed.service.recoverPendingVisitClips(visitBinding.owner,c=>recovered.push(c),assert.fail)
+  await flushCallbacks();assert.equal(resumed.copies.length,0)
+  resumed.completeWrite();await finished
+  assert.equal(recovered.length,1)
+  assert.equal(recovered[0].activeDurationEstimateMs,300000)
+  assert.equal(recovered[0].captureId,'visit')
+  assert.equal(resumed.storage.size,0)
+  await resumed.service.recoverPendingVisitClips(visitBinding.owner,assert.fail,assert.fail)
+})
+test('a real zero-byte segment is never indexed, deleted or counted after a restart',async()=>{
+  const h=harness('APP-ANDROID'),capture=startVisit(h)
+  h.files.set('/tmp/visit.aac','')
+  h.setTime(310000);h.event('Stop',{tempFilePath:'/tmp/visit.aac'})
+  await new Promise(resolve=>setTimeout(resolve,1800))
+  assert.equal(capture.snapshot().phase,'save-error')
+  assert.equal(capture.snapshot().savedClip,null)
+  assert.equal(h.writes.length,0);assert.equal(h.copies.length,0);assert.equal(h.storage.size,1)
+  h.files.set('/tmp/visit.aac','unrelated recording')
+  const resumed=harness('APP-ANDROID',h.files,h.storage)
+  const warnings=[]
+  await resumed.service.recoverPendingVisitClips(visitBinding.owner,assert.fail,message=>warnings.push(message))
+  assert.equal(warnings.length,1);assert.equal(resumed.files.get('/tmp/visit.aac'),'unrelated recording')
+  assert.equal(resumed.storage.size,1)
+})
+test('a reused temporary path cannot be assigned to an older visit when the original copy failed',async()=>{
+  const h=harness('APP-ANDROID'),capture=startVisit(h)
+  h.files.set('/tmp/reused.aac',new Uint8Array([2,4,6]).buffer)
+  h.setTime(310000);h.event('Stop',{tempFilePath:'/tmp/reused.aac'});await flushCallbacks()
+  h.completeCopy('No space');await flushCallbacks();h.completeWrite('No space');await flushCallbacks()
+  assert.equal(capture.snapshot().phase,'save-error')
+  h.files.set('/tmp/reused.aac',new Uint8Array([2,4,8]).buffer)
+  const resumed=harness('APP-ANDROID',h.files,h.storage)
+  const failures=[]
+  await resumed.service.recoverPendingVisitClips(visitBinding.owner,assert.fail,(_,capture)=>failures.push(capture))
+  assert.deepEqual(failures,['visit'])
+  assert.equal(resumed.storage.size,1);assert.equal(resumed.unlinks.length,0)
+  assert.equal(resumed.copies.length,0);assert.equal(resumed.writes.length,0)
+})
 
 test('Web preview never calls native APIs or reports a successful recording', () => {
   const inaccessible = new Proxy({}, { get() { assert.fail('Web branch accessed a native API') } })

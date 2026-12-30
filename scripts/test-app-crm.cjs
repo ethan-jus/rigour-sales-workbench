@@ -221,6 +221,7 @@ function mediaFixture(storage = new Map(), visit = {}) {
   const intervals = new Map(), delayed = [], starts = [], protection = []; let nextTimer = 0
   let recentPoint = null
   const startErrors = []
+  let recovery=async()=>{}
   const validator = fixture(); validator.session.userId = 'one'
   const clip = { id: 'clip-one', fileName: 'clip-one.aac', createdAt: 1000, savedAt: 62000, activeDurationEstimateMs: 61000, interrupted: false }
   let state = { phase: 'idle', message: '', activeDurationEstimateMs: 0, temporaryPath: '', savedPath: '' }
@@ -248,13 +249,14 @@ function mediaFixture(storage = new Map(), visit = {}) {
     './capture.uts': {
       savedClipPath: c => '/files/' + c.fileName,
       loadSavedClips: success => { loadClips = success },
+      recoverPendingVisitClips: (...args) => recovery(...args),
       createVisitCaptureSession: (callback, binding, maximumDuration) => { onChange = callback; starts.push({ binding, maximumDuration }); return {
         start: () => {
           const code = startErrors.shift() ?? 0
           state = { phase: code ? 'error' : 'recording', message: code ? '录音启动失败' : '', activeDurationEstimateMs: 0, savedPath: '', startErrorCode: code }
           callback(state)
         },
-        snapshot: () => state, stop: () => {}, retrySave: () => {}, dispose: () => {},
+        snapshot: () => state, stop: () => {}, retrySave: () => {protection.push('retrySave')}, dispose: () => {},
       } },
     },
   }
@@ -286,8 +288,9 @@ function mediaFixture(storage = new Map(), visit = {}) {
     recentLocation: value => { recentPoint = value == null ? null : object(value) },
     failedUpload: value => { uploadFails = value }, failedLocation: () => { locationFails = true }, cameras: () => cameras, ruleCalls: () => ruleCalls, locationCalls: () => locationCalls, camera: () => cameraRequest,
     saveRecording: (clipToSave = clip) => { state = { ...state, phase: 'saved', savedPath: '/files/' + clipToSave.fileName }; onChange(state) },
-    recordingEvent: (phase, savedClip = null) => { state = { ...state, phase, savedClip }; onChange(state) },
+    recordingEvent: (phase, savedClip = null, duration = 0) => { state = { ...state, phase, savedClip, activeDurationEstimateMs:duration }; onChange(state) },
     finishIndex: clips => loadClips(clips),
+    restoreClips: fn => {recovery=fn},
   }
 }
 test('recording completed after an account switch stays with its original owner', () => {
@@ -475,6 +478,39 @@ test('automatic recorder uses bounded segments and completion waits for durable 
   assert.equal(completed, true); assert.equal(f.delayed.length, 0)
   assert.equal(f.media.crmEndingVisit('capture'), true)
   assert.equal(f.media.crmMedia('capture').recordings.length, 1)
+})
+test('a failed segment is not counted or replaced on re-entry and only a confirmed save resumes recording',async()=>{
+  const f=mediaFixture()
+  f.media.crmStartRecording('capture',true)
+  f.recordingEvent('recording',null,300000)
+  assert.equal(f.media.crmRecorder.unindexedDurationMs,300000)
+  f.recordingEvent('save-error',null,300000)
+  f.media.crmEnsureAutomaticRecording('capture')
+  assert.equal(f.protection.at(-1),'retrySave')
+  assert.equal(f.media.crmRecorder.unindexedDurationMs,0)
+  assert.equal(f.starts.length,1);assert.equal(f.delayed.length,0)
+  const clip={...f.clip,activeDurationEstimateMs:300000}
+  f.saveRecording(clip);f.finishIndex([clip])
+  assert.equal(f.media.crmMedia('capture').recordings.length,1)
+  assert.equal(f.media.crmRecorder.unindexedDurationMs,0)
+  f.delayed.shift()();assert.equal(f.starts.length,2)
+})
+test('saved segment recovery reconciles the visit timer once and reports missing evidence separately',async()=>{
+  const f=mediaFixture()
+  f.failedUpload(true)
+  f.restoreClips(async(owner,saved,warn)=>{
+    warn('未找到文件','missing')
+    const clip={...f.clip,owner,captureId:'valid'}
+    saved(clip);saved(clip)
+    saved({...clip,owner:'other',captureId:'wrong'})
+  })
+  f.media.startCrmUploadQueue()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(plain(f.media.crmRecorder.unresolvedCaptures),['missing'])
+  assert.equal(f.media.crmMedia('valid').recordings.length,1)
+  assert.ok(f.media.crmRecorder.mediaRevision>0)
+  assert.equal(f.media.crmMedia('missing').recordings.length,0)
+  assert.equal(f.media.crmMedia('wrong').recordings.length,0)
 })
 test('continuous iOS audio queues each native file once while the same microphone carries on and waits for the final close', async () => {
   const f = mediaFixture()

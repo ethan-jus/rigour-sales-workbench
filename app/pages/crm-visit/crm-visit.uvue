@@ -44,6 +44,11 @@
           <view v-if="submitted && syncStatus == 'CONFLICT'" class="cv-error"><text class="cv-error-text">拜访已保存，门店资料有更新，请在客户详情核实</text></view>
           <text v-if="submitted && (syncStatus == 'NONE' || syncStatus == 'PENDING')" class="cv-muted cv-notice">门店信息同步中</text>
           <view v-if="recordingInterrupted" class="cv-error"><text class="cv-error-text">{{ recordingNotice }}</text><button class="cv-text-action" :disabled="busy" @click="resumeRecording">恢复录音</button></view>
+          <view v-if="recordingHere && crmRecorder.phase == 'save-error'" class="cv-error">
+            <text class="cv-error-text">本段录音未保存，暂未计入时长。请保留当前页面并重试。</text>
+            <button class="cv-text-action" :disabled="busy" @click="retryRecording">重试保存</button>
+          </view>
+          <view v-else-if="crmRecorder.unresolvedCaptures.includes(captureId)" class="cv-error"><text class="cv-error-text">本次拜访有录音未能恢复，未计入时长。请保留应用数据并联系管理员。</text></view>
 
           <template v-if="!submitted">
             <text class="cv-muted cv-notice">完成拜访即可延续客户保护；录音时长用于有效拜访核验，不是完成拜访的门槛。</text>
@@ -284,7 +289,7 @@ const pendingRecordingTotal = computed((): number => {
 })
 const recordingStatus = computed((): string => {
   const running = recordingHere.value && recordingActive.value
-  const statusText = userPaused.value ? '已暂停录音' : running ? (crmRecorder.phase == 'recording' ? '录音中' : crmRecorder.phase == 'starting' ? '正在启动录音' : crmRecorder.phase == 'restarting' ? '正在恢复录音' : crmRecorder.phase == 'stopping' || crmRecorder.phase == 'saving' ? '正在保存录音' : '录音待恢复')
+  const statusText = userPaused.value ? '已暂停录音' : running ? (crmRecorder.phase == 'recording' ? '录音中' : crmRecorder.phase == 'starting' ? '正在启动录音' : crmRecorder.phase == 'restarting' ? '正在恢复录音' : crmRecorder.phase == 'stopping' || crmRecorder.phase == 'saving' ? '正在保存录音' : crmRecorder.phase == 'save-error' ? '录音待保存' : '录音待恢复')
     : confirmedRecordingTotal.value + pendingRecordingTotal.value > 0 ? '录音已保存' : '录音未开始'
   const pending = pendingRecordingTotal.value > 0 || recordingEstimated.value
   const total = confirmedRecordingTotal.value + pendingRecordingTotal.value

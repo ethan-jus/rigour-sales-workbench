@@ -62,7 +62,117 @@ function ensureCaptureDirectory(success: () => void, fail: (message: string) => 
     })
   })
 }
+// #ifdef APP-ANDROID || APP-HARMONY
+// 设备回调结束到可读之间可能有短暂延迟。只重试本次回调的同一个文件，不按目录、时间猜测其他录音。
+type PendingSegment = { clip: SavedClip, temporaryPath: string, digest: string, size: number }
+const savingSegments = new Set<string>()
+const pendingPrefix = 'rigour.recording.pending.v1.'
+function segmentPathOptions(path: string): string[] {
+  const paths = [path]
+  if (path.startsWith('file:///')) {
+    const local = path.substring(7)
+    paths.push(local)
+    try { const decoded = decodeURIComponent(local); if (decoded != null && decoded != local) paths.push(decoded!) } catch (_) {}
+  }
+  // #ifdef APP-ANDROID || APP-HARMONY
+  if (path.startsWith('unifile://')) {
+    try { const full = uni.convert2AbsFullPath(path); if (full.length > 0 && full != path) paths.push(full) } catch (_) {}
+  }
+  // #endif
+  return paths
+}
+type AudioFile = { path: string, size: number, digest: string }
+async function readableAudio(path: string): Promise<AudioFile | null> {
+  const fs = uni.getFileSystemManager()
+  for (const candidate of segmentPathOptions(path)) {
+    const file = await new Promise<AudioFile | null>((resolve) => {
+      fs.getFileInfo({ filePath: candidate, digestAlgorithm: 'sha256',
+        success: (info) => {
+          if (info.size > 0 && info.digest.length > 0) resolve({ path: candidate, size: info.size, digest: info.digest } as AudioFile)
+          else resolve(null)
+        }, fail: (_) => resolve(null) })
+    })
+    if (file != null) return file
+  }
+  return null
+}
+function matchesSegment(file: AudioFile | null, pending: PendingSegment): boolean {
+  return file != null && file!.size == pending.size && file!.digest == pending.digest
+}
+function rememberSegment(pending: PendingSegment): void {
+  try { uni.setStorageSync(pendingPrefix + pending.clip.id, JSON.stringify(pending)) } catch (_) {}
+}
+async function copySegment(source: AudioFile, destination: string): Promise<void> {
+  const fs = uni.getFileSystemManager()
+  const copied = await new Promise<boolean>((resolve) => fs.copyFile({
+    srcPath: source.path, destPath: destination, success: () => resolve(true), fail: (_) => resolve(false)
+  }))
+  if (copied) return
+  // 有的录音临时 URI 能读但不支持直接复制。五分钟 AAC 正常约 1.8 MB，限制内存回退范围。
+  if (source.size > 8 * 1024 * 1024) throw new Error('录音复制失败，请检查设备剩余空间')
+  const bytes = await new Promise<ArrayBuffer>((resolve, reject) => fs.readFile({
+    filePath: source.path, success: (r) => resolve(r.data as ArrayBuffer), fail: (_) => reject(new Error('录音临时文件暂不可读'))
+  }))
+  if (bytes.byteLength != source.size) throw new Error('录音文件尚未写入完整')
+  await new Promise<void>((resolve, reject) => fs.writeFile({
+    filePath: destination, data: bytes, success: () => resolve(), fail: (_) => reject(new Error('无法写入录音，请检查设备剩余空间'))
+  }))
+}
+async function persistSegment(pending: PendingSegment, restoring: boolean): Promise<void> {
+  const clip = pending.clip
+  const destination = savedClipPath(clip)
+  if (savingSegments.has(clip.id)) throw new Error('录音仍在保存')
+  savingSegments.add(clip.id)
+  try {
+    if (!restoring) rememberSegment(pending)
+    if (restoring && pending.digest.length == 0) throw new Error('上一段录音未取得可核对的文件，保留待检查')
+    await new Promise<void>((resolve, reject) => ensureCaptureDirectory(() => resolve(), (message: string) => reject(new Error(message))))
+    const existing = await readableAudio(destination)
+    if (!matchesSegment(existing, pending)) {
+      let source = await readableAudio(pending.temporaryPath)
+      for (const delay of [150, 450, 1000]) {
+        if (source != null) break
+        await new Promise<void>((resolve) => { setTimeout(() => resolve(), delay) })
+        source = await readableAudio(pending.temporaryPath)
+      }
+      if (source == null) throw new Error('未找到可读取的录音文件，本段尚未保存')
+      if (pending.digest.length > 0 && !matchesSegment(source, pending)) throw new Error('录音临时文件已变化，未覆盖原文件')
+      pending.digest = source!.digest; pending.size = source!.size
+      rememberSegment(pending)
+      if (existing != null && !matchesSegment(existing, pending)) throw new Error('录音文件内容不一致，原文件已保留')
+      if (existing == null) await copySegment(source!, destination)
+      if (!matchesSegment(await readableAudio(destination), pending)) throw new Error('录音文件写入不完整，原文件已保留')
+    }
+    const fs = uni.getFileSystemManager()
+    await new Promise<void>((resolve, reject) => fs.writeFile({
+      filePath: captureDirectory() + '/' + clip.id + '.json', data: JSON.stringify(clip), encoding: 'utf-8',
+      success: () => resolve(), fail: (_) => reject(new Error('录音已复制，索引保存失败'))
+    }))
+    try { uni.removeStorageSync(pendingPrefix + clip.id) } catch (_) {}
+  } finally { savingSegments.delete(clip.id) }
+}
 // #endif
+// #endif
+
+export async function recoverPendingVisitClips(owner: string, saved: (clip: SavedClip) => void, warn: (message: string, capture: string) => void): Promise<void> {
+  // #ifdef APP-ANDROID || APP-HARMONY
+  if (owner.length == 0) return
+  const keys = uni.getStorageInfoSync().keys.filter((key: string): boolean => key.startsWith(pendingPrefix) && !key.endsWith('__TYPE'))
+  for (const key of keys) {
+    let capture = ''
+    try {
+      const pending = JSON.parse<PendingSegment>(uni.getStorageSync(key) as string)
+      if (pending == null || pending!.clip.owner != owner) continue
+      const clip = pending!.clip
+      capture = clip.captureId ?? ''
+      if (!/^\d+-\d+$/.test(clip.id) || clip.fileName != clip.id + '.aac' || key != pendingPrefix + clip.id ||
+          capture.length == 0 || savingSegments.has(clip.id)) continue
+      await persistSegment(pending!, true)
+      saved(clip)
+    } catch (_) { warn('有一段本机录音尚未确认保存，请保留应用数据并检查录音', capture) }
+  }
+  // #endif
+}
 
 export function savedClipPath(clip: SavedClip): string {
   // #ifdef APP
@@ -212,6 +322,9 @@ export function createCaptureSession(onChange: (state: CaptureState) => void, bi
   let createdAt = 0
   let stoppedAt = 0
   let fileId = ''
+  // #ifdef APP-ANDROID || APP-HARMONY
+  let pendingSegment: PendingSegment | null = null
+  // #endif
   let interrupted = false
   const collectTime = (): void => {
     if (activeSince > 0) { activeMs += Math.max(0, Date.now() - activeSince); activeSince = 0 }
@@ -246,6 +359,20 @@ export function createCaptureSession(onChange: (state: CaptureState) => void, bi
     }
     const fileName = fileId + '.aac'
     const destination = captureDirectory() + '/' + fileName
+    // #ifdef APP-ANDROID || APP-HARMONY
+    if (binding != null && minimumDurationMs == 0) {
+      if (pendingSegment == null) {
+        const clip = { id: fileId, fileName: fileName, createdAt: createdAt, savedAt: stoppedAt, clockOffsetMs: binding!.clockOffsetMs ?? null,
+          activeDurationEstimateMs: activeMs, interrupted: interrupted, owner: binding!.owner, captureId: binding!.captureId, shortDiscardEnabled: false } as SavedClip
+        pendingSegment = { clip: clip, temporaryPath: temporaryPath, digest: '', size: 0 } as PendingSegment
+      }
+      const segment = pendingSegment!
+      persistSegment(segment, false).then(() => {
+        savedClip = segment.clip; savedPath = destination; temporaryPath = ''; phase = 'saved'; message = '录音已保存到本机'; emit()
+      }).catch((e) => saveFailure(e instanceof Error ? e.message : '本段录音尚未保存'))
+      return
+    }
+    // #endif
     ensureCaptureDirectory(() => fs.copyFile({
       srcPath: temporaryPath, destPath: destination,
       success: () => {
@@ -295,6 +422,7 @@ export function createCaptureSession(onChange: (state: CaptureState) => void, bi
     manager.onStop((result) => {
       if (nativeCaptureOwner != sessionId) return
       stoppedAt = Date.now(); collectTime(); temporaryPath = result.tempFilePath
+      if (binding != null && maximumDurationMs > 0) activeMs = Math.min(maximumDurationMs, activeMs)
       // #ifdef APP-IOS
       if (!persist && temporaryPath.length > 0) activeMs = voiceSampleDurationMs(temporaryPath)
       // #endif
@@ -319,6 +447,9 @@ export function createCaptureSession(onChange: (state: CaptureState) => void, bi
       }
       nativeCaptureOwner = sessionId
       nativeStarted = false; startErrorCode = 0; savedClip = null; systemInterrupted = false
+      // #ifdef APP-ANDROID || APP-HARMONY
+      pendingSegment = null
+      // #endif
       createdAt = Date.now(); fileId = createdAt.toString() + '-' + Math.floor(Math.random() * 1000000).toString()
       activeMs = 0; activeSince = 0; interrupted = false; savedPath = ''; temporaryPath = ''; discardedClip = null
       phase = 'starting'; message = '正在请求麦克风并启动录音'; emit()
