@@ -53,7 +53,11 @@ function fixture(storage=new Map(), platform="APP-ANDROID", io={}) {
    savedWorkday:()=>'', armWorkday:(_raw,point,pulse,ended)=>{iosLease=_raw;starts++;nativeTick=pulse;errorListener=()=>ended('LOCATION')
      listener=(p)=>{const id='apple-'+(++rowId);rows.push({id,lon:p.longitude,lat:p.latitude,accuracy:p.accuracy,at:p.observedAt,speed:p.motion===1?2:p.motion===0?0:-1,uncertainty:p.motion===-1?-1:0});point()}},
    disarmWorkday:()=>{listener=null;nativeTick=null}, beginWorkdayWrite:()=>1,endWorkdayWrite:()=>{},pendingWorkdayLeases:()=>JSON.stringify(iosLease&&rows.length?[iosLease]:[]),workdayRows:()=>JSON.stringify(rows),acknowledgeWorkdayRow:(_s,_d,id)=>{rows=rows.filter(r=>r.id!==id);return true},
-   sendWorkdayBatch:async(url,key,token,raw,done)=>{try{const r=await modules['./crm.uts'].crmCall(url.slice(url.indexOf('/sales/')),'POST',JSON.parse(raw));done(200,JSON.stringify({code:'OK',data:r.data}))}catch(error){if(error.message==='定位点不在原作业时段内')done(400,JSON.stringify({code:'BAD_REQUEST',message:error.message}));else done(0,'')}}
+   sendWorkdayBatch:async(url,key,token,raw,done)=>{try{const r=await modules['./crm.uts'].crmCall(url.slice(url.indexOf('/sales/')),'POST',JSON.parse(raw));done(200,JSON.stringify({code:'OK',data:r.data}))}catch(error){
+     if(error.status)done(error.status,JSON.stringify({code:error.code,message:error.message}))
+     else if(error.message==='定位点不在原作业时段内')done(400,JSON.stringify({code:'BAD_REQUEST',message:error.message}))
+     else done(0,'')
+   }}
  }
  const context={UTSAndroid:{getAppContext:()=>({})},console:{log:()=>{},warn:()=>{}},exports:{},require:n=>modules[n],uni,Date:Clock,Promise,Error,Number,JSON:{...JSON,parse:JSON.parse,stringify:JSON.stringify,parseObject:s=>wrap(JSON.parse(s)),parseArray:s=>wrap(JSON.parse(s))},setInterval:f=>(tick=f,1),encodeURIComponent}
  const queueContext={...context,exports:{}}
@@ -126,6 +130,142 @@ test('known offline fixes persist before any upload, and reconnect drains them a
  assert.equal(f.writes[0].b.idempotencyKey,saved.id)
  assert.deepEqual(f.writes[0].b.points.map(p=>[p.deviceEventId,p.clientOccurredAt]),saved.points.map(p=>[p.id,p.observedAt]))
  assert.equal(f.api.trackSync.pendingPoints,0)
+})
+
+function queuedTrack(id,day,session) {
+ const point={id:id+'-fix',longitude:116,latitude:40,accuracy:8,observedAt:'2026-11-12T01:59:00.000Z',source:'APP_GPS',routePath:[]}
+ return {id,day,session,expiresAt:Date.parse('2026-11-12T03:00:00Z'),sealed:true,serverClock:true,points:[point],normalized:[]}
+}
+const deadlineResponse=(status=400,code='BAD_REQUEST',message='已超过原定位会话补传期限')=>Object.assign(new Error(message),{status,code})
+const ackTrack=()=>({data:{workDayId:'day',acceptedCount:1,duplicateCount:0,rejectedCount:0}})
+
+for(const platform of ['APP-ANDROID','APP-IOS'])test(platform+' 过期批次只发一次，保留本机原件，同轮上传新工作日，切网和重启后不再重试',async()=>{
+ const old=queuedTrack('expired','yesterday','previous')
+ const current=queuedTrack('current','day','first')
+ const storage=new Map([['one|track:queue',{batches:[old,current]}]])
+ const sent=[]
+ const io={call:async(p,m,body)=>{
+   sent.push(body.idempotencyKey)
+   if(body.idempotencyKey===old.id)throw deadlineResponse()
+   return ackTrack()
+ }}
+ const a=fixture(storage,platform,io)
+ await a.api.openTrackQueue('one');await drain()
+ assert.deepEqual(sent,['expired','current'])
+ assert.equal(a.api.trackSync.pendingPoints,0)
+ assert.equal(a.api.localTrackCounts('yesterday').expired,1)
+ assert.equal(a.api.localTrackCounts('day').expired,0)
+ assert.equal(a.api.localTrackPoints('yesterday').length,0)
+ assert.equal(pending(storage).length,1)
+ const saved=pending(storage)[0]
+ assert.deepEqual(saved.points,old.points)
+ assert.equal(saved.expiresAt,old.expiresAt)
+ assert.equal(saved.serverExpired,true)
+ assert.equal(a.diagnostics.filter(d=>d.reason==='DEADLINE_EXPIRED').length,1)
+ assert.equal(a.diagnostics.some(d=>d.operationId===old.id&&d.stage==='SUCCEEDED'),false)
+ a.api.setTrackNetworkAvailable(false);a.api.setTrackNetworkAvailable(true);await drain()
+ a.advance(120000);a.api.flushTrackQueue();await drain();a.api.resetTrackQueue()
+ const b=fixture(storage,platform,io)
+ await b.api.openTrackQueue('one');await drain()
+ assert.deepEqual(sent,['expired','current'])
+ assert.equal(b.diagnostics.some(d=>d.reason==='DEADLINE_EXPIRED'),false)
+ assert.equal(b.api.localTrackCounts('yesterday').expired,1)
+ assert.equal(b.api.trackSync.pendingPoints,0)
+ b.session.userId='two'
+ assert.equal(b.api.localTrackCounts('yesterday').expired,0)
+})
+
+test('仅服务端明确的补传过期停止重试，普通 400、503 和网络中断均用原编号重传',async()=>{
+ for(const error of [deadlineResponse(400,'SALES_LOCATION_INVALID'),deadlineResponse(400,'BAD_REQUEST','定位批次不能为空'),deadlineResponse(503),new Error('offline')]){
+  const batch=queuedTrack('pending','day','first'),storage=new Map([['one|track:queue',{batches:[batch]}]])
+  const sent=[]
+  const a=fixture(storage,'APP-ANDROID',{call:async(p,m,body)=>{
+    sent.push(body.idempotencyKey)
+    if(sent.length===1)throw error
+    return ackTrack()
+  }})
+  await a.api.openTrackQueue('one');await drain()
+  assert.equal(a.api.trackSync.pendingPoints,1)
+  assert.notEqual(pending(storage)[0].serverExpired,true)
+  a.advance(31000);a.api.flushTrackQueue();await drain()
+  assert.deepEqual(sent,['pending','pending'])
+  assert.equal(pending(storage).length,0)
+ }
+})
+
+test('同一工作日重开后，旧时段过期不影响新时段和可回查的旧回执',async()=>{
+ const storage=new Map([['one|track:queue',{batches:[
+   queuedTrack('old','day','closed-session'),queuedTrack('lost-receipt','day','closed-session'),queuedTrack('new','day','first')
+ ]}]])
+ const sent=[]
+ const a=fixture(storage,'APP-ANDROID',{call:async(p,m,body)=>{
+   sent.push(body.idempotencyKey)
+   if(body.idempotencyKey==='old')throw deadlineResponse()
+   if(body.idempotencyKey==='lost-receipt')return {data:{workDayId:'day',acceptedCount:0,duplicateCount:1,rejectedCount:0}}
+   return ackTrack()
+ }})
+ await a.api.openTrackQueue('one');await drain()
+ assert.deepEqual(sent,['old','lost-receipt','new'])
+ assert.deepEqual(pending(storage).map(b=>b.id),['old'])
+ assert.equal(a.api.localTrackCounts('day').pending,0)
+ assert.equal(a.api.localTrackCounts('day').expired,1)
+ assert.equal(a.api.localTrackPoints('day').length,2)
+ a.permissions.delete('sales:track:own:read')
+ assert.equal(a.api.localTrackCounts('day').expired,0)
+})
+
+test('存储故障不删除旧轨迹，过期标记重启时可安全补写',async()=>{
+ const old=queuedTrack('old','day','closed-session')
+ const storage=new Map([['one|track:queue',{batches:[old,queuedTrack('new','day','first')]}]])
+ let fail=true
+ const sent=[]
+ const io={storage:{writeFieldValue:async(s,k,v)=>{
+   if(fail&&v.serverExpired)throw Error('disk full')
+   storage.set(s+'|'+k,JSON.parse(JSON.stringify(v)))
+ }},call:async(p,m,body)=>{
+   sent.push(body.idempotencyKey)
+   if(body.idempotencyKey==='old')throw deadlineResponse()
+   return ackTrack()
+ }}
+ const a=fixture(storage,'APP-IOS',io)
+ await a.api.openTrackQueue('one');await drain()
+ assert.deepEqual(sent,['old','new'])
+ assert.deepEqual(pending(storage)[0].points,old.points)
+ assert.ok(a.diagnostics.some(d=>d.reason==='STORAGE_FAILED'))
+ a.api.setTrackNetworkAvailable(true);await drain();a.api.resetTrackQueue()
+ fail=false
+ const b=fixture(storage,'APP-IOS',io)
+ await b.api.openTrackQueue('one');await drain()
+ assert.deepEqual(sent,['old','new','old'])
+ assert.equal(pending(storage)[0].serverExpired,true)
+})
+
+test('切换账号后收到的过期拒绝不会写回另一账号或改变其状态',async()=>{
+ const old=queuedTrack('old','day','first')
+ const storage=new Map([['one|track:queue',{batches:[old]}]])
+ let reject
+ const a=fixture(storage,'APP-ANDROID',{call:()=>new Promise((_,fail)=>{reject=fail})})
+ await a.api.openTrackQueue('one');await drain()
+ a.session.userId='two';a.api.resetTrackQueue()
+ await a.api.openTrackQueue('two');await drain()
+ reject(deadlineResponse());await drain()
+ assert.equal(pending(storage)[0].serverExpired,false)
+ assert.equal(pending(storage,'two').length,0)
+ assert.equal(a.api.trackSync.expiredPoints,0)
+ assert.equal(a.diagnostics.some(d=>d.reason==='DEADLINE_EXPIRED'),false)
+})
+
+test('本机已过期的轨迹留存且不上传，不占当天待传数与本机预估里程',async()=>{
+ const old=queuedTrack('old','previous','first')
+ old.expiresAt=Date.parse('2026-11-12T01:59:59Z')
+ const storage=new Map([['one|track:queue',{batches:[old]}]])
+ const a=fixture(storage)
+ await a.api.openTrackQueue('one');await drain()
+ assert.equal(a.writes.length,0)
+ assert.equal(a.api.localTrackCounts('previous').expired,1)
+ assert.equal(a.api.localTrackPoints('previous').length,0)
+ assert.equal(a.api.trackSync.pendingPoints,0)
+ assert.equal(pending(storage).length,1)
 })
 
 test('upgrading a sealed queue retries the previously submitted body with the same event IDs',async()=>{

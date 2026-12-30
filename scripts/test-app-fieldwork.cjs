@@ -66,7 +66,7 @@ function pageFixture(t, readCases = async () => [], platform = 'android') {
   class ClockDate extends Date { static now() { return clock } }
   const trackResult = { points: [], events: [], distance: '1.3', lines: [], markers: [], segments: [], pointCount: 0, lastPointAt: 0, rejected: 0, dwellMinutes: 0, dwellIncomplete: false, gaps: 0, available: true }
   const cached = { businessDate:'2026-11-13', sampleIntervalSeconds:5, maximumAccuracyMeters:50 }
-  const local = reactive({ uploadRevision:0, uploadedDayId:'', pendingPoints:0, message:'', points:[] })
+  const local = reactive({ uploadRevision:0, uploadedDayId:'', pendingPoints:0, message:'', points:[], expired:{} })
   const capture = reactive({waitingForFix:false,message:''})
   t.after(() => { hooks.unload?.(); scope.stop() })
   const owner = () => session.authenticated ? session.userId + ':' + session.permissions.join(',') : ''
@@ -81,7 +81,8 @@ function pageFixture(t, readCases = async () => [], platform = 'android') {
     '../../services/fieldwork-review.uts': { readOwnFieldCases: readCases, fieldCaseStatus: value => value },
     '../../services/fieldwork.uts': { ...fieldwork, readFieldTrack: async () => ({...trackResult,events:trackResult.events.map(e=>({...e}))}) },
     '../../services/field-tracking.uts': { fieldTracking:capture },
-    '../../services/field-track-queue.uts': { trackSync:local, localTrackPoints:id=>local.points.filter(p=>p.day===id) },
+    '../../services/field-track-queue.uts': { trackSync:local, localTrackPoints:id=>local.points.filter(p=>p.day===id),
+      localTrackCounts:id=>({pending:id==='today'?local.pendingPoints:0,expired:local.expired[id]??0}) },
     '../../services/visit-workbench.uts': {},
   }
   const context = {
@@ -574,6 +575,9 @@ test('fieldwork distinguishes weak location from pending uploads and keeps live 
   assert.match(f.view.routeNotice.value,/等待精确定位.*3 个点，待同步/)
   f.capture.waitingForFix=false
   assert.equal(f.view.routeNotice.value,'已保存 3 个点，待同步')
+  f.local.expired.previous=2
+  assert.doesNotMatch(f.view.routeNotice.value,/过补传时限/)
   f.view.day.value={id:'previous',date:'2026-11-12',status:'FINISHED'}
+  assert.equal(f.view.routeNotice.value,'2 个轨迹点已过补传时限，原记录已保留在本机')
   assert.doesNotMatch(f.view.routeNotice.value,/待同步|等待精确定位/)
 })

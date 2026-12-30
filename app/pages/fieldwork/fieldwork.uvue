@@ -72,7 +72,7 @@ import { crmToday, crmOwner, crmMessage } from '../../services/crm.uts'
 import { attendance, refreshAttendance, readWorkDay, WorkDay, workDurationLabel, attendanceClock } from '../../services/attendance.uts'
 import { readFieldTrack, readPunchAddresses, fieldTrackPreview, FieldPreview, FieldTrack, FieldEvent, FieldAction, FieldLine, FieldMarker, FieldPoint } from '../../services/fieldwork.uts'
 import { fieldTracking } from '../../services/field-tracking.uts'
-import { trackSync, localTrackPoints } from '../../services/field-track-queue.uts'
+import { trackSync, localTrackPoints, localTrackCounts } from '../../services/field-track-queue.uts'
 import { loadVisitBoard, parseVisitBoardRow, openVisitBoardRow } from '../../services/visit-workbench.uts'
 type CaseRow = { id: string, title: string, statusLabel: string }
 const cases = ref<CaseRow[]>([]); const caseError = ref('')
@@ -135,14 +135,16 @@ const visitCount = computed((): number => events.value.filter((event: FieldEvent
 const dwell = computed((): string => track.value?.dwellIncomplete == true ? '部分待确认' : (track.value?.dwellMinutes ?? 0).toString())
 const routeNotice = computed((): string => {
   const current = day.value
+  const counts = localTrackCounts(current?.id ?? '')
+  const notices = [] as string[]
   if (current != null && current.id == attendance.day?.id && current.status == 'ACTIVE' && hasPermission('sales:track:own:read')) {
-    const notices = [] as string[]
     if (fieldTracking.message.length > 0) notices.push(fieldTracking.message)
     else if (fieldTracking.waitingForFix) notices.push('正在等待精确定位')
-    if (trackSync.message.length > 0) notices.push(trackSync.message == '轨迹待同步' ? '已保存 ' + trackSync.pendingPoints.toString() + ' 个点，待同步' : trackSync.message)
-    if (notices.length > 0) return notices.join(' · ')
   }
-  if (preview.value.lines.length > 0) return trackSync.pendingPoints > 0 ? '本机轨迹 · 待同步' : '本机轨迹 · 正在更新'
+  if (counts.pending > 0 && trackSync.message == '轨迹待同步') notices.push('已保存 ' + counts.pending.toString() + ' 个点，待同步')
+  if (counts.expired > 0) notices.push(counts.expired.toString() + ' 个轨迹点已过补传时限，原记录已保留在本机')
+  if (notices.length > 0) return notices.join(' · ')
+  if (preview.value.lines.length > 0) return counts.pending > 0 ? '本机轨迹 · 待同步' : '本机轨迹 · 正在更新'
   if (loading.value || day.value == null || track.value == null) return ''
   if (!distanceAvailable.value) return track.value!.pointCount == 0 ? '当天尚未记录行程' : '有效定位不足，尚未形成轨迹'
   if (track.value!.distanceMeters > 0 && !lines.value.some((line: FieldLine): boolean => line.dotted != true && line.points.length > 1)) return '已记录里程，当前缺少可绘制的连续定位点'
