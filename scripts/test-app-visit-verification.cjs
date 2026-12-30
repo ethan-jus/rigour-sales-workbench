@@ -2,10 +2,12 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const flush=()=>new Promise(setImmediate)
 function fixture(page='visit-appeal'){
  const hooks={},requests=[],navigation=[];let owner='tenant:user',value={state:'FAILED',label:'核验未通过',reason:'录音不足',revision:4,canAppeal:true,appeals:[]},readError=null,recordingError=null
- const modules={'../../services/crm.uts':{crmOwner:()=>owner,crmMessage:e=>e.message},'../../services/visit-verification.uts':{readVisitRecordingCheck:async()=>{if(recordingError)throw recordingError;return {duration:'11:35',required:'10:00',detail:'静音 11:35'}},readVisitVerification:async()=>{if(readError)throw readError;return value},appealVisit:(...args)=>new Promise((resolve,reject)=>requests.push({args,resolve,reject}))}}
+ const presentation={exports:{},require:()=>({})}
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/services/visit-verification.uts','utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,presentation)
+ const modules={'../../services/crm.uts':{crmOwner:()=>owner,crmMessage:e=>e.message},'../../services/visit-verification.uts':{...presentation.exports,readVisitRecordingCheck:async()=>{if(recordingError)throw recordingError;return {duration:'11:35',required:'10:00',detail:'静音 11:35'}},readVisitVerification:async()=>{if(readError)throw readError;return value},appealVisit:(...args)=>new Promise((resolve,reject)=>requests.push({args,resolve,reject}))}}
  const ctx={exports:{},require:n=>modules[n],ref:value=>({value}),computed:f=>({get value(){return f()}}),onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,setTimeout:(f)=>{hooks.refresh=f;return 1},clearTimeout:()=>{hooks.refresh=null},onUnload:f=>hooks.unload=f,Promise,Error,encodeURIComponent,uni:{navigateTo:q=>navigation.push(q.url),navigateBack:()=>navigation.push('back'),showToast:()=>{}}}
  const source=fs.readFileSync(`app/pages/${page}/${page}.uvue`,'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
- const exposed=page==='visit-appeal'?'result,reason,reasonError,error,busy,submit,evidence,load':'result,error,recording,recordingError,openAppeal,load'
+ const exposed=page==='visit-appeal'?'result,reason,reasonError,error,busy,submit,evidence,load':'result,error,recording,recordingError,openAppeal,load,statusIcon,statusClass'
  vm.runInNewContext(ts.transpileModule(source+`\nexports.api={${exposed}}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,ctx)
  return {api:ctx.exports.api,hooks,requests,navigation,setResult:v=>value=v,setReadError:v=>readError=v,setRecordingError:v=>recordingError=v,switchOwner:()=>owner='tenant:other',async enter(){hooks.load({store:'store',visit:'visit',capture:'capture',name:'示例门店'});hooks.show();await flush()}}
 }
@@ -38,4 +40,41 @@ test('the recording summary exposes its own failure while an eligible sales appe
  f.setRecordingError(Error('网络超时'));await f.api.load()
  assert.equal(f.api.recording.value,null);assert.match(f.api.recordingError.value,/录音时长/);assert.equal(f.api.error.value,'')
  f.api.openAppeal();assert.match(f.navigation[0],/visit-appeal/)
+})
+
+test('system review refreshes to the actual verdict and stops polling on completion or hide',async()=>{
+ const f=fixture('visit-verification')
+ f.setResult({state:'PROCESSING',canAppeal:false,appeals:[]})
+ await f.enter()
+ assert.match(f.api.statusIcon.value,/review-clock/)
+ assert.equal(typeof f.hooks.refresh,'function')
+ f.setResult({state:'PASSED',canAppeal:false,appeals:[]})
+ f.hooks.refresh();await flush()
+ assert.match(f.api.statusIcon.value,/verified/)
+ assert.equal(f.hooks.refresh,null)
+ f.setResult({state:'FAILED',canAppeal:true,appeals:[]})
+ await f.api.load();assert.match(f.api.statusClass.value,/attention/)
+ f.setResult({state:'PROCESSING',canAppeal:false,appeals:[]})
+ await f.api.load();f.hooks.hide();assert.equal(f.hooks.refresh,null)
+})
+
+test('stale review refreshes cannot read evidence after hide, replacement, or login change',async()=>{
+ const f=fixture('visit-verification')
+ f.setResult({state:'PROCESSING',canAppeal:false,appeals:[]})
+ await f.enter()
+ const previous=f.hooks.refresh
+ f.setResult({state:'PASSED',canAppeal:false,appeals:[]})
+ await f.api.load()
+ f.setResult({state:'ERROR',canAppeal:true,appeals:[]})
+ previous();await flush()
+ assert.equal(f.api.result.value.state,'PASSED')
+ f.hooks.hide();await f.api.load()
+ assert.equal(f.api.result.value.state,'PASSED')
+ f.hooks.show();await flush()
+ assert.equal(f.api.result.value.state,'ERROR')
+ f.switchOwner(); f.api.openAppeal()
+ assert.equal(f.navigation.length,0)
+ f.setResult({state:'FAILED',canAppeal:true,appeals:[]})
+ await f.api.load()
+ assert.equal(f.api.result.value.state,'ERROR')
 })

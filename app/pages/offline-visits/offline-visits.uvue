@@ -2,7 +2,7 @@
   <scroll-view class="sw-page" direction="vertical">
     <view class="offline-body">
       <text class="offline-title">本机拜访</text>
-      <text class="offline-hint">请在签到时段内完成拜访，7 天内联网自动同步。同步前请保留本机数据，后台会复核现场材料。</text>
+      <text class="offline-hint">请在签到时段内完成拜访，7 天内联网自动同步。同步前请保留本机数据，上传后由系统自动审核。</text>
       <view v-for="v in visits" :key="v.capture" class="offline-row">
         <text class="offline-name">{{ v.kit.name }}</text>
         <text class="offline-hint">{{ v.ended == 0 ? '进行中' : v.lastError ?? (v.message.length > 0 ? v.message : '已保存，等待联网同步') }}</text>

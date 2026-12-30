@@ -378,7 +378,7 @@ async function visit(): Promise<void> {
         if (!current()) return
         const message = crmMessage(e); visitPhase.value = ''
         if (kitReady.value && !activeVisit.value && (fixTimedOut || lowAccuracy || message.includes('定位不稳定') || message.includes('网络') || message.includes('连接') || message.includes('无法获取定位'))) {
-          const proceed = await new Promise<boolean>((resolve) => { uni.showModal({ title: message.includes('定位不稳定') ? '定位不稳定' : '定位或网络不可用', content:'可离线录音、拍照并完成拜访。联网后自动提交复核。',confirmText:'离线拜访',cancelText:'返回',success:(r) => resolve(r.confirm),fail:(_) => resolve(false) }) })
+          const proceed = await new Promise<boolean>((resolve) => { uni.showModal({ title: message.includes('定位不稳定') ? '定位不稳定' : '定位或网络不可用', content:'可离线录音、拍照并完成拜访。联网同步后由系统自动审核。',confirmText:'离线拜访',cancelText:'返回',success:(r) => resolve(r.confirm),fail:(_) => resolve(false) }) })
           if (proceed && current()) { busy.value = false; await offlineEntry() }
           return
         }
