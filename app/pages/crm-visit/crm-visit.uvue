@@ -717,8 +717,6 @@ function resumeRecording(): void { try { crmResumeAutomaticRecording(captureId.v
 function startRecording(): void { try { crmStartRecording(captureId.value) } catch (e) { error.value = crmMessage(e) } }
 function stopRecording(): void { crmStopRecording() }
 function retryRecording(): void { crmRetryRecording(); refreshMedia() }
-function retainAndContinue(): Promise<void> { return confirmRetention(true) }
-function retainOnly(): Promise<void> { return confirmRetention(false) }
 async function confirmRetention(resume: boolean): Promise<void> {
   const available = (): boolean => resume ? canRetainMissing.value : canRetainOnly.value
   if (!pageVisible || busy.value || !available()) return
@@ -738,6 +736,8 @@ async function confirmRetention(resume: boolean): Promise<void> {
   } catch (e) { if (pageVisible && account == crmOwner() && version == generation) error.value = crmMessage(e) }
   finally { busy.value = false }
 }
+function retainAndContinue(): Promise<void> { return confirmRetention(true) }
+function retainOnly(): Promise<void> { return confirmRetention(false) }
 async function upload(): Promise<void> {
   if (busy.value || crmUploadState.busy || offlineMode.value || !pageVisible || owner != crmOwner() || cancelled.value) return
   const version = generation; const account = crmOwner(); const capture = captureId.value
