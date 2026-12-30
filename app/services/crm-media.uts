@@ -206,6 +206,23 @@ export async function crmRemovePhoto(capture: string, photoId: string): Promise<
     }
   })
 }
+function rejectionMessage(message: string): string {
+  if (message.includes('完整有效的AAC')) return '录音文件未通过音频校验'
+  return message.length > 0 ? message : '录音上传被拒绝'
+}
+function rejectedAudio(media: CrmMedia): CrmAudio[] {
+  return media.recordings.filter((audio: CrmAudio): boolean => !audio.uploaded && audio.rejected == true && audio.captureSource != 'FILE_IMPORT')
+}
+function rejectedAudioOnly(media: CrmMedia): boolean {
+  return rejectedAudio(media).length > 0 &&
+    !media.recordings.some((a: CrmAudio): boolean => !a.uploaded && a.rejected != true && a.captureSource != 'FILE_IMPORT') &&
+    !media.photos.some((p: CrmPhoto): boolean => p.withdrawPending == true || crmPhotoPending(p))
+}
+function rejectionNotice(media: CrmMedia): string {
+  const rejected = rejectedAudio(media)
+  if (rejected.length == 0) return ''
+  return rejected.length.toString() + ' 段录音已暂停自动重传。' + rejectionMessage(rejected[0].recordingIssue ?? '') + '。请保留本机文件，核实后手动重试。'
+}
 async function uploadRecording(capture: string, audio: CrmAudio, owner: string, revision: string): Promise<void> {
   const clip = audio.clip
   const source = audio.captureSource ?? 'APP_RECORDER'
@@ -216,18 +233,34 @@ async function uploadRecording(capture: string, audio: CrmAudio, owner: string, 
   if (audio.discarded == true) {
     await discardConfirmedShortFile(clip)
   } else {
-    let invalidTime = false; let rejected = false
-    const send = (offset: number): Promise<UTSJSONObject> => uploadFieldFile('/sales/me/visits/' + remoteCapture(capture) + '/recordings/clips', savedClipPath(clip), {
-      clientClipId: clip.id, captureSource: source, recordedFrom: new Date(clip.createdAt + offset).toISOString(), recordedTo: new Date(clip.savedAt + offset).toISOString()
-    } as UTSJSONObject, false, false, (status: number, code: string) => { rejected = status == 400 || status == 413 || status == 422; invalidTime = status == 400 && code == 'SALES_RECORDING_INVALID' })
+    let invalidTime = false
+    // 首次发送和旧片段纠时后的重发都要记录最终响应。只拦截被明确拒绝的这一段。
+    const send = async (offset: number): Promise<UTSJSONObject> => {
+      let rejected = false
+      try {
+        return await uploadFieldFile('/sales/me/visits/' + remoteCapture(capture) + '/recordings/clips', savedClipPath(clip), {
+          clientClipId: clip.id, captureSource: source, recordedFrom: new Date(clip.createdAt + offset).toISOString(), recordedTo: new Date(clip.savedAt + offset).toISOString()
+        } as UTSJSONObject, false, false, (status: number, code: string) => {
+          rejected = status == 400 || status == 413 || status == 422
+          invalidTime = status == 400 && code == 'SALES_RECORDING_INVALID'
+        })
+      } catch (e) {
+        if (owner == crmMediaOwner() && revision == crmOwner() && (rejected || audio.rejected == true)) {
+          const current = readMedia(owner,capture)
+          const failed = current.recordings.find((item: CrmAudio): boolean => item.clip.id == clip.id)
+          if (failed != null && !failed.uploaded) {
+            failed.rejected = rejected
+            failed.recordingIssue = rejected ? rejectionMessage(e instanceof Error ? e.message : '') : ''
+            saveMedia(owner,capture,current)
+            crmRecorder.mediaRevision++
+          }
+        }
+        throw e
+      }
+    }
     let receipt: UTSJSONObject
     try { receipt = await send(clip.clockOffsetMs ?? 0) }
     catch (e) {
-      if (rejected && owner == crmMediaOwner()) {
-        const current = readMedia(owner,capture)
-        const failed = current.recordings.find((item: CrmAudio): boolean => item.clip.id == clip.id)
-        if (failed != null) { failed.rejected = true; failed.recordingIssue = e instanceof Error ? e.message : '录音被拒绝'; saveMedia(owner,capture,current) }
-      }
       // Legacy clips were saved in phone time. Only repair an explicit range rejection.
       const message = e instanceof Error ? e.message : ''
       if (clip.clockOffsetMs != null || !invalidTime || (message != '录音开始时间早于本次拜访' && message != '录音结束时间超出本次拜访范围')) throw e
@@ -277,7 +310,7 @@ async function uploadRecording(capture: string, audio: CrmAudio, owner: string, 
     saved.clip.fileName = clip.fileName
     if (durationKnown) saved.verifiedDurationMs = verifiedDuration
     if (mediaDuration != null) saved.recordingDurationMs = mediaDuration!
-    if (issue.length > 0) saved.recordingIssue = issue
+    saved.recordingIssue = issue
   }
   saveMedia(owner, capture, latest)
   crmRecorder.mediaRevision++
@@ -356,7 +389,8 @@ export async function cancelPendingVisit(capture: string): Promise<void> {
     retireCancelledVisit(owner,capture)
   } finally { queueRunning = false; crmUploadState.busy = false }
 }
-export async function crmRunUploadQueue(checkBlocked: boolean = false): Promise<void> {
+// 切到前台只核对已取消/已提交的回执。只有用户明确点击重新同步，才重发拒绝片段。
+export async function crmRunUploadQueue(checkBlocked: boolean = false, retryRejected: boolean = false): Promise<void> {
   const owner = crmMediaOwner()
   if (queueRunning || owner.length == 0 || !session.authenticated) return
   queueRunning = true; crmUploadState.busy = true
@@ -369,6 +403,10 @@ export async function crmRunUploadQueue(checkBlocked: boolean = false): Promise<
       const capture = queue[i]
       try {
         const draft = localVisit(capture)
+        if (!checkBlocked && !retryRejected) {
+          const pending = readMedia(owner,capture)
+          if (rejectedAudioOnly(pending)) { crmUploadState.message = rejectionNotice(pending); continue }
+        }
         if (draft != null && draft.ended > 0) {
           if (draft.message.length > 0 && !checkBlocked) continue
           let submitted = false
@@ -390,13 +428,13 @@ export async function crmRunUploadQueue(checkBlocked: boolean = false): Promise<
           uni.removeStorageSync('rigour.crm.complete.v1.' + encodeURIComponent(owner) + '.' + capture)
         } else if (!capture.startsWith('offline-')) {
           // Older releases can leave a media index after the local visit has already been removed.
-          if (checkBlocked && draft == null) {
+          if ((checkBlocked && draft == null) || retryRejected) {
             const account = crmOwner()
             const detail = crmObject(await crmCall('/sales/me/visits/' + capture))
             if (account != crmOwner()) return
             if (detail.getString('status') == 'CANCELLED') { retireCancelledVisit(owner,capture); continue }
           }
-          await crmUpload(capture,0,true)
+          await crmUpload(capture,0,!retryRejected)
         }
         else if (draft != null) continue
         if (owner != crmMediaOwner()) return
@@ -406,12 +444,18 @@ export async function crmRunUploadQueue(checkBlocked: boolean = false): Promise<
       } catch (e) {
         if (owner != crmMediaOwner()) return
         const reason = e instanceof Error ? e.message : '上传未完成，本机材料已保留'
-        const message = reason.includes('完整有效的AAC') ? '有录音未通过校验，文件已保留。请重新同步。' : reason
+        let notice = ''; let mixed = false
+        try {
+          const failedMedia = readMedia(owner,capture)
+          if (rejectedAudioOnly(failedMedia)) notice = rejectionNotice(failedMedia)
+          else mixed = rejectedAudio(failedMedia).length > 0
+        } catch (_) { /* 本笔索引不可读时保留原始报错，不阻塞其余拜访。 */ }
+        const message = notice.length > 0 ? notice : reason
         crmUploadState.message = message
         const failed = localVisit(capture)
         if (failed != null && failed.ended > 0) {
           failed.lastError = message
-          if (['状态已变化','已提交','被拒绝','归属','无权','已更新','已变更','时间无效','已结束','已停业','未关联','已到期','录音开始时间','录音结束时间','时间重叠','未通过','不在本人','请重新','变更','无法确认','请填写','请选择','请拍摄'].some((word: string): boolean => message.includes(word))) failed.message = message
+          if (notice.length > 0 || (!mixed && ['状态已变化','已提交','被拒绝','归属','无权','已更新','已变更','时间无效','已结束','已停业','未关联','已到期','录音开始时间','录音结束时间','时间重叠','未通过','不在本人','请重新','变更','无法确认','请填写','请选择','请拍摄'].some((word: string): boolean => message.includes(word)))) failed.message = message
           saveLocalVisit(owner,failed)
         }
       }

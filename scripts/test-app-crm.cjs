@@ -1065,6 +1065,87 @@ test('permanent upload rejection is held locally and background sync does not su
   assert.equal(f.uploads.length,2)
 })
 
+test('a recording rejected after legacy clock correction cannot enter a background submission loop',async()=>{
+  const from=Date.parse('2026-12-05T05:49:54Z')
+  const visit={checkedInAt:new Date(from).toISOString(),checkedOutAt:new Date(from+20000).toISOString()}
+  const f=mediaFixture(new Map(),visit)
+  const clip={...f.clip,createdAt:from+122000,savedAt:from+136000}
+  const key='rigour.crm.media.v1.tenant%3Aone.capture'
+  f.storage.set(key,JSON.stringify({photos:[],recordings:[{clip,uploaded:false}]}))
+  f.storage.set('rigour.crm.upload.v1.tenant%3Aone',JSON.stringify(['capture']))
+  f.responses.set(clip.fileName,request=>request.success({statusCode:400,data:JSON.stringify({
+    code:'SALES_RECORDING_INVALID',message:f.uploads.length===1?'录音结束时间超出本次拜访范围':'录音文件不是完整有效的AAC音频'})}))
+  await f.media.crmRunUploadQueue()
+  assert.equal(f.uploads.length,2)
+  const held=f.media.crmMedia('capture').recordings[0]
+  assert.equal(held.clip.clockOffsetMs,-120000)
+  assert.equal(held.rejected,true)
+  assert.equal(held.uploaded,false)
+  assert.equal(held.clip.fileName,clip.fileName)
+  const reopen=mediaFixture(f.storage,visit)
+  for(let i=0;i<47;i++) await reopen.media.crmRunUploadQueue()
+  assert.equal(reopen.commands.length,0)
+  await reopen.media.crmRunUploadQueue(true)
+  assert.equal(reopen.uploads.length,0)
+  assert.match(reopen.media.crmUploadState.message,/暂停自动重传.*音频校验/)
+  await reopen.media.crmRunUploadQueue(true,true)
+  assert.equal(reopen.uploads.length,1)
+  assert.deepEqual(plain(reopen.uploads[0].formData),plain(f.uploads[1].formData))
+  assert.equal(reopen.media.crmMedia('capture').recordings[0].recordingIssue,'')
+  assert.equal(reopen.media.crmUploadState.pending,0)
+})
+test('manual resync reconciles a cancelled visit before touching held local audio',async()=>{
+  const f=mediaFixture(new Map(),{status:'CANCELLED'})
+  f.storage.set('rigour.crm.media.v1.tenant%3Aone.capture',JSON.stringify({photos:[],recordings:[{clip:f.clip,uploaded:false,rejected:true}]}))
+  f.storage.set('rigour.crm.upload.v1.tenant%3Aone',JSON.stringify(['capture']))
+  f.offline.removeLocalVisit=()=>{}
+  await f.media.crmRunUploadQueue(true,true)
+  assert.equal(f.uploads.length,0)
+  assert.equal(f.media.crmUploadState.pending,0)
+  assert.equal(f.media.crmMedia('capture').recordings[0].clip.fileName,f.clip.fileName)
+})
+test('a temporary network or upstream failure after manual retry can sync in the background again',async()=>{
+  for(const code of [0,429,503]) {
+    const f=mediaFixture(new Map(),{status:'CHECKED_OUT'})
+    f.storage.set('rigour.crm.media.v1.tenant%3Aone.capture',JSON.stringify({photos:[],recordings:[{clip:f.clip,uploaded:false,rejected:true}]}))
+    f.storage.set('rigour.crm.upload.v1.tenant%3Aone',JSON.stringify(['capture']))
+    f.responses.set(f.clip.fileName,r=>code?r.success({statusCode:code,data:'{}'}):r.fail({errMsg:'timeout'}))
+    await f.media.crmRunUploadQueue(true,true)
+    assert.equal(f.media.crmMedia('capture').recordings[0].rejected,false)
+    f.responses.clear()
+    await f.media.crmRunUploadQueue()
+    assert.equal(f.uploads.length,2)
+    assert.equal(f.media.crmMedia('capture').recordings[0].uploaded,true)
+    assert.equal(f.media.crmUploadState.pending,0)
+  }
+})
+test('a rejected offline segment cannot stall a healthy photo or a second clip that initially times out',async()=>{
+  const f=pendingMedia()
+  const key='rigour.crm.media.v1.tenant%3Aone.offline-one'
+  const other={...f.clip,id:'second',fileName:'second.aac'}
+  f.storage.set(key,JSON.stringify({photos:[{id:'item',fileName:'good.jpg',prepared:true,capturedAt:'',uploaded:false}],recordings:[{clip:f.clip,uploaded:false},{clip:other,uploaded:false}]}))
+  f.responses.set(f.clip.fileName,{statusCode:400,data:JSON.stringify({code:'SALES_RECORDING_INVALID',message:'录音时间无效'})})
+  f.failingUploadFiles.add(other.fileName)
+  await f.media.crmRunUploadQueue()
+  assert.equal(f.uploads.length,3)
+  assert.equal(f.media.crmMedia(f.draft.capture).photos[0].uploaded,true)
+  assert.equal(f.draft.message,'')
+  f.failingUploadFiles.clear()
+  await f.media.crmRunUploadQueue()
+  assert.equal(f.uploads.length,4)
+  assert.equal(f.uploads[3].formData.clientClipId,other.id)
+  assert.equal(f.media.crmMedia(f.draft.capture).recordings[1].uploaded,true)
+  assert.match(f.draft.message,/暂停自动重传/)
+  await f.media.crmRunUploadQueue()
+  assert.equal(f.uploads.length,4)
+  f.responses.clear()
+  f.media.retryLocalUpload(f.draft.capture)
+  await new Promise(setImmediate)
+  assert.equal(f.uploads.length,5)
+  assert.equal(f.uploads[4].formData.clientClipId,f.clip.id)
+  assert.equal(f.media.crmUploadState.pending,0)
+})
+
 test('visit resamples a precise outlier, prefers reliable GPS, and rejects unresolved conflicts', async () => {
   const stamp = Date.now() - 2000
   const store = {longitude:120, latitude:30, coordinateSystem:'GCJ02'}

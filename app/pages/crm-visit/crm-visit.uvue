@@ -118,6 +118,7 @@
             <text v-if="media.photos.length == 0 && status == 'CHECKED_OUT'" class="cv-muted">{{ photoCount > 0 ? '照片已存档，本机暂无预览' : '暂无照片' }}</text>
             <text v-if="fieldError('photos').length > 0 && !submitted" class="cv-field-error">{{ fieldError('photos') }}</text>
             <view v-if="submitted && captureId.length > 0" class="cv-audio-row"><work-image class="cv-icon" src="/static/visits/mic.svg" /><view class="cv-audio-copy"><text class="cv-label">录音与原文</text><text class="cv-small">{{ recordingStatus }}</text></view><button class="cv-text-action" hover-class="sw-pressed" @click="openEvidence">查看 ›</button></view>
+            <text v-if="rejectedAudioHint.length > 0" class="cv-field-error">{{ rejectedAudioHint }}</text>
             <view v-if="pendingMaterials > 0" class="cv-file-row"><text class="cv-muted sw-grow">{{ pendingMaterials }}项材料待同步</text><button class="cv-text-action" :disabled="busy || crmUploadState.busy" v-show="!offlineMode" @click="upload">{{ crmUploadState.busy ? '同步中' : '重试' }}</button></view>
           </view>
 
@@ -155,6 +156,7 @@
         <template v-else-if="sheet == 'recording'">
           <text class="cv-label">{{ recordingStatus }}</text><text v-if="rules.automaticRecording && status == 'CHECKED_IN'" class="cv-muted cv-notice">本次拜访自动录音，完成或取消拜访后停止。</text>
           <text v-if="recordingNotice.length > 0" class="cv-muted cv-notice">{{ recordingNotice }}</text>
+          <text v-if="rejectedAudioHint.length > 0" class="cv-field-error">{{ rejectedAudioHint }}</text>
           <button v-if="status != 'CHECKED_IN'" class="cv-text-action" @click="openEvidence">查看录音与原文</button>
           <button v-if="status == 'CHECKED_IN' && !userPaused && !recordingActive && !rules.automaticRecording" class="cv-text-action" :disabled="busy" @click="startRecording">开始录音</button>
           <button v-if="status == 'CHECKED_IN' && recordingHere && recordingActive && !rules.automaticRecording" class="cv-text-action" :disabled="busy" @click="stopRecording">停止录音</button>
@@ -289,14 +291,21 @@ const confirmedRecordingTotal = ref(0)
 const recordingEstimated = ref(false)
 const pendingRecordingTotal = computed((): number => {
   const local = media.value.recordings
-    .filter((audio: CrmAudio): boolean => audio.captureSource != 'FILE_IMPORT' && audio.discarded != true && audio.clip.fileName.length > 0)
+    .filter((audio: CrmAudio): boolean => audio.captureSource != 'FILE_IMPORT' && audio.discarded != true && audio.rejected != true && audio.clip.fileName.length > 0)
     .map((audio: CrmAudio): VisitRecordingTime => ({ id: audio.clip.id, durationMs: audio.recordingDurationMs ?? audio.verifiedDurationMs ?? audio.clip.activeDurationEstimateMs } as VisitRecordingTime))
   return pendingVisitRecordingTime(local, remoteRecordingTimes.value, recordingHere.value ? crmRecorder.unindexedDurationMs : 0)
+})
+const rejectedAudioHint = computed((): string => {
+  const rejected = media.value.recordings.filter((audio: CrmAudio): boolean => !audio.uploaded && audio.rejected == true && audio.captureSource != 'FILE_IMPORT')
+  if (rejected.length == 0) return ''
+  const issue = rejected[0].recordingIssue ?? ''
+  const reason = issue.length == 0 || issue.includes('完整有效的AAC') ? '录音文件未通过校验' : issue
+  return rejected.length.toString() + ' 段录音已暂停自动重传，暂未计入时长。' + reason + '。请保留本机文件，核实后手动重试。'
 })
 const recordingStatus = computed((): string => {
   const running = recordingHere.value && recordingActive.value
   const statusText = userPaused.value ? '已暂停录音' : running ? (crmRecorder.phase == 'recording' ? '录音中' : crmRecorder.phase == 'starting' ? '正在启动录音' : crmRecorder.phase == 'restarting' ? '正在恢复录音' : crmRecorder.phase == 'stopping' || crmRecorder.phase == 'saving' ? '正在保存录音' : crmRecorder.phase == 'save-error' ? '录音待保存' : '录音待恢复')
-    : confirmedRecordingTotal.value + pendingRecordingTotal.value > 0 ? '录音已保存' : '录音未开始'
+    : confirmedRecordingTotal.value + pendingRecordingTotal.value > 0 ? '录音已保存' : rejectedAudioHint.value.length > 0 ? '录音待核实' : '录音未开始'
   const pending = pendingRecordingTotal.value > 0 || recordingEstimated.value
   const total = confirmedRecordingTotal.value + pendingRecordingTotal.value
   const remaining = minimumRecordingSeconds.value * 1000 - total
@@ -729,7 +738,18 @@ async function confirmRetention(resume: boolean): Promise<void> {
   } catch (e) { if (pageVisible && account == crmOwner() && version == generation) error.value = crmMessage(e) }
   finally { busy.value = false }
 }
-async function upload(): Promise<void> { if (busy.value) return; busy.value = true; error.value = ''; saveDraft(); try { await crmUpload(captureId.value, minimumClipSeconds.value); await reload() } catch (e) { error.value = crmMessage(e); refreshMedia() } finally { busy.value = false } }
+async function upload(): Promise<void> {
+  if (busy.value || crmUploadState.busy || offlineMode.value || !pageVisible || owner != crmOwner() || cancelled.value) return
+  const version = generation; const account = crmOwner(); const capture = captureId.value
+  const current = (): boolean => pageVisible && version == generation && account == crmOwner() && capture == captureId.value
+  busy.value = true; error.value = ''
+  try {
+    if (!submitted.value) saveDraft()
+    await crmUpload(capture, minimumClipSeconds.value)
+    if (current()) await reload()
+  } catch (e) { if (current()) { error.value = crmMessage(e); refreshMedia() } }
+  finally { busy.value = false }
+}
 function completionStorageKey(): string { return 'rigour.crm.complete.v1.' + encodeURIComponent(crmMediaOwner()) + '.' + captureId.value }
 async function completionLocation(): Promise<CrmVisitLocation> {
   completionStage.value = '更新位置…'

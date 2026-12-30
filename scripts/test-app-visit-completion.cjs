@@ -7,7 +7,7 @@ function fixture(storage=new Map()) {
  let owner='tenant:user';const calls=[],modals=[],events=[],diagnostics=[],hooks={};let finish=async()=>{},photos=async()=>{},takePhoto=async()=>{}
  const modules={
   '../../services/visits.uts':{visitClock:ms=>new Date(ms).toISOString().slice(14,19)},
-  '../../services/visit-recording-time.uts':{pendingVisitRecordingTime:(_,__,ms)=>ms},'../../services/work-diagnostics.uts':{recordWorkDiagnostic:(action,stage,details)=>diagnostics.push({action,stage,...details})},
+  '../../services/visit-recording-time.uts':{pendingVisitRecordingTime:(local,_,ms)=>local.reduce((sum,v)=>sum+v.durationMs,ms)},'../../services/work-diagnostics.uts':{recordWorkDiagnostic:(action,stage,details)=>diagnostics.push({action,stage,...details})},
   '../../services/work-diagnostic-reason.uts':{workDiagnosticReason:()=> 'LOCATION'},'../../services/location.uts':{workPermissionIssue:()=>'',workLocationIssue:()=>''},'../../services/voice-profile.uts':{takeEnrolledAction:()=>false},'../../services/attendance.uts':{attendance:{serverOffset:0},attendanceClock:date=>date.slice(11,16)},
   '../../services/crm.uts':{workFixTimeoutReporter:()=>()=>{},crmOwner:()=>owner,crmObject:r=>({getString:k=>r[k]??null,getNumber:k=>r[k]??null,getBoolean:k=>r[k]??null}),crmMessage:e=>e.message,crmId:()=> 'completion-'+(++commandSequence),crmLocation:async()=>{events.push('locate');return {longitude:120.1,latitude:30.2,accuracyMeters:10,source:'APP_NATIVE'}},crmRecentVisitLocation:p=>p?.location??null,crmLocationEvidence:async()=>{events.push('locate');return {observedAt:Date.now(),location:{longitude:120.1,latitude:30.2,accuracyMeters:10,source:'APP_NATIVE'}}},crmCall:(url,method,body)=>url.endsWith('/evidence')?Promise.resolve({storefrontPhotoCount:1,requiredStorefrontPhotoCount:1,storefrontPhotoSatisfied:true}):new Promise((resolve,reject)=>calls.push({url,method,body,resolve,reject}))},
   '../../services/visit-workbench.uts':{visitBoardTime:()=>'',rememberVisitReceipt:()=>{}},
@@ -21,7 +21,7 @@ function fixture(storage=new Map()) {
   '../../services/customer-cache.uts':{invalidateCustomerCache:()=>events.push('invalidate')},'../../services/config.uts':{appEnvironment:{environment:'test'}}}
  const ctx={exports:{},require:n=>modules[n]??{},ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},nextTick:f=>f(),onBackPress:()=>{},onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,Promise,Error,Map,Date,console,setInterval,clearInterval,uni:{getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),showToast:v=>events.push(v.title),showModal:v=>modals.push(v),navigateBack:()=>events.push('back'),redirectTo:({url})=>events.push(url)}}
  const source=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-   + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings, sheet, offlineMode, startRecording, retainAndContinue, canRetainMissing, retainOnly, canRetainOnly };'
+   + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings, sheet, offlineMode, startRecording, retainAndContinue, canRetainMissing, retainOnly, canRetainOnly, rejectedAudioHint, pendingRecordingTotal };'
    + '\nexports.followup = { openFollowupDate, closeSheet, firstFollowupDay, followupPickerDay, followupDateLabel, chooseNextDate, clearFollowup };'
  vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; owner=crmOwner(); exports.api={offlineName,selectedPeople,reload,retryPending,pendingDraft,confirmPendingCancel,minimumRecordingSeconds,confirmedRecordingTotal,remindPaused,visibleAgain:()=>{pageVisible=true},distanceLabel,refreshVisitDistance,setDistanceTarget:(t)=>{distanceTarget=t},media,visiblePhotoCount,pendingMaterials,takePhoto,photoCaptureActive,completeVisit,cancelVisit,interruptVisit,permissionMessage,interrupted,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
  const mediaModule = modules['../../services/crm-media.uts']
@@ -422,4 +422,19 @@ test('a stale offline form requires confirmation before using the refreshed stor
  }
  assert.deepEqual(actions,[123,'capture'])
  assert.equal(draft.result,'original')
+})
+
+test('a rejected recording remains retryable but is excluded from local recording time until accepted',()=>{
+  const {a}=fixture()
+  a.media.value={photos:[],recordings:[
+    {clip:{id:'held',fileName:'held.aac',activeDurationEstimateMs:300000},uploaded:false,rejected:true,recordingIssue:'录音文件不是完整有效的AAC音频'},
+    {clip:{id:'pending',fileName:'pending.aac',activeDurationEstimateMs:24000},uploaded:false}
+  ]}
+  assert.equal(a.pendingMaterials.value,2)
+  assert.equal(a.audio.pendingRecordingTotal.value,24000)
+  assert.match(a.audio.rejectedAudioHint.value,/1 段录音.*暂停自动重传.*暂未计入时长.*手动重试/)
+  a.media.value.recordings[0].uploaded=true
+  a.media.value.recordings[0].rejected=false
+  assert.equal(a.pendingMaterials.value,1)
+  assert.equal(a.audio.rejectedAudioHint.value,'')
 })
