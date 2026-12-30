@@ -7,6 +7,8 @@ import { parseApiJson, rawJsonDataType } from './json.uts'
 import { reportWorkRequest } from './work-request-diagnostics.uts'
 
 export function apiErrorMessage(code: string, status: number): string {
+  if (status == 503 && code == 'AMAP_DAILY_LIMIT') return '这项地图服务今日额度已用完，请使用公司名录或手工提报。'
+  if (status == 503 && code == 'AMAP_RATE_LIMIT') return '地图查询繁忙，请稍后再试。'
   if (status == 401) return '登录已失效，请重新登录公司账号。'
   if (status == 403) {
     if (code == 'SALES_IDENTITY_UNBOUND') return '当前账号缺少有效的公司员工信息，暂时无法识别销售身份。'
@@ -41,8 +43,17 @@ export function isTransientReadError(message: string): boolean {
     || message == apiErrorMessage('', 503) || message == apiErrorMessage('', 504)
 }
 
-// These two server contracts contain intentional business feedback; framework/unknown errors use local text.
+// 外部服务错误只展示已知的业务提示，不回显供应商原文。
 export function apiResponseErrorMessage(code: string, status: number, response: UTSJSONObject | null): string {
+  if (status == 503 && response != null) {
+    const details = response.getArray<UTSJSONObject>('details')
+    if (details != null) {
+      for (const detail of details) {
+        const reason = detail.getString('reason') ?? ''
+        if (detail.getString('field') == 'amap' && (reason == 'AMAP_DAILY_LIMIT' || reason == 'AMAP_RATE_LIMIT')) return apiErrorMessage(reason, status)
+      }
+    }
+  }
   if (status == 400 && code == 'BAD_REQUEST' && response?.getString('message') == '定位点不在原作业时段内') return '定位点不在原作业时段内'
   if ((code == 'VALIDATION_FAILED' && (status == 400 || status == 422)) || (code == 'CONFLICT' && status == 409)) {
     const message = response?.getString('message')?.trim() ?? ''

@@ -101,7 +101,7 @@ test('public search forwards each radius and hides POIs already shown in the pub
  const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
  const calls = []
  const ctx = { ref: value => ({value}), computed: get => ({get value(){return get()}}),
-   crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
+   apiErrorMessage: code => code, crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
    customerNearbyVisitLocation: () => ({location:object({longitude:120,latitude:30})}),
    intakeCompanySearch: async () => [{state:'PUBLIC',storeId:'123',name:'球馆',area:'110101',address:'街1号',poiId:'A'}],
    intakeDiscover: async (...args) => { calls.push(args); return [{state:'PUBLIC',storeId:'123',poi:{id:'A'}},{state:'NEW',storeId:'',poi:{id:'B'}}] },
@@ -146,12 +146,18 @@ test('public search forwards each radius and hides POIs already shown in the pub
  const pending = []
  ctx.crmMessage = error => error.message
  ctx.intakeDiscover = () => new Promise((resolve,reject) => pending.push({resolve,reject}))
- vm.runInContext("kind.value='PUBLIC'; keyword.value='旧词'; submitSearch(); searchMap(); keyword.value='新词'; submitSearch(); searchMap()",ctx)
+ for (const term of ['旧词','新词']) {
+   vm.runInContext("kind.value='PUBLIC'; keyword.value='"+term+"'; submitSearch()",ctx)
+   await new Promise(resolve=>setImmediate(resolve))
+   vm.runInContext("searchMap()",ctx)
+ }
  pending[1].resolve([{state:'NEW',poi:{id:'new'}}])
  pending[0].resolve([{state:'NEW',poi:{id:'old'}}])
  await new Promise(resolve=>setImmediate(resolve))
  assert.equal(vm.runInContext('visibleMapRows.value[0].poi.id',ctx),'new')
- vm.runInContext('search(); searchMap()',ctx)
+ vm.runInContext('search()',ctx)
+ await new Promise(resolve=>setImmediate(resolve))
+ vm.runInContext('searchMap()',ctx)
  pending[2].reject(new Error('地图暂不可用'))
  await new Promise(resolve=>setImmediate(resolve))
  assert.equal(vm.runInContext('mapError.value',ctx),'地图暂不可用')
@@ -168,7 +174,7 @@ test('地图 503 后仅允许公司查重通过的当前店名手工提报，保
  const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
  const added = [], directory = [], maps = []
  const ctx = { ref: value => ({value}), computed: get => ({get value(){return get()}}),
-   crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
+   apiErrorMessage: code => code, crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
    crmMessage: error => error.message,
    customerNearbyVisitLocation: () => ({location:object({longitude:120,latitude:30})}),
    intakeCompanySearch: () => new Promise((resolve, reject) => directory.push({resolve, reject})),
@@ -180,38 +186,49 @@ test('地图 503 后仅允许公司查重通过的当前店名手工提报，保
  vm.runInContext(ts.transpile(script,{target:ts.ScriptTarget.ES2022}),ctx)
  const run = text => vm.runInContext(text,ctx)
  const tick = () => new Promise(resolve => setImmediate(resolve))
- run("visible=true; kind.value='PUBLIC'; keyword.value=' 小铁台球 '; submitSearch(); findStoreOnMap()")
- maps[0].reject(new Error('服务暂时不可用（503）'))
- await tick()
+ run("visible=true; kind.value='PUBLIC'; keyword.value=' 小铁台球 '; submitSearch(); searchMap(); submitSearch()")
+ assert.equal(maps.length,0)
+ assert.equal(directory.length,1)
  assert.equal(run('canManual.value'),false)
  directory[0].resolve([])
+ await tick()
+ assert.equal(run('canManual.value && canSearchMap.value'),true)
+ run('manual()')
+ assert.deepEqual(added,[[null,'小铁台球']])
+ assert.equal(maps.length,0)
+ run('searchMap(); manual()')
+ assert.equal(added.length,1)
+ maps[0].reject(new Error('服务暂时不可用（503）'))
  await tick()
  assert.equal(run('combinedEmpty.value || searchComplete.value'),false)
  assert.equal(run('canSearchMap.value && canManual.value'),true)
  assert.match(run('mapError.value'),/503/)
- run('manual()')
- assert.deepEqual(added,[[null,'小铁台球']])
- assert.equal(maps.length,1)
- run('searchMap(); manual()')
- assert.equal(added.length,1)
+ run('searchMap()')
  maps[1].resolve([{state:'NEW',poi:{id:'same',name:'小 铁台球'}}])
  await tick()
  assert.equal(run('canManual.value'),false)
- run("keyword.value='49台球'; findStoreOnMap()")
+ run("keyword.value='49台球'; submitSearch()")
  directory[1].resolve([{state:'HELD',name:'49 台球'}])
+ await tick()
+ run('searchMap()')
  maps[2].reject(new Error('503'))
  await tick()
  assert.equal(run('canManual.value'),false)
- run("keyword.value='另一家店'; findStoreOnMap()")
+ run("keyword.value='另一家店'; submitSearch()")
  directory[2].reject(new Error('查重失败'))
- maps[3].reject(new Error('503'))
  await tick()
+ run('searchMap()')
+ assert.equal(maps.length,3)
  assert.equal(run('canManual.value'),false)
- run('search(); findStoreOnMap()')
+ run('search()')
  directory[3].resolve([{state:'PUBLIC',name:'另一家店（北门店）'}])
- maps[4].reject(new Error('503'))
  await tick()
- assert.equal(run('canManual.value'),true)
+ run('searchMap()')
+ maps[3].reject(new Error('AMAP_DAILY_LIMIT'))
+ await tick()
+ assert.equal(run('canManual.value && mapDailyLimit.value && !canSearchMap.value'),true)
+ run('searchMap()')
+ assert.equal(maps.length,4)
  run("keyword.value='换词'")
  assert.equal(run('canManual.value'),false)
  run("keyword.value='另一家店'")
@@ -219,12 +236,12 @@ test('地图 503 后仅允许公司查重通过的当前店名手工提报，保
  run('manual()')
  assert.equal(added.length,1)
 })
-test('directory search never requests POIs automatically, while lead-only users can search the map directly', async () => {
+test('company and intake-only users always check the directory first, maps are opt-in', async () => {
  const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
  const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
  const directory = [], maps = []
  const ctx = { ref: value => ({value}), computed: get => ({get value(){return get()}}),
-   crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
+   apiErrorMessage: code => code, crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
    intakeCompanySearch: async (...args) => { directory.push(args); return [] },
    customerNearbyVisitLocation: () => null,
    intakeDevicePoint: async (address) => { assert.equal(address,false); return {longitude:120,latitude:30} },
@@ -239,10 +256,12 @@ test('directory search never requests POIs automatically, while lead-only users 
  await tick()
  assert.equal(directory.length,1)
  assert.equal(maps.length,0)
- assert.equal(run('canSearchMap.value && !canManual.value'),true)
+ assert.equal(run('canSearchMap.value && canManual.value'),true)
  run("keyword.value='另一家新店'")
- assert.equal(run('newMapTerm.value'),true)
- run('findStoreOnMap(); findStoreOnMap()')
+ assert.equal(run('canSearchMap.value || canManual.value'),false)
+ run('submitSearch()')
+ await tick()
+ run('searchMap(); searchMap()')
  await tick()
  assert.equal(maps.length,1)
  assert.equal(maps[0].args[0],'另一家新店')
@@ -258,7 +277,9 @@ test('directory search never requests POIs automatically, while lead-only users 
  ctx.hasPermission = perm => perm === 'crm:lead:create'
  run('submitSearch(); submitSearch()')
  await tick()
- assert.equal(run('mapOnly.value'),true)
+ assert.equal(maps.length,1)
+ run('searchMap(); searchMap()')
+ await tick()
  assert.equal(directory.at(-1)[3],false)
  assert.equal(maps.length,2)
  maps[1].resolve([{state:'NEW',poi:{id:'available'}}])
@@ -268,6 +289,24 @@ test('directory search never requests POIs automatically, while lead-only users 
  await tick()
  assert.equal(maps.length,2)
  assert.equal(run('mapRows.value.length'),0)
+ ctx.crmAreaChildren = () => [{code:'340000',name:'安徽省'}]
+ run("areas.value=[{code:'340000',name:'安徽省'}]; searchMap()")
+ await tick()
+ assert.deepEqual(maps[2].args.slice(0,3),['另一家新店','340000',null])
+ maps[2].resolve([]); await tick()
+ run("changeRadius(2)")
+ await tick()
+ run("searchMap()")
+ await tick()
+ assert.equal(maps[3].args[1],'')
+ assert.equal(maps[3].args[2].longitude,120)
+ assert.equal(maps[3].args[3],5000)
+ maps[3].resolve([]); await tick()
+ run("draftProvince.value='510000'; draftCity.value='510100'; applyArea()")
+ await tick()
+ run("searchMap()")
+ assert.deepEqual(maps[4].args.slice(0,3),['另一家新店','510100',null])
+ maps[4].resolve([]); await tick()
 })
 test('a map result opens for review while the directory is pending and yields to a duplicate', async () => {
  const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
@@ -540,36 +579,46 @@ test('nearby-only picker uses GCJ02 pin coordinates without reverse geocoding or
  run('pick(116.41,39.91);confirm()')
  assert.deepEqual(JSON.parse(JSON.stringify(saved)),[['selected',{longitude:116.41,latitude:39.91,area:'',address:''}]])
 })
-test('map picks are coalesced and only the latest resolved center can be saved',async()=>{
+test('地图拖动不反查，确认时只查最终点，淘汰旧结果并允许失败重试',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../app/components/intake-location-picker/intake-location-picker.uvue'),'utf8')
  const script=source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'')
- const saved=[],pending=[],timers=new Map()
- let sequence=0,unmount
- const flush=()=>{for(const fn of timers.values()) fn(); timers.clear()}
+ const saved=[],pending=[]
+ let unmount
  const ctx={defineProps:()=>({area:'110101',storeName:'金源',initial:{longitude:116.4,latitude:39.9,address:'原门牌'}}),
-   defineEmits:()=>(event,p)=>saved.push([event,p]),ref:value=>({value}),crmOwner:()=>'qa',
-   intakeResolve:(longitude,latitude)=>new Promise(resolve=>pending.push(address=>resolve({longitude,latitude,address,area:'110101'}))),
-   setTimeout:fn=>{timers.set(++sequence,fn);return sequence},clearTimeout:id=>timers.delete(id),
+   defineEmits:()=>(event,p)=>saved.push([event,p]),ref:value=>({value}),crmOwner:()=>'qa',crmMessage:e=>e.message,
+   intakeResolve:(longitude,latitude)=>new Promise((resolve,reject)=>pending.push({done:address=>resolve({longitude,latitude,address,area:'110101'}),reject})),
    onMounted(){},onUnmounted(fn){unmount=fn}}
  vm.createContext(ctx)
  const run=code=>vm.runInContext(code,ctx)
  run(ts.transpile(script,{target:ts.ScriptTarget.ES2022}))
+ const tick=()=>new Promise(resolve=>setImmediate(resolve))
  run('setMoving(true); confirm()')
  assert.equal(saved.length,0)
- run('setMoving(false); pick(116.4,39.9)')
- assert.equal(timers.size,0)
- run('pick(116.41,39.91); pick(116.42,39.91); confirm()')
- assert.equal(timers.size,1);assert.equal(pending.length,0)
- flush();assert.equal(pending.length,1)
- run('pick(116.42,39.91)')
- assert.equal(timers.size,0)
- run('pick(116.43,39.92); confirm()')
- flush();assert.equal(pending.length,2)
+ run('setMoving(false); pick(116.4,39.9); pick(116.41,39.91); pick(116.42,39.91)')
+ await tick()
+ assert.equal(pending.length,0)
+ run('confirm();confirm()')
+ assert.equal(pending.length,1)
+ run('setMoving(true); pick(116.43,39.92); setMoving(false); confirm()')
+ pending[0].done('旧门牌'); pending[1].reject(new Error('服务暂不可用')); await tick()
  assert.equal(saved.length,0)
- pending[1]('新门牌');pending[0]('旧门牌')
- await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(run('needsAddress.value'),true)
  run('confirm()')
+ pending[2].done('新门牌');await tick()
  assert.deepEqual(saved,[['selected',{longitude:116.43,latitude:39.92,address:'新门牌',area:'110101'}]])
- run('pick(116.44,39.93)');unmount();flush()
- assert.equal(pending.length,2)
+ run('pick(116.44,39.93);confirm()');unmount()
+ pending[3].done('关闭后的回调');await tick()
+ assert.equal(saved.length,1)
+})
+
+test('地图日限额、短时限流与一般 503 明确区分，不回显第三方消息',()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../app/services/api.uts'),'utf8')
+ const api={}
+ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:api,require:()=>({})})
+ const error=(reason,field='amap',status=503)=>api.apiResponseErrorMessage('SERVICE_UNAVAILABLE',status,object({message:'sensitive',details:[{field,reason}]}))
+ assert.match(error('AMAP_DAILY_LIMIT'),/今日额度/)
+ assert.match(error('AMAP_RATE_LIMIT'),/繁忙/)
+ assert.match(error('AMAP_DAILY_LIMIT','other'),/503/)
+ assert.doesNotMatch(error('AMAP_DAILY_LIMIT','amap',403),/今日额度/)
+ assert.equal(error('OTHER'),api.apiErrorMessage('',503))
 })

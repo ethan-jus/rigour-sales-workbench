@@ -17,7 +17,7 @@
           <view v-if="kind == 'COOPERATED'" class="c-tab-line" />
         </view>
         <view v-if="canPublic || canDevelop" class="c-tab" @click="switchView('PUBLIC')">
-          <text :class="kind == 'PUBLIC' ? 'c-tab-text c-tab-active' : 'c-tab-text'">{{ canPublic ? '公海' : '地图找店' }}</text>
+          <text :class="kind == 'PUBLIC' ? 'c-tab-text c-tab-active' : 'c-tab-text'">{{ canPublic ? '公海' : '查找门店' }}</text>
           <view v-if="kind == 'PUBLIC'" class="c-tab-line" />
         </view>
       </view>
@@ -27,9 +27,9 @@
       <button v-if="kind == 'MINE'" class="sw-button" @click="offlineVisits">离线拜访</button>
       <view class="c-search">
         <work-image class="c-icon" src="/static/customers/search.svg" />
-        <input class="c-input" v-model="keyword" :placeholder="kind == 'PUBLIC' && canDevelop && canPublic ? '输入店名或地址，查找门店' : '搜索门店名称或地址'" confirm-type="search" @confirm="submitSearch" />
+        <input class="c-input" v-model="keyword" :placeholder="kind == 'PUBLIC' && canDevelop && canPublic ? '输入店名或地址，先查公司名录' : '搜索门店名称或地址'" confirm-type="search" @confirm="submitSearch" />
         <button v-if="kind == 'PUBLIC' && keyword.length > 0" class="pool-clear" aria-label="清空搜索" @click="clearSearch">×</button>
-        <button :class="kind == 'PUBLIC' ? 'pool-search-submit' : 'c-search-button'" @click="submitSearch">{{ mapOnly ? '地图搜索' : '搜索' }}</button>
+        <button :class="kind == 'PUBLIC' ? 'pool-search-submit' : 'c-search-button'" @click="submitSearch">搜索</button>
       </view>
       <view v-if="kind == 'PUBLIC'" class="pool-tools">
         <view class="pool-area-hit" hover-class="c-pressed" @click="openArea"><view class="pool-chip"><text class="c-region-label">{{ areaLabel }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
@@ -66,7 +66,7 @@
         <view v-if="companyError.length > 0 || mapError.length > 0" class="c-error">
           <text class="c-error-text">{{ companyError.length > 0 ? '公司门店查询失败。' + companyError : '地图查询失败。' + mapError }}</text>
           <button v-if="companyError.length > 0" class="pool-control" @click="search">重查公司门店</button>
-          <button v-else class="pool-control" :disabled="!canSearchMap" @click="searchMap">重试地图搜索</button></view>
+          <button v-else-if="!mapDailyLimit" class="pool-control" :disabled="!canSearchMap" @click="searchMap">重试地图搜索</button></view>
         <text v-if="(companyBusy || mapBusy) && companyRows.length == 0 && visibleMapRows.length == 0" class="c-muted c-section">查找中…</text>
         <button v-if="companyMore" class="pool-control" :disabled="companyBusy" @click="moreCompany">更多匹配门店</button>
       </view></list-item>
@@ -79,13 +79,13 @@
         <button v-if="canManual" class="sw-button sw-primary pool-add" @click="manual">新增门店</button>
       </view>
     </view>
-    <view v-if="newMapTerm || (canSearchMap && mapError.length == 0)" class="pool-manual-bar">
-      <text class="c-muted">{{ newMapTerm ? '要找公司名录外的门店？' : companyDone && companyRows.length == 0 ? '公司名录暂无匹配门店' : '没找到要找的门店？' }}</text>
-      <button class="pool-control" @click="findStoreOnMap">在地图查找新店</button>
-    </view>
-    <view v-if="canManual && !combinedEmpty" class="pool-manual-bar">
-      <text class="c-muted sw-grow">{{ mapError.length > 0 ? '公司名录里没有这家店？可手工提报' : '没找到要找的门店？' }}</text>
-      <button class="pool-control" @click="manual">新增门店</button>
+    <view v-if="showSearchActions" class="pool-manual-bar">
+      <view class="sw-grow">
+        <text class="c-muted">{{ searchHint }}</text>
+        <text v-if="canSearchMap && mapError.length == 0" class="pool-map-hint">{{ mapScope }}</text>
+      </view>
+      <button v-if="canSearchMap && mapError.length == 0" class="pool-control" @click="searchMap">地图找店</button>
+      <button v-if="canManual" class="pool-control pool-create" @click="manual">新增门店</button>
     </view>
     <view v-if="kind == 'PUBLIC' && sheet.length > 0" class="c-area-overlay">
       <view class="c-area-scrim" @click="sheet = ''" />
@@ -176,7 +176,7 @@ const distances = [1, 3, 5, 10, 15, 20]
 const radii = distances.map((km: number): string => km.toString() + '公里'); const radiusIndex = ref(1)
 const radiusLabel = computed((): string => radii[radiusIndex.value])
 const mapBusy = ref(false); const mapDone = ref(false); const mapError = ref(''); const mapTerm = ref('')
-let useRadius = false; let mapGeneration = 0
+const useRadius = ref(false); let mapGeneration = 0
 const recent = ref(false)
 const showMapResults = computed((): boolean => kind.value == 'PUBLIC' && !recent.value && canDevelop.value && (mapDone.value || mapBusy.value || mapError.value.length > 0))
 const searchArea = computed((): string => county.value || city.value || province.value)
@@ -184,13 +184,21 @@ const finding = computed((): boolean => kind.value == 'PUBLIC' && (recent.value 
 const browseRows = computed((): CustomerRow[] => finding.value ? [] as CustomerRow[] : rows.value)
 const companyRows = ref<CompanyMatch[]>([]); const companyBusy = ref(false); const companyDone = ref(false)
 const companyError = ref(''); const companyMore = ref(false); let companyPage = 0
-const mapOnly = computed((): boolean => kind.value == 'PUBLIC' && canDevelop.value && !canPublic.value)
-const newMapTerm = computed((): boolean => kind.value == 'PUBLIC' && canDevelop.value && canPublic.value && !recent.value &&
-  keyword.value.trim().length > 0 && keyword.value.trim() != mapTerm.value)
-const canSearchMap = computed((): boolean => finding.value && !recent.value && canDevelop.value &&
-  !mapBusy.value && !mapDone.value && companyError.value.length == 0 && keyword.value.trim() == mapTerm.value)
+// 单省权限下界面会默认显示省名，明确按这个地区查店，不把空筛选误作“搜附近”。
+const mapArea = computed((): string => {
+  if (searchArea.value.length > 0) return searchArea.value
+  if (useRadius.value || mapPoint.value != null || areas.value.length == 0) return ''
+  return provinces.value.length == 1 ? provinces.value[0].code : ''
+})
+const mapNearby = computed((): boolean => useRadius.value || mapPoint.value != null || mapArea.value.length == 0)
+const mapScope = computed((): string => mapNearby.value
+  ? (mapPoint.value == null ? '我附近' : '选点附近') + radiusLabel.value
+  : '按地区查找 · ' + areaLabel.value)
+const mapDailyLimit = computed((): boolean => mapError.value.length > 0 && mapError.value == apiErrorMessage('AMAP_DAILY_LIMIT', 503))
 const companyChecked = computed((): boolean => finding.value && companyDone.value && !companyBusy.value &&
   companyError.value.length == 0 && keyword.value.trim() == mapTerm.value)
+const canSearchMap = computed((): boolean => companyChecked.value && !recent.value && canDevelop.value &&
+  !mapBusy.value && !mapDone.value && !mapDailyLimit.value)
 const searchComplete = computed((): boolean => companyChecked.value && (!canDevelop.value || mapDone.value) &&
   !mapBusy.value && mapError.value.length == 0)
 const visibleMapRows = computed((): IntakeCandidate[] => {
@@ -205,11 +213,17 @@ function comparableStoreName(name: string): string {
 }
 const canManual = computed((): boolean => {
   if (recent.value || !canDevelop.value || !companyChecked.value || mapBusy.value) return false
-  // 地图查询失败时仍保留错误和重试入口，仅允许公司查重通过后手工提报。
-  if (!mapDone.value && mapError.value.length == 0) return false
+  // 查过公司名录就能提报，入库前仍由服务端全库查重和核验。
   const name = comparableStoreName(mapTerm.value)
   return !companyRows.value.some((m: CompanyMatch): boolean => comparableStoreName(m.name) == name) &&
     !mapRows.value.some((m: IntakeCandidate): boolean => comparableStoreName(m.poi.name) == name)
+})
+const showSearchActions = computed((): boolean => !combinedEmpty.value &&
+  ((canSearchMap.value && mapError.value.length == 0) || canManual.value))
+const searchHint = computed((): string => {
+  if (mapError.value.length > 0) return '找不到这家店？可手工提报'
+  if (companyRows.value.length == 0 && visibleMapRows.value.length == 0) return '公司名录暂无匹配'
+  return '没找到要找的店？'
 })
 function openCompanyMatch(row: CompanyMatch): void { if (row.storeId.length > 0) openIntakeStore(row.storeId, row.state, false) }
 function resultAction(state: string): string { return state == 'PUBLIC' && !canClaim.value ? '查看门店' : intakeAction(state) }
@@ -247,18 +261,18 @@ async function searchMap(): Promise<void> {
   const request = mapGeneration; const account = crmOwner(); const term = mapTerm.value
   mapBusy.value = true; mapError.value = ''
   try {
-    const area = searchArea.value
+    const area = mapArea.value
     let origin = mapPoint.value
     // Explicit area and a typed name use area search even when GPS is in another city.
-    if (area.length > 0 && term.length > 0 && !useRadius) origin = null
+    if (!mapNearby.value) origin = null
     else if (origin == null) {
       const nearby = customerNearbyVisitLocation()
       if (nearby != null) origin = { longitude: nearby.location.getNumber('longitude')!, latitude: nearby.location.getNumber('latitude')!, area: '', address: '' } as IntakePoint
       else origin = await intakeDevicePoint(false)
     }
-    if (request != mapGeneration || account != crmOwner()) return
+    if (request != mapGeneration || account != crmOwner() || !companyChecked.value || !canDevelop.value) return
     const result = await intakeDiscover(term, area, origin, distances[radiusIndex.value] * 1000)
-    if (request != mapGeneration || account != crmOwner()) return
+    if (request != mapGeneration || account != crmOwner() || !companyChecked.value || !canDevelop.value) return
     mapRows.value = result.filter((c: IntakeCandidate): boolean => area.length == 0 || origin == null || c.poi.area == area || (area.endsWith('0000') && c.poi.area.startsWith(area.substring(0,2))) || (area.endsWith('00') && c.poi.area.startsWith(area.substring(0,4))))
     mapDone.value = true
   } catch (e) { if (request == mapGeneration && account == crmOwner()) mapError.value = crmMessage(e) }
@@ -338,18 +352,13 @@ async function load(append: boolean, preserveRows: boolean = false): Promise<voi
 function search(): void { searchDirectory(); if (!cohort.value && nearCurrent.value != null) { nearAnchor.value = nearCurrent.value; nearChanged.value = false }; listRevision.value++; load(false) }
 function toggleRecent(): void { recent.value = !recent.value; submittedTerm.value = keyword.value.trim(); search() }
 function submitSearch(): void {
-  if (mapOnly.value && mapBusy.value && keyword.value.trim() == mapTerm.value) return
+  if (kind.value == 'PUBLIC' && (companyBusy.value || mapBusy.value) && keyword.value.trim() == mapTerm.value) return
   submittedTerm.value = keyword.value.trim()
   search()
-  if (mapOnly.value) searchMap()
-}
-function findStoreOnMap(): void {
-  if (newMapTerm.value) submitSearch()
-  searchMap()
 }
 function manual(): void { if (keyword.value.trim() != mapTerm.value) { submitSearch(); return }; if (canManual.value) intakeManual(null, mapTerm.value) }
-function changeRadius(index: number): void { sheet.value = ''; radiusIndex.value = index; useRadius = true; search() }
-function pickSearchPoint(p: IntakePoint): void { mapPoint.value = p; picking.value = false; county.value = ''; city.value = ''; province.value = ''; search() }
+function changeRadius(index: number): void { sheet.value = ''; radiusIndex.value = index; useRadius.value = true; search() }
+function pickSearchPoint(p: IntakePoint): void { mapPoint.value = p; useRadius.value = true; picking.value = false; county.value = ''; city.value = ''; province.value = ''; search() }
 async function refreshLocation(reorder: boolean): Promise<void> {
   if (!visible || finding.value || cohort.value || (kind.value == 'PUBLIC' && !canPublic.value) || locationBusy.value || busy.value) return
   const version = ++locationGeneration; const account = crmOwner(); locationBusy.value = true
@@ -385,7 +394,7 @@ function openArea(): void {
   sheet.value = 'area'
   if (areas.value.length == 0 && !areaLoading.value) loadAreas()
 }
-function applyArea(): void { useRadius = false; mapPoint.value = null; province.value = draftProvince.value; city.value = draftCity.value; county.value = draftCounty.value; sheet.value = ''; search() }
+function applyArea(): void { useRadius.value = false; mapPoint.value = null; province.value = draftProvince.value; city.value = draftCity.value; county.value = draftCounty.value; sheet.value = ''; search() }
 function selectAllArea(): void {
   if (areaStep.value == 0) { draftProvince.value = ''; draftCity.value = '' }
   if (areaStep.value == 1) draftCity.value = ''
@@ -435,7 +444,7 @@ onShow(() => {
   visible = true
   const next = crmOwner()
   if (owner != next) {
-    resetNearby(); clearMap(); mapPoint.value = null; detailPoi.value = null; owner = next; generation++; areaGeneration++; areas.value = []
+    resetNearby(); clearMap(); mapPoint.value = null; useRadius.value = false; detailPoi.value = null; owner = next; generation++; areaGeneration++; areas.value = []
     province.value = ''; city.value = ''; county.value = ''; sheet.value = ''
     rows.value = []; total.value = null; cursor.value = ''
   }
@@ -455,7 +464,7 @@ onShow(() => {
 onHide(() => { clearMap(); visible = false; claimGeneration++; busy.value = false; stopNearby(); generation++; loading.value = false; areaGeneration++; areaLoading.value = false })
 onBackPress((): boolean => { if (picking.value) { picking.value = false; return true }; if (detailPoi.value != null) { if (!detailWorking.value) detailPoi.value = null; return true }; if (sheet.value.length > 0) { sheet.value = ''; return true }; return false })
 onUnload(() => { clearMap(); visible = false; claimGeneration++; busy.value = false; stopNearby(); generation++; areaGeneration++ })
-watch((): string => crmOwner(), (_value: string) => { submittedTerm.value = ''; keyword.value = ''; clearMap(); detailPoi.value = null; mapPoint.value = null; picking.value = false; claimGeneration++; busy.value = false; resetNearby(); generation++; areaGeneration++; areas.value = []; province.value = ''; city.value = ''; county.value = ''; sheet.value = ''; rows.value = []; total.value = null; cursor.value = '' })
+watch((): string => crmOwner(), (_value: string) => { submittedTerm.value = ''; keyword.value = ''; clearMap(); detailPoi.value = null; mapPoint.value = null; useRadius.value = false; picking.value = false; claimGeneration++; busy.value = false; resetNearby(); generation++; areaGeneration++; areas.value = []; province.value = ''; city.value = ''; county.value = ''; sheet.value = ''; rows.value = []; total.value = null; cursor.value = '' })
 </script>
 <style>
 @import '../../styles/customers.css';
@@ -495,6 +504,8 @@ watch((): string => crmOwner(), (_value: string) => { submittedTerm.value = ''; 
 .pool-empty-hint { margin-top: 8px; font-size: 14px; line-height: 22px; color: #626970; text-align: center; }
 .pool-result-state { margin-top: 4px; color: #637077; font-size: 12px; line-height: 18px; }
 .pool-manual-bar { flex-direction: row; align-items: center; justify-content: space-between; padding: 8px 20px; border-top-width: 1px; border-top-style: solid; border-top-color: #e4e7e9; background-color: #ffffff; }
+.pool-map-hint { color: #686d72; font-size: 12px; margin-top: 3px; }
+.pool-create { margin-left: 6px; border-color: #b9481c; color: #b9481c; }
 .pool-add { margin-top: 20px; width: 100%; }
 .pool-filter-row { min-height: 56px; flex-direction: row; align-items: center; justify-content: space-between; border-top-width: 1px; border-top-style: solid; border-top-color: #e4e7e9; }
 .pool-filter-value { flex: 1; margin-left: 12px; text-align: right; font-size: 13px; color: #626970; lines: 2; text-overflow: ellipsis; }

@@ -105,7 +105,9 @@ export async function intakeResolve(longitude: number, latitude: number, system:
     if (row.getString('status') != 'RESOLVED') throw new Error('地址未解析成功，请重新定位')
     return { longitude: coordinate(row, 'amapLongitude', 180), latitude: coordinate(row, 'amapLatitude', 90), area: requiredString(row, 'adcode'), address: requiredString(row, 'formattedAddress') } as IntakePoint
   } catch (e) {
-    if (!allowPending || crmMessage(e) != apiErrorMessage('', 503) || (system != 'WGS84' && system != 'GCJ02')) throw e
+    const message = crmMessage(e)
+    const unavailable = message == apiErrorMessage('', 503) || message == apiErrorMessage('AMAP_DAILY_LIMIT', 503) || message == apiErrorMessage('AMAP_RATE_LIMIT', 503)
+    if (!allowPending || !unavailable || (system != 'WGS84' && system != 'GCJ02')) throw e
     // 坐标保留真实选点，地区和地址必须由用户填写、后台核验。
     const point = { longitude: longitude, latitude: latitude, area: '', address: '', locationPending: true } as IntakePoint
     if (system == 'WGS84') {

@@ -5,11 +5,12 @@
     <scroll-view class="sw-grow" direction="vertical"><view class="i-content">
       <view class="sw-between"><text class="i-caption sw-grow">拖动地图，把中心标记对准门店</text><button class="i-link" :disabled="busy" @click="locate">当前位置</button></view>
       <text v-if="point != null" class="c-text">{{ point!.address.length > 0 ? point!.address : point!.longitude.toFixed(6) + ', ' + point!.latitude.toFixed(6) }}</text>
+      <text v-if="needsAddress && !busy && error.length == 0" class="i-caption">确认位置后解析地址，可继续拖动调整。</text>
       <text v-if="point?.locationPending == true && !busy && error.length == 0" class="i-notice-text">地址解析暂不可用。请确认选点在门店，地区与地址待人工核验。</text>
       <text v-if="busy" class="i-caption">正在获取位置…</text><view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text></view>
       <view v-for="row in results" :key="row.poi.id" class="i-row" @click="select(row)"><text class="i-name">{{ row.poi.name }}</text><text class="i-address">{{ row.poi.address }}</text></view>
     </view></scroll-view>
-    <view class="i-footer"><button class="i-primary" :disabled="busy || moving || point == null || error.length > 0" @click="confirm">使用此位置</button></view>
+    <view class="i-footer"><button class="i-primary" :disabled="busy || moving || point == null || (!needsAddress && error.length > 0)" @click="confirm">使用此位置</button></view>
   </view>
 </template>
 <script setup lang="uts">
@@ -20,53 +21,63 @@ const props = defineProps<LocationPickerProps>()
 const emit = defineEmits<{ (event: 'selected', point: IntakePoint): void; (event: 'close'): void }>()
 const point = ref<IntakePoint | null>(props.initial); const busy = ref(false); const error = ref(''); const keyword = ref(props.storeName ?? ''); const results = ref<IntakeCandidate[]>([])
 const moving = ref(false)
-function setMoving(active: boolean): void { moving.value = active }
 let generation = 0; const account = crmOwner()
+const needsAddress = ref(false)
 function current(request: number): boolean { return request == generation && account == crmOwner() }
-let pickTimer = 0
-let pendingCenter = ''
-function cancelPick(): void {
-  generation++
-  clearTimeout(pickTimer)
-  pickTimer = 0; pendingCenter = ''; busy.value = false
+function cancelPick(): void { generation++; busy.value = false }
+function setMoving(active: boolean): void {
+  moving.value = active
+  if (active && busy.value && needsAddress.value) cancelPick()
 }
-function pickError(): void { cancelPick(); error.value = '未能读取地图中心，请再次拖动或点选门店位置' }
-async function locate(): Promise<void> { if (busy.value) return; const request = ++generation; busy.value = true; error.value = ''; results.value = []; try { const p = await intakeDevicePoint(props.nearbyOnly != true, props.allowPending == true); if (current(request)) point.value = p } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) busy.value = false } }
+function pickError(): void {
+  cancelPick(); needsAddress.value = false; point.value = null
+  error.value = '未能读取地图中心，请再次拖动或点选门店位置'
+}
+async function locate(): Promise<void> {
+  if (busy.value || account != crmOwner()) return
+  const request = ++generation; busy.value = true; error.value = ''; results.value = []
+  try {
+    const p = await intakeDevicePoint(props.nearbyOnly != true, props.allowPending == true)
+    if (current(request)) { point.value = p; needsAddress.value = false }
+  } catch (e) { if (current(request)) error.value = crmMessage(e) }
+  finally { if (current(request)) busy.value = false }
+}
 function centerKey(longitude: number, latitude: number): string {
   return longitude.toFixed(6) + ',' + latitude.toFixed(6)
-}
-async function resolveCenter(request: number, longitude: number, latitude: number): Promise<void> {
-  if (!current(request)) return
-  try {
-    const resolved = await intakeResolve(longitude, latitude, 'GCJ02', props.allowPending == true)
-    if (current(request)) point.value = resolved
-  } catch (e) {
-    if (current(request)) error.value = crmMessage(e)
-  } finally {
-    if (current(request)) { busy.value = false; pendingCenter = '' }
-  }
 }
 function pick(longitude: number, latitude: number): void {
   if (account != crmOwner()) return
   if (!Number.isFinite(longitude) || !Number.isFinite(latitude) || Math.abs(longitude) > 180 || Math.abs(latitude) > 90 || (longitude == 0 && latitude == 0)) { pickError(); return }
-  const key = centerKey(longitude, latitude)
-  if (pendingCenter == key) return
-  cancelPick()
-  error.value = ''; results.value = []
   const previous = point.value
-  if (previous != null && previous.address.length > 0 && centerKey(previous.longitude, previous.latitude) == key) return
-  if (props.nearbyOnly == true) {
-    point.value = { longitude: longitude, latitude: latitude, area: '', address: '' } as IntakePoint
+  if (previous != null && centerKey(previous.longitude, previous.latitude) == centerKey(longitude,latitude)
+      && (previous.address.length > 0 || needsAddress.value || previous.locationPending == true)) {
+    error.value = ''
     return
   }
-  const request = generation
-  pendingCenter = key; busy.value = true
-  pickTimer = setTimeout(() => { resolveCenter(request, longitude, latitude) }, 300)
+  // 连续拖动只更新本地选点，确认最终位置后才反查一次。仅用来搜索附近时不需要门牌。
+  cancelPick(); error.value = ''; results.value = []
+  point.value = { longitude: longitude, latitude: latitude, area: '', address: '' } as IntakePoint
+  needsAddress.value = props.nearbyOnly != true
 }
-async function search(): Promise<void> { if (busy.value) return; if (keyword.value.trim().length == 0) { error.value = '请输入门店或地址关键词'; return }; const request = ++generation; busy.value = true; error.value = ''; results.value = []; try { const rows = await intakeDiscover(keyword.value, props.area, props.storeName != null ? null : point.value, 5000); if (!current(request)) return; results.value = rows; if (rows.length == 0) error.value = '未找到匹配位置，可点选地图或调整关键词' } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) busy.value = false } }
-function select(row: IntakeCandidate): void { const p = row.poi; cancelPick(); point.value = { poiId: p.id, poiName: p.name, longitude: p.longitude, latitude: p.latitude, area: p.area, address: p.address } as IntakePoint; results.value = []; error.value = '' }
+async function search(): Promise<void> { if (busy.value || account != crmOwner()) return; if (keyword.value.trim().length == 0) { error.value = '请输入门店或地址关键词'; return }; const request = ++generation; busy.value = true; error.value = ''; results.value = []; try { const rows = await intakeDiscover(keyword.value, props.area, props.area.length > 0 ? null : point.value, 5000); if (!current(request)) return; results.value = rows; if (rows.length == 0) error.value = '未找到匹配位置，可点选地图或调整关键词' } catch (e) { if (current(request)) error.value = crmMessage(e) } finally { if (current(request)) busy.value = false } }
+function select(row: IntakeCandidate): void { const p = row.poi; cancelPick(); needsAddress.value = false; point.value = { poiId: p.id, poiName: p.name, longitude: p.longitude, latitude: p.latitude, area: p.area, address: p.address } as IntakePoint; results.value = []; error.value = '' }
 function close(): void { cancelPick(); emit('close') }
-function confirm(): void { if (!busy.value && !moving.value && point.value != null && error.value.length == 0 && account == crmOwner()) emit('selected', point.value!) }
+async function confirm(): Promise<void> {
+  if (busy.value || moving.value || point.value == null || account != crmOwner()) return
+  if (!needsAddress.value) {
+    if (error.value.length == 0) emit('selected', point.value!)
+    return
+  }
+  const request = ++generation; const center = point.value!
+  busy.value = true; error.value = ''
+  try {
+    const resolved = await intakeResolve(center.longitude, center.latitude, 'GCJ02', props.allowPending == true)
+    if (!current(request) || moving.value) return
+    needsAddress.value = false; point.value = resolved
+    emit('selected', resolved)
+  } catch (e) { if (current(request)) error.value = crmMessage(e) }
+  finally { if (current(request)) busy.value = false }
+}
 onMounted(() => { if (props.storeName == null && point.value == null) locate() })
 onUnmounted(cancelPick)
 </script>
