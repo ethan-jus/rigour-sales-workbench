@@ -21,7 +21,7 @@ function fixture(storage=new Map()) {
   '../../services/customer-cache.uts':{invalidateCustomerCache:()=>events.push('invalidate')},'../../services/config.uts':{appEnvironment:{environment:'test'}}}
  const ctx={exports:{},require:n=>modules[n]??{},ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},nextTick:f=>f(),onBackPress:()=>{},onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,Promise,Error,Map,Date,console,setInterval,clearInterval,uni:{getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),showToast:v=>events.push(v.title),showModal:v=>modals.push(v),navigateBack:()=>events.push('back'),redirectTo:({url})=>events.push(url)}}
  const source=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-   + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings, sheet, offlineMode, startRecording, retainAndContinue, canRetainMissing };'
+   + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings, sheet, offlineMode, startRecording, retainAndContinue, canRetainMissing, retainOnly, canRetainOnly };'
    + '\nexports.followup = { openFollowupDate, closeSheet, firstFollowupDay, followupPickerDay, followupDateLabel, chooseNextDate, clearFollowup };'
  vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; owner=crmOwner(); exports.api={offlineName,selectedPeople,reload,retryPending,pendingDraft,confirmPendingCancel,minimumRecordingSeconds,confirmedRecordingTotal,remindPaused,visibleAgain:()=>{pageVisible=true},distanceLabel,refreshVisitDistance,setDistanceTarget:(t)=>{distanceTarget=t},media,visiblePhotoCount,pendingMaterials,takePhoto,photoCaptureActive,completeVisit,cancelVisit,interruptVisit,permissionMessage,interrupted,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
  const mediaModule = modules['../../services/crm-media.uts']
@@ -52,6 +52,36 @@ test('missing-segment continuation always requests explicit confirmation from th
    assert.equal(a.busy.value,false)
    assert.ok(!events.includes('stop')&&!events.includes('queue'))
  }
+})
+test('a paused or cancelled visit can retain missing evidence only after separate confirmation, without resuming or submitting',async()=>{
+  for(const action of ['paused','cancelled','reject','switched','left','saving']){
+    const f=fixture(), {a,mediaModule,events,modals}=f
+    Object.assign(a.audio.recorder,{phase:'save-error',captureId:'capture',owner:'tenant:user',mediaRevision:1,missingSegment:true})
+    if(action==='cancelled'){
+      f.delayFinish(async()=>{throw Error('录音保存失败')})
+      const cancel=a.cancelVisit();await flush()
+      assert.equal(f.calls[0].url,'/sales/me/visits/capture/cancel')
+      f.calls[0].resolve({});await cancel
+      assert.equal(a.status.value,'CANCELLED');assert.ok(!events.includes('back'))
+    }
+    assert.equal(a.audio.canRetainMissing.value,false)
+    assert.equal(a.audio.canRetainOnly.value,true)
+    const retained=[]
+    mediaModule.crmRetainWithoutRecording=async(id,current)=>{assert.equal(current(),true);retained.push(id)}
+    const pending=a.audio.retainOnly()
+    assert.equal(modals.length,1)
+    assert.match(modals[0].content,/不会启动麦克风或提交拜访/)
+    assert.deepEqual(retained,[])
+    if(action==='switched') f.switchOwner()
+    if(action==='left') f.leave()
+    if(action==='saving') a.audio.recorder.phase='saving'
+    modals[0].success({confirm:action!=='reject'})
+    await pending
+    assert.deepEqual(retained,['paused','cancelled'].includes(action)?['capture']:[])
+    assert.ok(!events.includes('queue')&&!events.some(e=>e.startsWith('start microphone')))
+    assert.equal(f.calls.length,action==='cancelled'?1:0)
+    assert.equal(a.busy.value,false)
+  }
 })
 test('optional follow-up picker opens at tomorrow without setting a date until confirmed',()=>{
  const {a,followup,events}=fixture()

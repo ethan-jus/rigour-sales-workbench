@@ -614,6 +614,29 @@ export function crmRetryRecording(): void {
   else if (crmRecorder.phase == 'paused' || crmRecorder.phase == 'interrupted') recorder?.resume()
   else if (recorder != null) updateRecorder(recorder!.snapshot())
 }
+// 结束或暂停时不能为摆脱保存失败而重开麦克风。保留确认缺失的本段记录，暂停状态随拜访保留。
+export async function crmRetainWithoutRecording(capture: string, stillHere: () => boolean): Promise<void> {
+  const instance = recorder
+  const owner = crmMediaOwner(); const revision = crmOwner(); const version = saveGeneration; const finishing = finishGeneration
+  const current = (): boolean => stillHere() && owner.length > 0 && owner == crmMediaOwner() && revision == crmOwner() &&
+    instance == recorder && saveGeneration == version && finishGeneration == finishing && !segmentPending && !indexed &&
+    crmRecorder.owner == owner && crmRecorder.captureId == capture && crmRecorder.phase == 'save-error' && crmRecorder.missingSegment
+  if (instance == null || instance!.retainMissing == null || !current()) throw new Error('录音状态已变化，请核对当前拜访')
+  if (!(await instance!.retainMissing!())) throw new Error('无法确认缺失文件或保存待查记录，请保留页面并重试保存')
+  if (!current()) throw new Error('录音状态已变化，请核对当前拜访')
+  if (!crmEndingVisit(capture) && !crmUserPaused(capture)) {
+    uni.setStorageSync(pauseKey(owner,capture), '1')
+    if (!crmUserPaused(capture)) throw new Error('暂时无法保存暂停状态，请重试')
+  }
+  if (!crmRecorder.unresolvedCaptures.includes(capture)) crmRecorder.unresolvedCaptures.push(capture)
+  automaticCapture = ''; automaticOwner = ''; segmentGeneration++
+  clearInterval(timer); timer = 0
+  instance!.dispose(); recorder = null
+  crmRecorder.phase = 'idle'; crmRecorder.missingSegment = false; crmRecorder.durationMs = 0; crmRecorder.unindexedDurationMs = 0
+  crmRecorder.message = '缺失的录音记录已保留待查，本段暂不计入时长'
+  crmRecorder.mediaRevision++
+  releaseVisitRecording()
+}
 // 仅处理用户确认的文件缺失。保留旧段记录，既不计时也不代替完成拜访。
 export async function crmRetainAndContinue(capture: string, stillHere: () => boolean): Promise<void> {
   const instance = recorder
@@ -684,17 +707,21 @@ function recoverUploadQueue(): void {
   const owner = crmMediaOwner(); if (owner.length == 0) return
   // #ifdef APP-ANDROID || APP-HARMONY
   if (crmRecorder.phase == 'save-error' && crmRecorder.owner == owner) recorder?.retrySave()
+  const unresolved = new Set<string>()
   const recoveryWarning = (message: string, capture: string): void => {
     if (owner != crmMediaOwner()) return
     crmUploadState.message = message
-    if (capture.length > 0 && !crmRecorder.unresolvedCaptures.includes(capture)) crmRecorder.unresolvedCaptures.push(capture)
+    if (capture.length == 0) return
+    unresolved.add(capture)
+    if (!crmRecorder.unresolvedCaptures.includes(capture)) crmRecorder.unresolvedCaptures.push(capture)
   }
   recoverPendingVisitClips(owner, (clip: SavedClip) => {
     if (owner != crmMediaOwner() || clip.owner != owner) return
     const capture = clip.captureId ?? ''
     if (capture.length == 0) return
     associateRecording(clip, owner, capture)
-    crmRecorder.unresolvedCaptures = crmRecorder.unresolvedCaptures.filter((id: string): boolean => id != capture)
+    // 同一次拜访可能同时有多个待查段。恢复一段不能覆盖另一段的失败提示。
+    if (!unresolved.has(capture)) crmRecorder.unresolvedCaptures = crmRecorder.unresolvedCaptures.filter((id: string): boolean => id != capture)
     crmRecorder.mediaRevision++
     crmQueueUpload(capture, owner)
   }, recoveryWarning).catch((_) => recoveryWarning('录音恢复记录暂不可读，请保留本机材料', ''))

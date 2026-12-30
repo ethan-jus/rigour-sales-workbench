@@ -534,6 +534,63 @@ test('retaining a missing segment starts a distinct segment while keeping old ti
   assert.equal(f.media.crmEndingVisit('capture'),false)
   assert.deepEqual(f.commands.map(c=>c.url),['/sales/me/visits/capture'])
 })
+test('retaining without a microphone starts no new clip, keeps a deliberate pause, and never submits or counts missing time',async()=>{
+  for(const mode of ['open','paused','ending']) {
+    const f=missingSegmentFixture()
+    if(mode==='paused') {
+      f.recordingEvent('recording')
+      f.media.crmPauseVisitRecording('capture')
+      f.recordingEvent('save-error',null,300000,true)
+      assert.equal(f.media.crmUserPaused('capture'),true)
+    }
+    if(mode==='ending') f.storage.set('rigour.crm.ending.v1.tenant%3Aone.capture','1')
+    f.permissionIssue('麦克风权限不足')
+    await f.media.crmRetainWithoutRecording('capture',()=>true)
+    assert.equal(f.media.crmRecording(),false)
+    assert.equal(f.media.crmRecorder.missingSegment,false)
+    assert.equal(f.media.crmRecorder.unindexedDurationMs,0)
+    assert.deepEqual(plain(f.media.crmRecorder.unresolvedCaptures),['capture'])
+    assert.equal(f.media.crmMedia('capture').recordings.length,0)
+    assert.equal(f.media.crmEndingVisit('capture'),mode==='ending')
+    assert.equal(f.media.crmUserPaused('capture'),mode!=='ending')
+    f.media.crmEnsureAutomaticRecording('capture')
+    assert.equal(f.starts.length,1)
+    assert.equal(f.commands.length,0)
+    await f.media.crmFinishRecording('capture',true)
+    assert.equal(f.starts.length,1)
+  }
+})
+test('the missing file must remain confirmed and retained on the same account and page before releasing the recorder',async()=>{
+  for(const change of [
+    f=>f.retainMissing(async()=>false),
+    f=>f.retainMissing(async()=>{f.session.userId='other';return true}),
+    f=>f.retainMissing(async()=>{f.recordingEvent('saving');f.recordingEvent('save-error',null,300000,true);return true}),
+    f=>f.retainMissing(async()=>{f.storage.set=()=>{};return true}),
+    f=>f.recordingEvent('save-error'),f=>f.session.authenticated=false
+  ]) {
+    const f=missingSegmentFixture();change(f)
+    await assert.rejects(f.media.crmRetainWithoutRecording('capture',()=>true))
+    assert.equal(f.media.crmRecording(),true)
+    assert.equal(f.starts.length,1)
+    assert.equal(f.commands.length,0)
+  }
+  const f=missingSegmentFixture()
+  await assert.rejects(f.media.crmRetainWithoutRecording('other',()=>true))
+  await assert.rejects(f.media.crmRetainWithoutRecording('capture',()=>false))
+  assert.equal(f.media.crmRecording(),true)
+})
+test('recovering a different segment for the same visit does not erase a missing-file warning',async()=>{
+  const f=mediaFixture()
+  f.failedUpload(true)
+  f.restoreClips(async(owner,saved,warn)=>{
+    warn('未找到文件','capture')
+    saved({...f.clip,owner,captureId:'capture'})
+  })
+  f.media.startCrmUploadQueue()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(plain(f.media.crmRecorder.unresolvedCaptures),['capture'])
+  assert.equal(f.media.crmMedia('capture').recordings.length,1)
+})
 test('a failed manual finish stays blocked but permits explicit recovery, and a concurrent automatic finish stays fenced',async()=>{
   const f=missingSegmentFixture()
   await assert.rejects(f.media.crmFinishRecording('capture',true),/录音文件缺失/)

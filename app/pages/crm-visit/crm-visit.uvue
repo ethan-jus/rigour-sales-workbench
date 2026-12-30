@@ -33,9 +33,13 @@
         <text v-if="loading" class="cv-muted cv-loading">正在加载拜访记录…</text>
         <view v-if="baseLoaded && !ready && !loading" class="cv-card"><text class="cv-heading">{{ status == 'CHECKED_IN' ? '拜访进行中' : '拜访已结束' }}</text><text v-if="note.length > 0" class="cv-paragraph">{{ note }}</text><button v-if="submitted && !cancelled" class="cv-result-link" @click="openVerification">查看核验详情与申诉 ›</button></view>
         <view v-if="ready && cancelled && captureId.length > 0" class="cv-card cv-card-last"><text class="cv-heading">现场材料</text><view class="cv-audio-row" hover-class="sw-pressed" @click="openEvidence"><work-image class="cv-icon" src="/static/visits/mic.svg" /><view class="cv-audio-copy"><text class="cv-label">录音与原文</text><text class="cv-small">查看已保存录音</text></view><work-image class="cv-arrow" src="/static/home/chevron-right.svg" /></view></view>
-        <view v-if="ready && (interrupted || cancelled) && recordingHere && crmRecorder.phase == 'save-error'" class="cv-card">
-          <text class="cv-label">本机录音待保存</text><button class="cv-text-action" @click="retryRecording">重试保存</button>
+        <view v-if="ready && recordingHere && crmRecorder.phase == 'save-error'" class="cv-card">
+          <text class="cv-error-text">本段录音未保存，暂未计入时长。请保留当前页面并重试。</text>
+          <button class="cv-text-action" :disabled="busy" @click="retryRecording">重试保存</button>
+          <button v-if="canRetainMissing" class="cv-text-action" :disabled="busy" @click="retainAndContinue">保留待查，继续录音</button>
+          <button v-if="canRetainOnly" class="cv-text-action" :disabled="busy" @click="retainOnly">保留待查，不再录音</button>
         </view>
+        <view v-else-if="ready && crmRecorder.unresolvedCaptures.includes(captureId)" class="cv-error"><text class="cv-error-text">本次拜访有录音已保留待查，暂未计入时长。请保留应用数据并联系管理员。</text></view>
         <view v-if="ready && cancelled && note.length > 0" class="cv-card"><text class="cv-label">保留的拜访备注</text><text class="cv-paragraph">{{ note }}</text></view>
         <view v-if="ready && cancelled && media.photos.length > 0" class="cv-card">
           <text class="cv-label">已保留的照片</text><view class="cv-photos"><work-image v-for="photo in media.photos" :key="photo.id" class="cv-photo" :src="photoPath(photo)" mode="aspectFill" @click="preview(photo)" /></view>
@@ -44,12 +48,6 @@
           <view v-if="submitted && syncStatus == 'CONFLICT'" class="cv-error"><text class="cv-error-text">拜访已保存，门店资料有更新，请在客户详情核实</text></view>
           <text v-if="submitted && (syncStatus == 'NONE' || syncStatus == 'PENDING')" class="cv-muted cv-notice">门店信息同步中</text>
           <view v-if="recordingInterrupted" class="cv-error"><text class="cv-error-text">{{ recordingNotice }}</text><button class="cv-text-action" :disabled="busy" @click="resumeRecording">恢复录音</button></view>
-          <view v-if="recordingHere && crmRecorder.phase == 'save-error'" class="cv-error">
-            <text class="cv-error-text">本段录音未保存，暂未计入时长。请保留当前页面并重试。</text>
-            <button class="cv-text-action" :disabled="busy" @click="retryRecording">重试保存</button>
-          </view>
-          <view v-else-if="crmRecorder.unresolvedCaptures.includes(captureId)" class="cv-error"><text class="cv-error-text">本次拜访有录音已保留待查，暂未计入时长。请保留应用数据并联系管理员。</text></view>
-          <button v-if="canRetainMissing" class="cv-text-action" :disabled="busy" @click="retainAndContinue">保留待查，继续录音</button>
 
           <template v-if="!submitted">
             <text class="cv-muted cv-notice">完成拜访即可延续客户保护；录音时长用于有效拜访核验，不是完成拜访的门槛。</text>
@@ -162,6 +160,8 @@
           <button v-if="status == 'CHECKED_IN' && recordingHere && recordingActive && !rules.automaticRecording" class="cv-text-action" :disabled="busy" @click="stopRecording">停止录音</button>
           <button v-if="recordingInterrupted" class="cv-text-action" :disabled="busy" @click="resumeRecording">恢复录音</button>
           <button v-if="recordingHere && (crmRecorder.phase == 'save-error' || crmRecorder.phase == 'saved')" class="cv-text-action" :disabled="busy" @click="retryRecording">重试保存</button>
+          <button v-if="canRetainMissing" class="cv-text-action" :disabled="busy" @click="retainAndContinue">保留待查，继续录音</button>
+          <button v-if="canRetainOnly" class="cv-text-action" :disabled="busy" @click="retainOnly">保留待查，不再录音</button>
           <button class="cv-complete cv-contact-save" @click="closeSheet">收起</button>
         </template>
         <template v-else-if="sheetField == 'progress'">
@@ -190,7 +190,7 @@
 import { workDiagnosticReason } from '../../services/work-diagnostic-reason.uts'
 import { recordWorkDiagnostic } from '../../services/work-diagnostics.uts'
 import { crmDeparture, ensureCrmDeparture, stopCrmDeparture } from '../../services/crm-departure.uts'
-import { crmRetainAndContinue } from '../../services/crm-media.uts'
+import { crmRetainAndContinue, crmRetainWithoutRecording } from '../../services/crm-media.uts'
 import { workPermissionIssue, workLocationIssue, openWorkPermissionSettings } from '../../services/location.uts'
 import { openWorkVoiceEnrollment, takeEnrolledAction } from '../../services/voice-profile.uts'
 import { needsStoreConfirmation, pendingLocalVisit, localVisit, LocalVisit, saveLocalVisit, removeLocalVisit, visitKits } from '../../services/offline-visit.uts'
@@ -255,8 +255,9 @@ const businessRows = computed((): BusinessRow[] => fieldwork.value.businesses.ma
 const recordingHere = computed((): boolean => crmRecorder.captureId == captureId.value && crmRecorder.owner == crmMediaOwner())
 const recordingProblem = ref('')
 const userPaused = computed((): boolean => crmRecorder.mediaRevision >= 0 && crmUserPaused(captureId.value))
-const canRetainMissing = computed((): boolean => ready.value && status.value == 'CHECKED_IN' && !submitted.value && !interrupted.value &&
-  !cancelled.value && !ending.value && !userPaused.value && recordingHere.value && crmRecorder.phase == 'save-error' && crmRecorder.missingSegment)
+const canRetainOnly = computed((): boolean => ready.value && recordingHere.value && crmRecorder.phase == 'save-error' && crmRecorder.missingSegment)
+const canRetainMissing = computed((): boolean => canRetainOnly.value && status.value == 'CHECKED_IN' && !submitted.value && !interrupted.value &&
+  !cancelled.value && !ending.value && !userPaused.value)
 let pauseReminderAt = 0
 function toggleRecording(): void {
   if (busy.value || ending.value || status.value != 'CHECKED_IN') return
@@ -707,19 +708,24 @@ function resumeRecording(): void { try { crmResumeAutomaticRecording(captureId.v
 function startRecording(): void { try { crmStartRecording(captureId.value) } catch (e) { error.value = crmMessage(e) } }
 function stopRecording(): void { crmStopRecording() }
 function retryRecording(): void { crmRetryRecording(); refreshMedia() }
-async function retainAndContinue(): Promise<void> {
-  if (!pageVisible || busy.value || !canRetainMissing.value) return
+function retainAndContinue(): Promise<void> { return confirmRetention(true) }
+function retainOnly(): Promise<void> { return confirmRetention(false) }
+async function confirmRetention(resume: boolean): Promise<void> {
+  const available = (): boolean => resume ? canRetainMissing.value : canRetainOnly.value
+  if (!pageVisible || busy.value || !available()) return
   const account = crmOwner(); const capture = captureId.value; const version = generation
-  const current = (): boolean => pageVisible && account == crmOwner() && version == generation && capture == captureId.value && canRetainMissing.value
+  const current = (): boolean => pageVisible && account == crmOwner() && version == generation && capture == captureId.value && available()
   busy.value = true; error.value = ''
   try {
     const confirmed = await new Promise<boolean>((resolve) => { uni.showModal({
-      title: '保留本段待查并继续录音？',
-      content: '当前找不到本段录音文件，暂不计入录音时长。将保留原记录，能核对的文件恢复后仍归本次拜访。请确认仍在拜访现场。',
-      confirmText: '继续录音', cancelText: '返回', success: (result) => resolve(result.confirm), fail: (_) => resolve(false)
+      title: resume ? '保留本段待查并继续录音？' : '仅保留本段待查？',
+      content: resume ? '当前找不到本段录音文件，暂不计入录音时长。将保留原记录，能核对的文件恢复后仍归本次拜访。请确认仍在拜访现场。' : '找不到本段录音文件，将保留记录待查，暂不计入录音时长。此次操作不会启动麦克风或提交拜访。',
+      confirmText: resume ? '继续录音' : '仅保留', cancelText: '返回', success: (result) => resolve(result.confirm), fail: (_) => resolve(false)
     }) })
     if (!confirmed || !current()) return
-    await crmRetainAndContinue(capture, current)
+    if (resume) await crmRetainAndContinue(capture, current)
+    else await crmRetainWithoutRecording(capture, current)
+    if (pageVisible && account == crmOwner() && version == generation && sheet.value == 'recording') closeSheet()
   } catch (e) { if (pageVisible && account == crmOwner() && version == generation) error.value = crmMessage(e) }
   finally { busy.value = false }
 }
@@ -911,7 +917,11 @@ async function cancelVisit(): Promise<void> {
     uni.removeStorageSync(completionStorageKey()); completionBody = null
     if (recordingSaved) crmCompleteRecording(captureId.value)
     stopCrmDeparture(captureId.value)
-    if (version == generation && pageVisible) { removeLocalVisit(crmMediaOwner(),captureId.value); uni.showToast({ title: '拜访已取消', icon: 'none' }); uni.navigateBack() }
+    if (version == generation && pageVisible) {
+      removeLocalVisit(crmMediaOwner(),captureId.value)
+      uni.showToast({ title: recordingSaved ? '拜访已取消' : '拜访已取消，请先处理未保存的录音', icon: 'none' })
+      if (recordingSaved) uni.navigateBack()
+    }
   } catch (e) { if (account == crmOwner()) { error.value = crmMessage(e); ending.value = crmEndingVisit(captureId.value) } }
   finally { busy.value = false; completionStage.value = '' }
 }
