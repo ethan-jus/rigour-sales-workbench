@@ -16,8 +16,9 @@ function fixture(module='store-intake'){
  const call=async(...args)=>{calls.push(args);return object(await handler(...args))}
  const modules={
  './field-coordinates.uts':coordinates,
+ './api.uts':{apiErrorMessage:(_,status)=>'服务暂时不可用（'+status+'），请稍后重试。'},
  './field-media-upload.uts':{uploadFieldFile:call},
- './crm.uts':{crmTime:v=>v?'12-20 14:00':'暂无',crmCall:call,crmMutation:call,crmObject:r=>r.data,crmId:()=>String(++sequence),crmOwner:()=>owner},
+ './crm.uts':{crmMessage:e=>e.message,crmTime:v=>v?'12-20 14:00':'暂无',crmCall:call,crmMutation:call,crmObject:r=>r.data,crmId:()=>String(++sequence),crmOwner:()=>owner},
  './customer-cache.uts':{invalidateCustomerCache:()=>invalidations++},
  './location.uts':{requestDeviceLocation:success=>gps.push(success)},
  './customer-nearby.uts':{nearbyDistanceText:d=>d==null?'':d+'米'},
@@ -412,6 +413,113 @@ test('nearby search converts a device fix locally without requesting an address'
  await assert.rejects(request({longitude:0,latitude:0}),/坐标无效/)
  await assert.rejects(request({observedAt:Date.now()-35000}),/已过期/)
  assert.equal(f.calls.length,0)
+})
+test('逆查仅在后端启用待审且返回 503 时保留真实坐标，禁止伪造地址和地区',async()=>{
+ const f=fixture()
+ for (const enabled of [null,false,'true',true]) {
+   f.respond(()=>({data:{areas:[],pendingLocationReviewEnabled:enabled}}))
+   assert.equal((await f.api.intakeContext()).pendingLocationReviewEnabled,enabled === true)
+ }
+ const apiError = status => { throw new Error('服务暂时不可用（'+status+'），请稍后重试。') }
+ for (const code of [400,401,403,409,500]) {
+   f.respond(()=>apiError(code))
+   await assert.rejects(f.api.intakeResolve(120.1,30.2,'GCJ02',true))
+ }
+ f.respond(()=>apiError(503))
+ await assert.rejects(f.api.intakeResolve(120.1,30.2,'GCJ02'))
+ await assert.rejects(f.api.intakeResolve(120.1,30.2,'OTHER',true))
+ await assert.rejects(f.api.intakeResolve(0,0,'GCJ02',true))
+ const pin=await f.api.intakeResolve(120.1,30.2,'GCJ02',true)
+ assert.deepEqual({...pin},{longitude:120.1,latitude:30.2,area:'',address:'',locationPending:true})
+ const fromGps = (overrides={})=>{
+   const promise=f.api.intakeDevicePoint(true,true)
+   const now=Date.now()
+   f.gps.at(-1)({longitude:120.1,latitude:30.2,coordinateSystem:'WGS84',accuracy:15,requestedAt:now,observedAt:now,...overrides})
+   return promise
+ }
+ assert.deepEqual({...await fromGps()},{longitude:120.104803,latitude:30.197725,area:'',address:'',locationPending:true})
+ await assert.rejects(fromGps({accuracy:201}),/精度不足/)
+ await assert.rejects(fromGps({observedAt:Date.now()-35000}),/已过期/)
+ f.respond(()=>({data:{status:'RESOLVED',amapLongitude:120.1,amapLatitude:30.2,adcode:'330105',formattedAddress:'门牌'}}))
+ assert.deepEqual({...await f.api.intakeResolve(120.1,30.2,'GCJ02',true)},{longitude:120.1,latitude:30.2,area:'330105',address:'门牌'})
+})
+function leadPage(f){
+ const source=fs.readFileSync(path.join(__dirname,'../app/pages/store-lead/store-lead.uvue'),'utf8')
+ const script=source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'')
+ const ctx={...f.api,ref:value=>({value}),computed:get=>({get value(){return get()}}),
+   crmOwner:()=>'tenant:user',crmMessage:error=>error.message,hasPermission:()=>true,
+   uni:{setNavigationBarTitle(){},showToast(){}},onLoad(){},onUnload(){},onBackPress(){},watch(){},removeDownloadedFile(){}}
+ vm.createContext(ctx)
+ const run=code=>vm.runInContext(code,ctx)
+ run(ts.transpile(script,{target:ts.ScriptTarget.ES2022}))
+ run("account=crmOwner(); name.value='小铁台球'; type.value='POI_080113'")
+ return {run,ctx}
+}
+test('待审提报必须明确选择授权区县，保留手填地址及照片要求，旧版关闭入口',async()=>{
+ const f=fixture()
+ const {run,ctx}=leadPage(f)
+ const areas=[{code:'330000',name:'浙江省',level:'PROVINCE'},
+   {code:'330100',name:'杭州市',parentCode:'330000',level:'PREFECTURE'},
+   {code:'330105',name:'拱墅区',parentCode:'330100',level:'COUNTY'},
+   {code:'441900',name:'东莞市',level:'PREFECTURE'}]
+ let enabled=false
+ f.respond(path=>{
+   if(path.endsWith('/context'))return {data:{areas,pendingLocationReviewEnabled:enabled}}
+   if(path.endsWith('/types'))return {data:[{dictionaryItemCode:'POI_080113',dictionaryItemName:'球馆'}]}
+   return {...lead,locationPending:true,hasStorefrontPhoto:true}
+ })
+ await run('load()')
+ run("openChoice('area'); choose({code:'330105'})")
+ assert.equal(run('allowPending.value'),false)
+ enabled=true
+ run("selectedArea.value=''")
+ await run('load()')
+ assert.equal(run('allowPending.value'),false)
+ for (const code of ['330000','330100','000000']) {
+   run("area.value=selectedArea.value='"+code+"'")
+   assert.equal(run('allowPending.value'),false)
+ }
+ run("openChoice('area'); choose({code:'441900'})")
+ assert.equal(run('allowPending.value'),true)
+ run("openChoice('area'); choose({code:'330105'}); picked({longitude:120.1,latitude:30.2,locationPending:true,area:'',address:''})")
+ assert.equal(run('area.value'),'330105')
+ assert.equal(run('pointLabel.value'),'120.100000, 30.200000')
+ await run('submit()')
+ assert.match(run('error.value'),/详细地址/)
+ await run("address.value='测试路 49 号'; submit()")
+ assert.match(run('error.value'),/门头照片/)
+ ctx.hasPermission=()=>false
+ await run("photoPath.value='photo.jpg'; submit()")
+ ctx.hasPermission=()=>true
+ await run("areas.value=[]; submit()")
+ assert.equal(f.calls.filter(call=>call[0].includes('/leads')).length,0)
+ await run('load()')
+ await run('submit()')
+ assert.equal(run('lead.value.locationPending'),true)
+ const [path,file,body]=f.calls.at(-1)
+ assert.equal(path,'/crm/stores/leads/with-photo')
+ assert.equal(file,'photo.jpg')
+ assert.deepEqual(JSON.parse(body.command),{name:'小铁台球',address:'测试路 49 号',areaCode:'330105',longitude:120.1,latitude:30.2,
+   coordinateSystem:'GCJ02',amapPoiId:null,locationPending:true,storeTypeCode:'POI_080113',publicPhone:null,requestId:'1'})
+})
+test('退回重提保留待审标识，重新选中已解析位置时正常提交不带待审字段',async()=>{
+ const f=fixture(),{run}=leadPage(f)
+ f.respond(path=>path.endsWith('/with-photo') ? {...lead,hasStorefrontPhoto:true} : {data:{...lead,locationPending:true}})
+ run("ready.value=true; pendingLocationReviewEnabled.value=true; areas.value=[{code:'330105',level:'COUNTY'}]; area.value='330105'; address.value='详细门牌'; id.value='22'; lead.value={id:'22',area:'330105',status:'REJECTED',coordinateSystem:'GCJ02',locationPending:true,longitude:120.1,latitude:30.2,revision:4}")
+ await run('edit()')
+ assert.equal(run('point.value.locationPending'),true)
+ await run("photoPath.value='a.jpg'; submit()")
+ const resubmit=JSON.parse(f.calls.at(-1)[2].command)
+ assert.equal(resubmit.revision,4)
+ assert.equal(resubmit.proposal.locationPending,true)
+ assert.equal(resubmit.proposal.address,'详细门牌')
+ run("lead.value.status='REJECTED'")
+ await run('edit()')
+ await run("photoPath.value='b.jpg'; picked({longitude:120.11,latitude:30.21,area:'330105',address:'地图门牌'}); submit()")
+ const verified=JSON.parse(f.calls.at(-1)[2].command)
+ assert.equal('locationPending' in verified.proposal,false)
+ assert.equal(verified.proposal.longitude,120.11)
+ assert.equal(run('lead.value.locationPending'),false)
 })
 test('nearby-only picker uses GCJ02 pin coordinates without reverse geocoding or accepting a missing fix',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../app/components/intake-location-picker/intake-location-picker.uvue'),'utf8')
