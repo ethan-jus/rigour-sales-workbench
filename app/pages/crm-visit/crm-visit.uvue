@@ -48,7 +48,8 @@
             <text class="cv-error-text">本段录音未保存，暂未计入时长。请保留当前页面并重试。</text>
             <button class="cv-text-action" :disabled="busy" @click="retryRecording">重试保存</button>
           </view>
-          <view v-else-if="crmRecorder.unresolvedCaptures.includes(captureId)" class="cv-error"><text class="cv-error-text">本次拜访有录音未能恢复，未计入时长。请保留应用数据并联系管理员。</text></view>
+          <view v-else-if="crmRecorder.unresolvedCaptures.includes(captureId)" class="cv-error"><text class="cv-error-text">本次拜访有录音已保留待查，暂未计入时长。请保留应用数据并联系管理员。</text></view>
+          <button v-if="canRetainMissing" class="cv-text-action" :disabled="busy" @click="retainAndContinue">保留待查，继续录音</button>
 
           <template v-if="!submitted">
             <text class="cv-muted cv-notice">完成拜访即可延续客户保护；录音时长用于有效拜访核验，不是完成拜访的门槛。</text>
@@ -189,6 +190,7 @@
 import { workDiagnosticReason } from '../../services/work-diagnostic-reason.uts'
 import { recordWorkDiagnostic } from '../../services/work-diagnostics.uts'
 import { crmDeparture, ensureCrmDeparture, stopCrmDeparture } from '../../services/crm-departure.uts'
+import { crmRetainAndContinue } from '../../services/crm-media.uts'
 import { workPermissionIssue, workLocationIssue, openWorkPermissionSettings } from '../../services/location.uts'
 import { openWorkVoiceEnrollment, takeEnrolledAction } from '../../services/voice-profile.uts'
 import { needsStoreConfirmation, pendingLocalVisit, localVisit, LocalVisit, saveLocalVisit, removeLocalVisit, visitKits } from '../../services/offline-visit.uts'
@@ -252,6 +254,8 @@ const businessRows = computed((): BusinessRow[] => fieldwork.value.businesses.ma
 const recordingHere = computed((): boolean => crmRecorder.captureId == captureId.value && crmRecorder.owner == crmMediaOwner())
 const recordingProblem = ref('')
 const userPaused = computed((): boolean => crmRecorder.mediaRevision >= 0 && crmUserPaused(captureId.value))
+const canRetainMissing = computed((): boolean => ready.value && status.value == 'CHECKED_IN' && !submitted.value && !interrupted.value &&
+  !cancelled.value && !ending.value && !userPaused.value && recordingHere.value && crmRecorder.phase == 'save-error' && crmRecorder.missingSegment)
 let pauseReminderAt = 0
 function toggleRecording(): void {
   if (busy.value || ending.value || status.value != 'CHECKED_IN') return
@@ -500,7 +504,7 @@ function restoreOffline(v: LocalVisit): void {
 async function finishLocal(v: LocalVisit): Promise<void> {
   const account = crmMediaOwner()
   saveDraft()
-  await crmFinishRecording(captureId.value)
+  await crmFinishRecording(captureId.value, true)
   if (account != crmMediaOwner()) return
   if (v.ended == 0) v.ended = Date.now() + v.kit.offset
   const observation = visitFieldworkBody(fieldwork.value)
@@ -702,6 +706,22 @@ function resumeRecording(): void { try { crmResumeAutomaticRecording(captureId.v
 function startRecording(): void { try { crmStartRecording(captureId.value) } catch (e) { error.value = crmMessage(e) } }
 function stopRecording(): void { crmStopRecording() }
 function retryRecording(): void { crmRetryRecording(); refreshMedia() }
+async function retainAndContinue(): Promise<void> {
+  if (!pageVisible || busy.value || !canRetainMissing.value) return
+  const account = crmOwner(); const capture = captureId.value; const version = generation
+  const current = (): boolean => pageVisible && account == crmOwner() && version == generation && capture == captureId.value && canRetainMissing.value
+  busy.value = true; error.value = ''
+  try {
+    const confirmed = await new Promise<boolean>((resolve) => { uni.showModal({
+      title: '保留本段待查并继续录音？',
+      content: '当前找不到本段录音文件，暂不计入录音时长。将保留原记录，能核对的文件恢复后仍归本次拜访。请确认仍在拜访现场。',
+      confirmText: '继续录音', cancelText: '返回', success: (result) => resolve(result.confirm), fail: (_) => resolve(false)
+    }) })
+    if (!confirmed || !current()) return
+    await crmRetainAndContinue(capture, current)
+  } catch (e) { if (pageVisible && account == crmOwner() && version == generation) error.value = crmMessage(e) }
+  finally { busy.value = false }
+}
 async function upload(): Promise<void> { if (busy.value) return; busy.value = true; error.value = ''; saveDraft(); try { await crmUpload(captureId.value, minimumClipSeconds.value); await reload() } catch (e) { error.value = crmMessage(e); refreshMedia() } finally { busy.value = false } }
 function completionStorageKey(): string { return 'rigour.crm.complete.v1.' + encodeURIComponent(crmMediaOwner()) + '.' + captureId.value }
 async function completionLocation(): Promise<CrmVisitLocation> {
@@ -785,7 +805,7 @@ async function completeVisit(): Promise<void> {
       if (status.value == 'CHECKED_IN') checkoutPoint = await completionLocation()
       if (account != crmOwner()) return
       completionStage.value = '保存录音…'
-      await crmFinishRecording(captureId.value)
+      await crmFinishRecording(captureId.value, true)
       if (account != crmOwner()) return
       ending.value = true
     } else {

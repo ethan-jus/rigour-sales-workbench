@@ -6,16 +6,17 @@ import { attendance, refreshAttendance } from './attendance.uts'
 import { retainVisitRecording, releaseVisitRecording } from './recording-background.uts'
 import { reactive, watch } from 'vue'
 import { localOwner, localVisit, localVisits, saveLocalVisit, removeLocalVisit, remoteCapture, syncLocalVisit } from './offline-visit.uts'
-import { session } from './session.uts'
+import { session, hasPermission } from './session.uts'
+import { workPermissionIssue } from './location.uts'
 import { crmOwner, crmId, crmCall, crmObject, crmLocation } from './crm.uts'
 import { createVisitCaptureSession, loadSavedClips, recoverPendingVisitClips, savedClipPath, CaptureSession, CaptureState, SavedClip, CaptureBinding } from './capture.uts'
 
 export type CrmPhoto = { id: string, fileName: string, capturedAt: string, prepared?: boolean, attempted?: boolean, withdrawPending?: boolean, longitude?: number, latitude?: number, accuracyMeters?: number, uploaded: boolean, captureSource?: string, rejection?: string | null }
 export type CrmAudio = { clip: SavedClip, uploaded: boolean, captureSource?: string, discarded?: boolean, verifiedDurationMs?: number, recordingDurationMs?: number, recordingIssue?: string, rejected?: boolean }
 export type CrmMedia = { cancelled?: boolean, photos: CrmPhoto[], recordings: CrmAudio[] }
-type Recorder = { captureId: string, owner: string, phase: string, message: string, durationMs: number, unindexedDurationMs: number, mediaRevision: number, unresolvedCaptures: string[] }
+type Recorder = { captureId: string, owner: string, phase: string, message: string, durationMs: number, unindexedDurationMs: number, mediaRevision: number, unresolvedCaptures: string[], missingSegment: boolean }
 type UploadState = { busy: boolean, pending: number, message: string }
-export const crmRecorder = reactive({ captureId: '', owner: '', phase: 'idle', message: '', durationMs: 0, unindexedDurationMs: 0, mediaRevision: 0, unresolvedCaptures: [] as string[] } as Recorder)
+export const crmRecorder = reactive({ captureId: '', owner: '', phase: 'idle', message: '', durationMs: 0, unindexedDurationMs: 0, mediaRevision: 0, unresolvedCaptures: [] as string[], missingSegment: false } as Recorder)
 export const crmUploadState = reactive({ busy: false, pending: 0, message: '' } as UploadState)
 let recorder: CaptureSession | null = null
 let timer = 0
@@ -24,6 +25,8 @@ let indexed = false
 let automaticCapture = ''
 let automaticOwner = ''
 let segmentGeneration = 0
+let saveGeneration = 0
+let finishGeneration = 0
 let segmentPending = false
 let queueStarted = false
 let queueRunning = false
@@ -504,6 +507,8 @@ function updateRecorder(state: CaptureState): void {
     try { retainVisitRecording(failed) } catch (_) { failed(); return }
   }
   if (state.phase == 'error' || state.phase == 'save-error' || ((state.phase == 'saved' || state.phase == 'discarded') && automaticCapture.length == 0)) releaseVisitRecording()
+  if (state.phase == 'saving' && crmRecorder.phase != 'saving') saveGeneration++
+  crmRecorder.missingSegment = state.phase == 'save-error' && state.missingSegment == true
   crmRecorder.phase = state.phase; crmRecorder.message = state.phase == 'saved' ? '录音已保存到本机' : state.message; crmRecorder.durationMs = state.activeDurationEstimateMs
   crmRecorder.unindexedDurationMs = indexed || state.phase == 'save-error' || state.phase == 'error' ? 0 : state.activeDurationEstimateMs
   if (!crmRecording()) { clearInterval(timer); timer = 0 }
@@ -609,14 +614,47 @@ export function crmRetryRecording(): void {
   else if (crmRecorder.phase == 'paused' || crmRecorder.phase == 'interrupted') recorder?.resume()
   else if (recorder != null) updateRecorder(recorder!.snapshot())
 }
+// 仅处理用户确认的文件缺失。保留旧段记录，既不计时也不代替完成拜访。
+export async function crmRetainAndContinue(capture: string, stillHere: () => boolean): Promise<void> {
+  const instance = recorder
+  const owner = crmMediaOwner(); const revision = crmOwner(); const version = saveGeneration
+  const current = (): boolean => stillHere() && owner.length > 0 && owner == crmMediaOwner() && revision == crmOwner() &&
+    session.authenticated && hasPermission('crm:store:visit-write') && hasPermission('sales:visit:own:write') &&
+    instance == recorder && saveGeneration == version && crmRecorder.owner == owner && crmRecorder.captureId == capture &&
+    crmRecorder.phase == 'save-error' && crmRecorder.missingSegment && !crmUserPaused(capture) && !crmEndingVisit(capture) &&
+    !segmentPending && !indexed && readMedia(owner, capture).cancelled != true
+  if (instance == null || instance!.retainMissing == null || !current()) throw new Error('录音或拜访状态已变化，请返回确认')
+  const issue = workPermissionIssue()
+  if (issue.length > 0) throw new Error(issue)
+  const retained = await instance!.retainMissing!()
+  if (!retained) throw new Error('无法确认缺失文件或保存待查记录，请保留页面并重试保存')
+  if (!current()) throw new Error('录音状态已变化，未启动新录音')
+  const local = localVisit(capture)
+  if (capture.startsWith('offline-') && local != null && local!.server.length == 0) {
+    if (local!.ended != 0 || local!.kit.until <= Date.now() + local!.kit.offset ||
+        (attendance.day != null && (attendance.day!.id != local!.kit.day || attendance.day!.status != 'ACTIVE'))) throw new Error('本机拜访已结束或作业已过期')
+  } else {
+    const detail = crmObject(await crmCall('/sales/me/visits/' + encodeURIComponent(remoteCapture(capture))))
+    if (detail.getString('status') != 'CHECKED_IN' || (detail.getString('resultSubmittedAt') ?? '').length > 0 ||
+        (detail.getString('checkedOutAt') ?? '').length > 0 || detail.getString('endReason') == 'PERMISSION_LOST') throw new Error('拜访已结束，未启动新录音')
+  }
+  if (!current() || workPermissionIssue().length > 0) throw new Error('拜访或权限已变化，未启动新录音')
+  if (!crmRecorder.unresolvedCaptures.includes(capture)) crmRecorder.unresolvedCaptures.push(capture)
+  startSegment(capture, owner, -1)
+}
 export function crmResumeAutomaticRecording(capture: string): void {
   uni.removeStorageSync(endingKey(crmMediaOwner(), capture))
   if (crmUserPaused(capture)) return
   if (crmRecorder.captureId == capture && crmRecording()) { crmRetryRecording(); return }
   crmStartRecording(capture, true)
 }
-export async function crmFinishRecording(capture: string): Promise<void> {
+export async function crmFinishRecording(capture: string, manualCompletion: boolean = false): Promise<void> {
   const owner = crmMediaOwner()
+  const version = ++finishGeneration
+  const wasEnding = crmEndingVisit(capture)
+  if (manualCompletion && !wasEnding && crmRecorder.owner == owner && crmRecorder.captureId == capture && crmRecorder.missingSegment) {
+    throw new Error('录音文件缺失，请先重试保存或确认保留待查')
+  }
   uni.setStorageSync(endingKey(owner, capture), '1')
   if (crmRecorder.captureId != capture || crmRecorder.owner != owner || recorder == null) return
   automaticCapture = ''; automaticOwner = ''
@@ -631,7 +669,13 @@ export async function crmFinishRecording(capture: string): Promise<void> {
     completionTimer = setInterval(() => {
       if (owner != crmMediaOwner()) { clearInterval(completionTimer); reject(new Error('账号已变更，录音保留在原账号')); return }
       if ((crmRecorder.phase == 'saved' || crmRecorder.phase == 'discarded' || crmRecorder.phase == 'closed') && indexed) { clearInterval(completionTimer); resolve(); return }
-      if (crmRecorder.phase == 'save-error' || Date.now() - started > 15000) { clearInterval(completionTimer); reject(new Error('录音尚未确认保存，请保留页面并重试保存')); return }
+      if (crmRecorder.phase == 'save-error' || Date.now() - started > 15000) {
+        clearInterval(completionTimer)
+        // 手动完成尚未提交，且没有后续自动离店或取消请求。仅撤回本次失败尝试写入的结束标记。
+        if (manualCompletion && !wasEnding && version == finishGeneration && crmRecorder.owner == owner &&
+            crmRecorder.captureId == capture && crmRecorder.missingSegment) uni.removeStorageSync(endingKey(owner, capture))
+        reject(new Error('录音尚未确认保存，请保留页面并重试保存')); return
+      }
     }, 100)
   })
 }

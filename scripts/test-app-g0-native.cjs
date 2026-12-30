@@ -65,14 +65,14 @@ function harness(platform=true, files=new Map(), storage=new Map()) {
     }),
     access: (options) => queueMicrotask(() => {
       if (options.path === '/data/rigour-capture' || files.has(options.path)) options.success({})
-      else options.fail({ errMsg: 'File missing' })
+      else options.fail({ errMsg: 'File missing', errCode:1300002 })
     }),
     mkdir: (options) => queueMicrotask(() => options.success({})),
     unlink: options => { unlinks.push(options.filePath); files.delete(options.filePath); queueMicrotask(() => options.success?.({})) },
     copyFile: (options) => copies.push(options),
     writeFile: (options) => writes.push(options),
     readdir: (options) => queueMicrotask(() => options.success({ files: [...files.keys()].map((name) => path.basename(name)) })),
-    readFile: (options) => queueMicrotask(() => options.success({ data: files.get(options.filePath) })),
+    readFile: (options) => queueMicrotask(() => files.has(options.filePath) ? options.success({ data: files.get(options.filePath) }) : options.fail({errCode:1300002,errMsg:'File missing'})),
   }
   const service = loadService('capture.uts', platform, {
     env: { USER_DATA_PATH: '/data' },
@@ -85,7 +85,7 @@ function harness(platform=true, files=new Map(), storage=new Map()) {
   const states = []
   const session = service.createCaptureSession((state) => states.push(state))
   return {
-    service, session, states, files, storage, removed, copies, writes, unlinks,
+    service, session, states, files, storage, removed, copies, writes, unlinks, fileSystem,
     setTime: (value) => { now = value },
     getStartOptions: () => startOptions,
     getStartCount: () => startCount,
@@ -168,6 +168,8 @@ test('a real zero-byte segment is never indexed, deleted or counted after a rest
   h.setTime(310000);h.event('Stop',{tempFilePath:'/tmp/visit.aac'})
   await new Promise(resolve=>setTimeout(resolve,1800))
   assert.equal(capture.snapshot().phase,'save-error')
+  assert.equal(capture.snapshot().missingSegment,false)
+  assert.equal(await capture.retainMissing(),false)
   assert.equal(capture.snapshot().savedClip,null)
   assert.equal(h.writes.length,0);assert.equal(h.copies.length,0);assert.equal(h.storage.size,1)
   h.files.set('/tmp/visit.aac','unrelated recording')
@@ -176,6 +178,39 @@ test('a real zero-byte segment is never indexed, deleted or counted after a rest
   await resumed.service.recoverPendingVisitClips(visitBinding.owner,assert.fail,message=>warnings.push(message))
   assert.equal(warnings.length,1);assert.equal(resumed.files.get('/tmp/visit.aac'),'unrelated recording')
   assert.equal(resumed.storage.size,1)
+})
+test('confirmed missing file retention checks storage and reacquires only the verified original for its visit',async()=>{
+  const h=harness('APP-ANDROID'),capture=startVisit(h)
+  const path='/tmp/missing.aac', bytes=new Uint8Array([1,5,8]).buffer
+  h.files.set(path,bytes);h.setTime(310000);h.event('Stop',{tempFilePath:path});await flushCallbacks()
+  h.files.delete(path);h.completeCopy('No such file or directory');await flushCallbacks()
+  assert.equal(capture.snapshot().missingSegment,true)
+  const access=h.fileSystem.access
+  h.fileSystem.access=o=>o.fail({errCode:1300013})
+  assert.equal(await capture.retainMissing(),false)
+  h.fileSystem.access=access
+  const set=h.storage.set
+  h.storage.set=()=>{throw Error('quota exceeded')}
+  assert.equal(await capture.retainMissing(),false)
+  h.storage.set=()=>{}
+  assert.equal(await capture.retainMissing(),false)
+  h.storage.set=set
+  h.files.set(path,bytes)
+  assert.equal(await capture.retainMissing(),false)
+  h.files.delete(path)
+  assert.equal(await capture.retainMissing(),true)
+  const journal=JSON.parse([...h.storage.values()][0])
+  assert.equal(journal.retained,true)
+  assert.equal(journal.clip.captureId,'visit')
+  assert.equal(capture.snapshot().savedClip,null)
+  capture.dispose()
+  h.files.set(path,bytes)
+  const resumed=harness('APP-ANDROID',h.files,h.storage)
+  const recovered=[]
+  const pending=resumed.service.recoverPendingVisitClips(visitBinding.owner,clip=>recovered.push(clip),assert.fail)
+  await flushCallbacks();resumed.completeCopy();await flushCallbacks();resumed.completeWrite();await pending
+  assert.deepEqual(recovered,[journal.clip])
+  assert.equal(resumed.storage.size,0)
 })
 test('a reused temporary path cannot be assigned to an older visit when the original copy failed',async()=>{
   const h=harness('APP-ANDROID'),capture=startVisit(h)

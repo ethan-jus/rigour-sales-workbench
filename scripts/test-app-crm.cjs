@@ -222,6 +222,7 @@ function mediaFixture(storage = new Map(), visit = {}) {
   let recentPoint = null
   const startErrors = []
   let recovery=async()=>{}
+  let retain=async()=>true, permissionIssue=''
   const validator = fixture(); validator.session.userId = 'one'
   const clip = { id: 'clip-one', fileName: 'clip-one.aac', createdAt: 1000, savedAt: 62000, activeDurationEstimateMs: 61000, interrupted: false }
   let state = { phase: 'idle', message: '', activeDurationEstimateMs: 0, temporaryPath: '', savedPath: '' }
@@ -239,7 +240,8 @@ function mediaFixture(storage = new Map(), visit = {}) {
     './work-request-diagnostics.uts': {reportWorkRequest:()=>{}},
     vue: { reactive: v => v, watch: () => {} }, './customer-cache.uts': { refreshCustomerSnapshot: (_path, load) => load(), invalidateCustomerCache: () => {}, readCustomerSnapshot: () => null },
     './offline-visit.uts': {localOwner:()=>session.authenticated ? session.tenantId+':'+session.userId : '',localVisit:()=>null,localVisits:()=>[],remoteCapture:id=>id},
-    './session.uts': { session }, './crm.uts': crm, './attendance.uts': { attendance: { serverOffset: -120000, businessDate: '2026-12-05' }, refreshAttendance: async () => {} },
+    './session.uts': { session,hasPermission:p=>session.authenticated&&session.permissions.includes(p) }, './crm.uts': crm, './attendance.uts': { attendance: { serverOffset: -120000, businessDate: '2026-12-05' }, refreshAttendance: async () => {} },
+    './location.uts': {workPermissionIssue:()=>permissionIssue},
     './customer-nearby.uts': { customerNearbyVisitLocation: () => recentPoint },
     './recording-background.uts': { retainVisitRecording: () => protection.push('retain'), releaseVisitRecording: () => protection.push('release') },
     './auth.uts': { ensureAccessToken: (_retry, success) => success('test-token') },
@@ -257,6 +259,7 @@ function mediaFixture(storage = new Map(), visit = {}) {
           callback(state)
         },
         snapshot: () => state, stop: () => {}, retrySave: () => {protection.push('retrySave')}, dispose: () => {},
+        retainMissing:()=>retain(),
       } },
     },
   }
@@ -288,7 +291,8 @@ function mediaFixture(storage = new Map(), visit = {}) {
     recentLocation: value => { recentPoint = value == null ? null : object(value) },
     failedUpload: value => { uploadFails = value }, failedLocation: () => { locationFails = true }, cameras: () => cameras, ruleCalls: () => ruleCalls, locationCalls: () => locationCalls, camera: () => cameraRequest,
     saveRecording: (clipToSave = clip) => { state = { ...state, phase: 'saved', savedPath: '/files/' + clipToSave.fileName }; onChange(state) },
-    recordingEvent: (phase, savedClip = null, duration = 0) => { state = { ...state, phase, savedClip, activeDurationEstimateMs:duration }; onChange(state) },
+    recordingEvent: (phase, savedClip = null, duration = 0, missingSegment=false) => { state = { ...state, phase, savedClip, activeDurationEstimateMs:duration, missingSegment }; onChange(state) },
+    retainMissing:fn=>{retain=fn}, permissionIssue:value=>{permissionIssue=value},
     finishIndex: clips => loadClips(clips),
     restoreClips: fn => {recovery=fn},
   }
@@ -511,6 +515,67 @@ test('saved segment recovery reconciles the visit timer once and reports missing
   assert.ok(f.media.crmRecorder.mediaRevision>0)
   assert.equal(f.media.crmMedia('missing').recordings.length,0)
   assert.equal(f.media.crmMedia('wrong').recordings.length,0)
+})
+function missingSegmentFixture(detail={status:'CHECKED_IN'}) {
+  const f=mediaFixture(new Map(),detail)
+  f.session.permissions.push('crm:store:visit-write','sales:visit:own:write')
+  f.media.crmStartRecording('capture',true)
+  f.recordingEvent('save-error',null,300000,true)
+  return f
+}
+test('retaining a missing segment starts a distinct segment while keeping old time uncounted and the visit open',async()=>{
+  const f=missingSegmentFixture()
+  await f.media.crmRetainAndContinue('capture',()=>true)
+  assert.equal(f.starts.length,2)
+  assert.equal(f.starts.at(-1).binding.captureId,'capture')
+  assert.equal(f.media.crmRecorder.unindexedDurationMs,0)
+  assert.deepEqual(plain(f.media.crmRecorder.unresolvedCaptures),['capture'])
+  assert.equal(f.media.crmMedia('capture').recordings.length,0)
+  assert.equal(f.media.crmEndingVisit('capture'),false)
+  assert.deepEqual(f.commands.map(c=>c.url),['/sales/me/visits/capture'])
+})
+test('a failed manual finish stays blocked but permits explicit recovery, and a concurrent automatic finish stays fenced',async()=>{
+  const f=missingSegmentFixture()
+  await assert.rejects(f.media.crmFinishRecording('capture',true),/录音文件缺失/)
+  assert.equal(f.media.crmEndingVisit('capture'),false)
+  f.recordingEvent('recording')
+  const finishing=f.media.crmFinishRecording('capture',true)
+  f.recordingEvent('save-error',null,300000,true);f.tick()
+  await assert.rejects(finishing,/尚未确认保存/)
+  assert.equal(f.media.crmEndingVisit('capture'),false)
+  assert.equal(f.starts.length,1)
+  f.recordingEvent('recording')
+  const manual=f.media.crmFinishRecording('capture',true)
+  const automatic=f.media.crmFinishRecording('capture')
+  f.recordingEvent('save-error',null,300000,true);f.tick()
+  await Promise.all([assert.rejects(manual),assert.rejects(automatic)])
+  assert.equal(f.media.crmEndingVisit('capture'),true)
+  await assert.rejects(f.media.crmRetainAndContinue('capture',()=>true))
+  assert.equal(f.starts.length,1)
+})
+test('no continuation on failed retention, changed owner or permission, retry races, hidden page and terminal visits',async()=>{
+  for(const change of [
+    f=>f.retainMissing(async()=>false),
+    f=>f.retainMissing(async()=>{f.session.userId='other';return true}),
+    f=>f.retainMissing(async()=>{f.session.permissions=[];return true}),
+    f=>f.retainMissing(async()=>{f.permissionIssue('麦克风权限不足');return true}),
+    f=>f.retainMissing(async()=>{f.recordingEvent('saving');f.recordingEvent('save-error',null,300000,true);return true}),
+    f=>f.recordingEvent('saving'),f=>f.recordingEvent('save-error'),f=>f.session.authenticated=false,
+    f=>f.storage.set('rigour.crm.ending.v1.tenant%3Aone.capture','1'),
+  ]) {
+    const f=missingSegmentFixture();change(f)
+    await assert.rejects(f.media.crmRetainAndContinue('capture',()=>true))
+    assert.equal(f.starts.length,1)
+  }
+  for(const detail of [{status:'CHECKED_OUT'},{status:'CANCELLED'},{status:'CHECKED_IN',resultSubmittedAt:'now'},{status:'CHECKED_IN',endReason:'PERMISSION_LOST'}]) {
+    const f=missingSegmentFixture(detail)
+    await assert.rejects(f.media.crmRetainAndContinue('capture',()=>true))
+    assert.equal(f.starts.length,1)
+  }
+  const f=missingSegmentFixture()
+  await assert.rejects(f.media.crmRetainAndContinue('capture',()=>false))
+  await assert.rejects(f.media.crmRetainAndContinue('other',()=>true))
+  assert.equal(f.starts.length,1)
 })
 test('continuous iOS audio queues each native file once while the same microphone carries on and waits for the final close', async () => {
   const f = mediaFixture()

@@ -24,6 +24,7 @@ export type CaptureState = {
   savedPath: string,
   discardedClip: SavedClip | null,
   savedClip?: SavedClip | null,
+  missingSegment?: boolean,
   startErrorCode?: number,
   systemInterrupted?: boolean
 }
@@ -34,6 +35,7 @@ export type CaptureSession = {
   resume: () => void,
   stop: () => void,
   retrySave: () => void,
+  retainMissing?: () => Promise<boolean>,
   snapshot: () => CaptureState,
   refresh?: () => void,
   dispose: () => void
@@ -64,7 +66,7 @@ function ensureCaptureDirectory(success: () => void, fail: (message: string) => 
 }
 // #ifdef APP-ANDROID || APP-HARMONY
 // 设备回调结束到可读之间可能有短暂延迟。只重试本次回调的同一个文件，不按目录、时间猜测其他录音。
-type PendingSegment = { clip: SavedClip, temporaryPath: string, digest: string, size: number }
+type PendingSegment = { clip: SavedClip, temporaryPath: string, digest: string, size: number, retained?: boolean }
 const savingSegments = new Set<string>()
 const pendingPrefix = 'rigour.recording.pending.v1.'
 function segmentPathOptions(path: string): string[] {
@@ -99,8 +101,25 @@ async function readableAudio(path: string): Promise<AudioFile | null> {
 function matchesSegment(file: AudioFile | null, pending: PendingSegment): boolean {
   return file != null && file!.size == pending.size && file!.digest == pending.digest
 }
-function rememberSegment(pending: PendingSegment): void {
-  try { uni.setStorageSync(pendingPrefix + pending.clip.id, JSON.stringify(pending)) } catch (_) {}
+function rememberSegment(pending: PendingSegment): boolean {
+  try {
+    const key = pendingPrefix + pending.clip.id
+    const value = JSON.stringify(pending)
+    uni.setStorageSync(key, value)
+    return uni.getStorageSync(key) == value
+  } catch (_) { return false }
+}
+async function missingAudioFiles(pending: PendingSegment): Promise<boolean> {
+  // 权限拒绝、零字节文件、读写或摘要失败都不等于文件不存在。
+  const fs = uni.getFileSystemManager()
+  const paths = segmentPathOptions(pending.temporaryPath).concat(segmentPathOptions(savedClipPath(pending.clip)))
+  for (const path of paths) {
+    const missing = await new Promise<boolean>((resolve) => fs.access({
+      path: path, success: () => resolve(false), fail: (error) => resolve(error.errCode == 1300002)
+    }))
+    if (!missing) return false
+  }
+  return true
 }
 async function copySegment(source: AudioFile, destination: string): Promise<void> {
   const fs = uni.getFileSystemManager()
@@ -305,11 +324,12 @@ export function createCaptureSession(onChange: (state: CaptureState) => void, bi
   let savedPath = ''
   let discardedClip: SavedClip | null = null
   let savedClip: SavedClip | null = null
+  let missingSegment = false
   let startErrorCode = 0
   let systemInterrupted = false
   let disposed = false
   const snapshot = (): CaptureState => ({
-    phase: phase, message: message,
+    phase: phase, message: message, missingSegment: missingSegment,
     activeDurationEstimateMs: activeMs + (activeSince > 0 ? Math.max(0, Date.now() - activeSince) : 0),
     temporaryPath: temporaryPath, savedPath: savedPath, discardedClip: discardedClip, savedClip: savedClip, startErrorCode: startErrorCode, systemInterrupted: systemInterrupted
   } as CaptureState)
@@ -324,6 +344,14 @@ export function createCaptureSession(onChange: (state: CaptureState) => void, bi
   let fileId = ''
   // #ifdef APP-ANDROID || APP-HARMONY
   let pendingSegment: PendingSegment | null = null
+  const retainMissing = async (): Promise<boolean> => {
+    const pending = pendingSegment
+    if (disposed || phase != 'save-error' || !missingSegment || pending == null) return false
+    if (!(await missingAudioFiles(pending!))) return false
+    if (disposed || phase != 'save-error' || !missingSegment || pendingSegment != pending || savingSegments.has(pending!.clip.id)) return false
+    pending!.retained = true
+    return rememberSegment(pending!)
+  }
   // #endif
   let interrupted = false
   const collectTime = (): void => {
@@ -342,7 +370,7 @@ export function createCaptureSession(onChange: (state: CaptureState) => void, bi
   }
   const save = (): void => {
     if (temporaryPath.length == 0 || phase == 'saving') return
-    phase = 'saving'; message = '正在复制录音并保存索引'; emit()
+    missingSegment = false; phase = 'saving'; message = '正在复制录音并保存索引'; emit()
     const fs = uni.getFileSystemManager()
     if (!persist) {
       // Enrollment uses a temporary sample, never the visit recording index or upload queue.
@@ -369,7 +397,10 @@ export function createCaptureSession(onChange: (state: CaptureState) => void, bi
       const segment = pendingSegment!
       persistSegment(segment, false).then(() => {
         savedClip = segment.clip; savedPath = destination; temporaryPath = ''; phase = 'saved'; message = '录音已保存到本机'; emit()
-      }).catch((e) => saveFailure(e instanceof Error ? e.message : '本段录音尚未保存'))
+      }).catch(async (e) => {
+        try { missingSegment = await missingAudioFiles(segment) } catch (_) { missingSegment = false }
+        saveFailure(e instanceof Error ? e.message : '本段录音尚未保存')
+      })
       return
     }
     // #endif
@@ -469,6 +500,9 @@ export function createCaptureSession(onChange: (state: CaptureState) => void, bi
       }
     },
     retrySave: () => { if (phase == 'save-error') save() },
+    // #ifdef APP-ANDROID || APP-HARMONY
+    retainMissing,
+    // #endif
     snapshot: snapshot,
     dispose: () => {
       disposed = true

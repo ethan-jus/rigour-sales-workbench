@@ -21,7 +21,7 @@ function fixture(storage=new Map()) {
   '../../services/customer-cache.uts':{invalidateCustomerCache:()=>events.push('invalidate')},'../../services/config.uts':{appEnvironment:{environment:'test'}}}
  const ctx={exports:{},require:n=>modules[n]??{},ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},nextTick:f=>f(),onBackPress:()=>{},onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,Promise,Error,Map,Date,console,setInterval,clearInterval,uni:{getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),showToast:v=>events.push(v.title),showModal:v=>modals.push(v),navigateBack:()=>events.push('back'),redirectTo:({url})=>events.push(url)}}
  const source=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-   + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings, sheet, offlineMode, startRecording };'
+   + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings, sheet, offlineMode, startRecording, retainAndContinue, canRetainMissing };'
    + '\nexports.followup = { openFollowupDate, closeSheet, firstFollowupDay, followupPickerDay, followupDateLabel, chooseNextDate, clearFollowup };'
  vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; owner=crmOwner(); exports.api={offlineName,selectedPeople,reload,retryPending,pendingDraft,confirmPendingCancel,minimumRecordingSeconds,confirmedRecordingTotal,remindPaused,visibleAgain:()=>{pageVisible=true},distanceLabel,refreshVisitDistance,setDistanceTarget:(t)=>{distanceTarget=t},media,visiblePhotoCount,pendingMaterials,takePhoto,photoCaptureActive,completeVisit,cancelVisit,interruptVisit,permissionMessage,interrupted,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
  const mediaModule = modules['../../services/crm-media.uts']
@@ -30,6 +30,29 @@ function fixture(storage=new Map()) {
  const a=ctx.exports.api;a.audio={ ...ctx.exports.audio, recorder: mediaModule.crmRecorder };a.ready.value=true;a.status.value='CHECKED_IN';a.captureId.value='capture';a.photoCount.value=1;a.outcome.value='CONTACTED';a.fieldwork.value={businessStatus:'OPEN',nextAction:'PROPOSAL'}
  return{a,modals,mediaModule,fields:modules['../../services/visit-fieldwork.uts'],runtime:ctx,offline:modules["../../services/offline-visit.uts"],followup:ctx.exports.followup,calls,events,diagnostics,storage,hooks,evidenceWith:f=>modules['../../services/crm.uts'].crmLocationEvidence=f,validityWith:f=>modules['../../services/crm.uts'].crmRecentVisitLocation=f,locationWith:f=>modules['../../services/crm.uts'].crmLocationEvidence=async()=>({observedAt:Date.now(),location:await f()}),mediaWith:f=>modules['../../services/crm-media.uts'].crmMedia=f,revokeGps:()=>{const rules=modules['../../services/location.uts'];rules.workPermissionIssue=rules.workLocationIssue=()=>'定位未授权'},leave:()=>hooks.unload(),delayTakePhoto:f=>takePhoto=f,delayFinish:f=>finish=f,delayPhotos:f=>photos=f,switchOwner:()=>owner='other',invalid:()=>modules['../../services/visit-fieldwork.uts'].validateVisitFieldwork=()=>[{field:'contacts',message:'请选择接待人'}]}
 }
+test('missing-segment continuation always requests explicit confirmation from the same active visit page',async()=>{
+ for(const scenario of ['confirm','cancel','hidden','changedAccount','saving','ended']){
+   const {a,modals,mediaModule,events,leave,switchOwner}=fixture()
+   Object.assign(a.audio.recorder,{phase:'save-error',captureId:'capture',owner:'tenant:user',mediaRevision:1,missingSegment:true})
+   mediaModule.crmUserPaused=()=>false
+   const continued=[]
+   mediaModule.crmRetainAndContinue=async(id,current)=>{assert.equal(current(),true);continued.push(id)}
+   assert.equal(a.audio.canRetainMissing.value,true)
+   const pending=a.audio.retainAndContinue()
+   assert.equal(modals.length,1)
+   assert.match(modals[0].content,/暂不计入录音时长/)
+   assert.deepEqual(continued,[])
+   if(scenario==='hidden')leave()
+   if(scenario==='changedAccount')switchOwner()
+   if(scenario==='saving')a.audio.recorder.phase='saving'
+   if(scenario==='ended')a.status.value='CHECKED_OUT'
+   modals[0].success({confirm:scenario!=='cancel'})
+   await pending
+   assert.deepEqual(continued,scenario==='confirm'?['capture']:[])
+   assert.equal(a.busy.value,false)
+   assert.ok(!events.includes('stop')&&!events.includes('queue'))
+ }
+})
 test('optional follow-up picker opens at tomorrow without setting a date until confirmed',()=>{
  const {a,followup,events}=fixture()
  a.fieldwork.value.nextContactDate=''
