@@ -84,7 +84,8 @@
       <button class="pool-control" @click="findStoreOnMap">在地图查找新店</button>
     </view>
     <view v-if="canManual && !combinedEmpty" class="pool-manual-bar">
-      <text class="c-muted">没找到要找的门店？</text><button class="pool-control" @click="manual">新增门店</button>
+      <text class="c-muted sw-grow">{{ mapError.length > 0 ? '公司名录里没有这家店？可手工提报' : '没找到要找的门店？' }}</text>
+      <button class="pool-control" @click="manual">新增门店</button>
     </view>
     <view v-if="kind == 'PUBLIC' && sheet.length > 0" class="c-area-overlay">
       <view class="c-area-scrim" @click="sheet = ''" />
@@ -188,8 +189,10 @@ const newMapTerm = computed((): boolean => kind.value == 'PUBLIC' && canDevelop.
   keyword.value.trim().length > 0 && keyword.value.trim() != mapTerm.value)
 const canSearchMap = computed((): boolean => finding.value && !recent.value && canDevelop.value &&
   !mapBusy.value && !mapDone.value && companyError.value.length == 0 && keyword.value.trim() == mapTerm.value)
-const searchComplete = computed((): boolean => finding.value && companyDone.value && (!canDevelop.value || mapDone.value) &&
-  !companyBusy.value && !mapBusy.value && companyError.value.length == 0 && mapError.value.length == 0 && keyword.value.trim() == mapTerm.value)
+const companyChecked = computed((): boolean => finding.value && companyDone.value && !companyBusy.value &&
+  companyError.value.length == 0 && keyword.value.trim() == mapTerm.value)
+const searchComplete = computed((): boolean => companyChecked.value && (!canDevelop.value || mapDone.value) &&
+  !mapBusy.value && mapError.value.length == 0)
 const visibleMapRows = computed((): IntakeCandidate[] => {
   if (!finding.value || !showMapResults.value) return [] as IntakeCandidate[]
   return mapRows.value.filter((item: IntakeCandidate): boolean => !companyRows.value.some((m: CompanyMatch): boolean =>
@@ -201,7 +204,9 @@ function comparableStoreName(name: string): string {
   return name.replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')').toLowerCase()
 }
 const canManual = computed((): boolean => {
-  if (recent.value || !canDevelop.value || !searchComplete.value) return false
+  if (recent.value || !canDevelop.value || !companyChecked.value || mapBusy.value) return false
+  // 地图查询失败时仍保留错误和重试入口，仅允许公司查重通过后手工提报。
+  if (!mapDone.value && mapError.value.length == 0) return false
   const name = comparableStoreName(mapTerm.value)
   return !companyRows.value.some((m: CompanyMatch): boolean => comparableStoreName(m.name) == name) &&
     !mapRows.value.some((m: IntakeCandidate): boolean => comparableStoreName(m.poi.name) == name)

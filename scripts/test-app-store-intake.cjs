@@ -129,7 +129,7 @@ test('public search forwards each radius and hides POIs already shown in the pub
  assert.equal(vm.runInContext('canManual.value',ctx),false)
  vm.runInContext("companyRows.value=[]; mapRows.value=[]; manual()",ctx)
  assert.deepEqual(added,['球馆'])
- for (const condition of ["companyBusy.value=true", "companyError.value='名录查询失败'", "mapBusy.value=true", "mapError.value='地图不可用'", "keyword.value='新搜索'"]) {
+ for (const condition of ["companyBusy.value=true", "companyError.value='名录查询失败'", "mapBusy.value=true", "keyword.value='新搜索'"]) {
    vm.runInContext("companyBusy.value=false; companyError.value=''; mapBusy.value=false; mapError.value=''; keyword.value='球馆';"+condition,ctx)
    assert.equal(vm.runInContext('canManual.value',ctx),false,condition)
  }
@@ -156,11 +156,67 @@ test('public search forwards each radius and hides POIs already shown in the pub
  assert.equal(vm.runInContext('mapError.value',ctx),'地图暂不可用')
  assert.equal(vm.runInContext('rows.value[0].id',ctx),'123')
  assert.equal(vm.runInContext('companyRows.value[0].storeId',ctx),'123')
- assert.equal(vm.runInContext('canManual.value',ctx),false)
+ assert.equal(vm.runInContext('canManual.value && canSearchMap.value',ctx),true)
  assert.equal(vm.runInContext('mapDone.value',ctx),false)
  ctx.hasPermission = () => false
  vm.runInContext('search()',ctx)
  assert.equal(pending.length,3)
+})
+test('地图 503 后仅允许公司查重通过的当前店名手工提报，保留地图错误及重试', async () => {
+ const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
+ const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+ const added = [], directory = [], maps = []
+ const ctx = { ref: value => ({value}), computed: get => ({get value(){return get()}}),
+   crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
+   crmMessage: error => error.message,
+   customerNearbyVisitLocation: () => ({location:object({longitude:120,latitude:30})}),
+   intakeCompanySearch: () => new Promise((resolve, reject) => directory.push({resolve, reject})),
+   intakeDiscover: () => new Promise((resolve, reject) => maps.push({resolve, reject})),
+   intakeManual: (poi, name) => added.push([poi, name]),
+   onLoad(){}, onShow(){}, onHide(){}, onBackPress(){}, onUnload(){}, watch(){},
+ }
+ vm.createContext(ctx)
+ vm.runInContext(ts.transpile(script,{target:ts.ScriptTarget.ES2022}),ctx)
+ const run = text => vm.runInContext(text,ctx)
+ const tick = () => new Promise(resolve => setImmediate(resolve))
+ run("visible=true; kind.value='PUBLIC'; keyword.value=' 小铁台球 '; submitSearch(); findStoreOnMap()")
+ maps[0].reject(new Error('服务暂时不可用（503）'))
+ await tick()
+ assert.equal(run('canManual.value'),false)
+ directory[0].resolve([])
+ await tick()
+ assert.equal(run('combinedEmpty.value || searchComplete.value'),false)
+ assert.equal(run('canSearchMap.value && canManual.value'),true)
+ assert.match(run('mapError.value'),/503/)
+ run('manual()')
+ assert.deepEqual(added,[[null,'小铁台球']])
+ assert.equal(maps.length,1)
+ run('searchMap(); manual()')
+ assert.equal(added.length,1)
+ maps[1].resolve([{state:'NEW',poi:{id:'same',name:'小 铁台球'}}])
+ await tick()
+ assert.equal(run('canManual.value'),false)
+ run("keyword.value='49台球'; findStoreOnMap()")
+ directory[1].resolve([{state:'HELD',name:'49 台球'}])
+ maps[2].reject(new Error('503'))
+ await tick()
+ assert.equal(run('canManual.value'),false)
+ run("keyword.value='另一家店'; findStoreOnMap()")
+ directory[2].reject(new Error('查重失败'))
+ maps[3].reject(new Error('503'))
+ await tick()
+ assert.equal(run('canManual.value'),false)
+ run('search(); findStoreOnMap()')
+ directory[3].resolve([{state:'PUBLIC',name:'另一家店（北门店）'}])
+ maps[4].reject(new Error('503'))
+ await tick()
+ assert.equal(run('canManual.value'),true)
+ run("keyword.value='换词'")
+ assert.equal(run('canManual.value'),false)
+ run("keyword.value='另一家店'")
+ ctx.hasPermission = perm => perm === 'crm:pool:public-read'
+ run('manual()')
+ assert.equal(added.length,1)
 })
 test('directory search never requests POIs automatically, while lead-only users can search the map directly', async () => {
  const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
