@@ -7,6 +7,7 @@ import { parseApiJson, rawJsonDataType } from './json.uts'
 import { reportWorkRequest } from './work-request-diagnostics.uts'
 
 export function apiErrorMessage(code: string, status: number): string {
+  if (status == 503 && code == 'MAP_BACKUP_UNAVAILABLE') return '高德未找到匹配门店，天地图暂时无法查询。可以手动提报。'
   if (status == 503 && code == 'AMAP_DAILY_LIMIT') return '高德查询额度受限。可查公司门店，或手动新增并提交审核。'
   if (status == 503 && code == 'AMAP_RATE_LIMIT') return '地图查询繁忙，可稍后重试或手动新增。'
   if (status == 503 && code == 'AMAP_BUDGET_LIMIT') return '地图查询已达系统预算，可查公司门店或手动新增。'
@@ -62,6 +63,7 @@ export function apiResponseErrorMessage(code: string, status: number, response: 
     if (details != null) {
       const primary = details.find((item: UTSJSONObject): boolean => item.getString('field') == 'amap')
       const secondary = details.find((item: UTSJSONObject): boolean => item.getString('field') == 'tianditu')
+      if (primary?.getString('reason') == 'AMAP_NO_MATCH' && secondary != null) return apiErrorMessage('MAP_BACKUP_UNAVAILABLE', status)
       if (primary != null && secondary != null) return apiErrorMessage('MAP_BOTH_UNAVAILABLE', status)
       const reason = primary?.getString('reason') ?? ''
       if (['AMAP_DAILY_LIMIT', 'AMAP_RATE_LIMIT', 'AMAP_BUDGET_LIMIT'].includes(reason)) return apiErrorMessage(reason, status)

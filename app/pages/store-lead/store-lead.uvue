@@ -34,12 +34,41 @@
             <store-source-badge source="MANUAL" />
             <view class="lead-row">
               <text class="lead-label">门店名称 <text class="lead-required">*</text></text>
-              <input v-model="name" class="lead-input" placeholder-style="color: #a1a9b3" :disabled="busy" :maxlength="200" aria-label="门店名称" placeholder="与门头名称一致" />
+              <input v-model="name" @focus="startName" @blur="finishName" @confirm="finishName" class="lead-input" placeholder-style="color: #a1a9b3" :disabled="busy" :maxlength="200" aria-label="门店名称" placeholder="与门头名称一致" />
             </view>
             <view class="lead-row" hover-class="sw-pressed" @click="openChoice('area')">
               <text class="lead-label">所在地区 <text class="lead-required">*</text></text>
               <text :class="area.length == 0 ? 'lead-value lead-hint' : 'lead-value'">{{ areaLabel }}</text>
               <work-image class="c-arrow" src="/static/home/chevron-right.svg" />
+            </view>
+            <view v-if="similarVisible" class="lead-similar">
+              <template v-if="similarDeclined">
+                <view class="sw-between">
+                  <text class="i-caption sw-grow">已确认都不是，将提交人工审核</text>
+                  <button class="i-link" :disabled="busy" @click="similarDeclined = false">重新核对</button>
+                </view>
+              </template>
+              <template v-else>
+                <text v-if="similarCount > 0" class="i-name">同区有 {{ similarCount }} 家相似门店</text>
+                <text v-if="similarCount > 0" class="i-caption">核对分店名、门牌和楼层，选中后可查看详情。</text>
+                <view v-for="row in publicPreview" :key="row.storeId" class="lead-match" hover-class="sw-pressed" @click="visitSimilar(row)">
+                  <view class="lead-match-head"><store-source-badge :source="row.creationSource" /><text class="lead-match-action">公海 · 查看并认领 ›</text></view>
+                  <text class="lead-match-name">{{ row.name }}</text>
+                  <text class="i-caption">{{ row.address }}</text>
+                </view>
+                <view v-for="item in mapPreview" :key="item.poi.provider + item.poi.id" class="lead-match" hover-class="sw-pressed" @click="inspectSimilar(item)">
+                  <view class="lead-match-head"><store-source-badge :source="item.creationSource.length > 0 ? item.creationSource : item.poi.provider" /><text class="lead-match-action">{{ item.state == 'NEW' ? '查看并加入公海 ›' : item.action.length > 0 ? item.action + ' ›' : '暂不可认领' }}</text></view>
+                  <text class="lead-match-name">{{ item.poi.name }}</text>
+                  <text class="i-caption">{{ item.poi.address }}</text>
+                </view>
+                <button v-if="similarCount > 3" class="i-link" @click="expandedMatches = !expandedMatches">{{ expandedMatches ? '收起' : '查看全部相似门店' }}</button>
+                <text v-if="checkingMatches" class="i-caption">{{ checkingLocal ? '正在核对公海门店…' : '正在核对地图门店…' }}</text>
+                <text v-if="localUnavailable" class="i-caption">公海暂时无法核对，可继续手动提报。</text>
+                <text v-if="similarMapError.length > 0" class="i-caption">{{ similarMapError }}</text>
+                <text v-if="!checkingMatches && similarCount == 0 && !localUnavailable && similarMapError.length == 0" class="i-caption">未发现同区相似门店，可以继续填写。</text>
+                <button v-if="!checkingMatches && (localUnavailable || similarMapError.length > 0)" class="i-link" :disabled="busy" @click="recheckMatches">重新查询</button>
+                <button v-if="similarCount > 0 && !checkingMatches" class="i-action" :disabled="busy" @click="declineMatches">都不是，继续提报</button>
+              </template>
             </view>
             <view class="lead-row">
               <text class="lead-label">详细地址 <text class="lead-required">*</text></text>
@@ -87,7 +116,7 @@
 
 
       </view></scroll-view>
-      <view v-if="ready" class="i-footer"><button v-if="editing" class="i-primary" :disabled="busy || loading || choosingPhoto" @click="submit">{{ locating ? '正在定位…' : busy ? '提交中…' : '提交审核' }}</button><template v-else-if="lead?.storefrontReviewAvailable == true && canCreate">
+      <view v-if="ready" class="i-footer"><button v-if="editing" class="i-primary" :disabled="busy || loading || choosingPhoto" @click="submit">{{ locating ? '正在定位…' : busy ? '提交中…' : checkingMatches ? '核对门店中…' : needsMatchDecision ? '请先核对相似门店' : '提交审核' }}</button><template v-else-if="lead?.storefrontReviewAvailable == true && canCreate">
         <button class="i-primary" :disabled="busy" @click="edit">原单补证 · 补拍或选准门店</button>
         <button class="i-action" :disabled="busy" @click="sendToReview">有异议，申请人工审核</button>
       </template><button v-else-if="lead != null && lead!.existingStoreId.length > 0" class="i-primary" @click="openExisting">{{ lead!.existingStoreView == 'PUBLIC' ? '查看公海门店' : '查看我的门店' }}</button><button v-else-if="lead?.status == 'REJECTED' && canCreate" class="i-primary" :disabled="busy" @click="edit">修改后重提</button><button v-else-if="lead?.status == 'APPROVED' && lead!.storeId.length > 0" class="i-primary" @click="openStore">查看门店档案</button><button v-else class="i-primary" @click="back">返回我的提报</button></view>
@@ -99,7 +128,7 @@ import { prepareWorkPhoto } from '../../services/work-photo.uts'
 import { hasPermission } from '../../services/session.uts'
 import { crmOwner, crmMessage, crmTime, CrmArea } from '../../services/crm.uts'
 import { gpsToMapPoint } from '../../services/field-coordinates.uts'
-import { IntakeCandidate, IntakePoint, IntakeType, StoreLead, LeadDraft, intakeContext, intakeTypes, intakeLead, intakeSubmit, requestStorefrontReview, intakeDevicePoint, takeIntakeSeed, openIntakeStore } from '../../services/store-intake.uts'
+import { CompanyMatch, intakeSimilarStores, intakeSimilarMap, isMapServiceFailure, IntakeCandidate, IntakePoint, IntakeType, StoreLead, LeadDraft, intakeContext, intakeTypes, intakeLead, intakeSubmit, requestStorefrontReview, intakeDevicePoint, takeIntakeSeed, openIntakeStore } from '../../services/store-intake.uts'
 import { downloadPrivateFile, removeDownloadedFile } from '../../services/private-media.uts'
 type Choice = { code: string, name: string, parent: string }
 const id = ref(''); const lead = ref<StoreLead | null>(null); const editing = ref(true); const ready = ref(false); const loading = ref(false); const busy = ref(false); const error = ref(''); const picking = ref(false)
@@ -140,6 +169,106 @@ const reviewTime = computed((): string => lead.value?.status == 'PENDING_REVIEW'
 const options = computed((): Choice[] => choice.value == 'area' ? areas.value.map((a: CrmArea): Choice => ({ code: a.code, name: a.name, parent: a.parent } as Choice)) : types.value.map((t: IntakeType): Choice => ({ code: t.code, name: t.name, parent: t.parent } as Choice)))
 const choiceOptions = computed((): Choice[] => options.value.filter((o: Choice): boolean => choiceKeyword.value.trim().length > 0 ? o.name.includes(choiceKeyword.value.trim()) : o.parent == choiceParent.value).slice(0, 50))
 function current(request: number): boolean { return generation == request && account == crmOwner() }
+const similarEnabled = ref(false)
+const similarKey = computed((): string => similarEnabled.value && canAdmitCandidate.value && allowPending.value && name.value.trim().length >= 2 ? area.value + '/' + name.value.trim() : '')
+const similarRequested = ref('')
+const similarDeclined = ref(false)
+const similarLocal = ref<CompanyMatch[]>([])
+const similarExternal = ref<IntakeCandidate[]>([])
+const checkingLocal = ref(false)
+const checkingMap = ref(false)
+const localUnavailable = ref(false)
+const similarMapError = ref('')
+const expandedMatches = ref(false)
+const checkingMatches = computed((): boolean => checkingLocal.value || checkingMap.value)
+const similarVisible = computed((): boolean => similarKey.value.length > 0 && similarKey.value == similarRequested.value)
+const uniqueMapRows = computed((): IntakeCandidate[] => similarExternal.value.filter((r: IntakeCandidate): boolean =>
+  r.storeId.length == 0 || !similarLocal.value.some((local: CompanyMatch): boolean => local.storeId == r.storeId)))
+const similarCount = computed((): number => similarLocal.value.length + uniqueMapRows.value.length)
+const publicPreview = computed((): CompanyMatch[] => expandedMatches.value ? similarLocal.value : similarLocal.value.slice(0, 3))
+const mapPreview = computed((): IntakeCandidate[] => expandedMatches.value ? uniqueMapRows.value : uniqueMapRows.value.slice(0, Math.max(0, 3 - publicPreview.value.length)))
+const needsMatchDecision = computed((): boolean => similarVisible.value && similarCount.value > 0 && !similarDeclined.value)
+let checkingNameInput = false
+let matchVersion = 0
+let matchDeadline = 0
+function stopMatchTimer(): void {
+  if (matchDeadline != 0) { clearTimeout(matchDeadline); matchDeadline = 0 }
+}
+function resetMatches(): void {
+  matchVersion++; stopMatchTimer()
+  similarRequested.value = ''; similarDeclined.value = false; expandedMatches.value = false
+  similarLocal.value = []; similarExternal.value = []
+  checkingLocal.value = false; checkingMap.value = false; localUnavailable.value = false; similarMapError.value = ''
+}
+function matchesCurrent(version: number): boolean {
+  return account == crmOwner() && version == matchVersion && similarVisible.value
+}
+async function findLocalMatches(version: number, title: string, district: string): Promise<void> {
+  try {
+    const items = await intakeSimilarStores(title, district)
+    if (matchesCurrent(version)) similarLocal.value = items
+  } catch (_) {
+    if (matchesCurrent(version)) localUnavailable.value = true
+  } finally {
+    if (matchesCurrent(version)) { checkingLocal.value = false; if (!checkingMap.value) stopMatchTimer() }
+  }
+}
+async function findMapMatches(version: number, title: string, district: string): Promise<void> {
+  try {
+    const items = await intakeSimilarMap(title, district)
+    if (matchesCurrent(version)) similarExternal.value = items
+  } catch (e) {
+    if (matchesCurrent(version)) {
+      const message = crmMessage(e)
+      similarMapError.value = isMapServiceFailure(message) ? message : '地图暂时无法核对，可继续手动提报。'
+    }
+  } finally {
+    if (matchesCurrent(version)) { checkingMap.value = false; if (!checkingLocal.value) stopMatchTimer() }
+  }
+}
+function checkMatches(): void {
+  if (account != crmOwner() || busy.value || checkingNameInput || similarKey.value.length == 0 || similarVisible.value) return
+  resetMatches()
+  similarRequested.value = similarKey.value
+  const version = matchVersion
+  checkingLocal.value = true; checkingMap.value = true
+  matchDeadline = setTimeout(() => {
+    if (!matchesCurrent(version)) return
+    matchVersion++; matchDeadline = 0
+    if (checkingLocal.value) localUnavailable.value = true
+    if (checkingMap.value) similarMapError.value = '地图响应较慢，可以继续手动提报。'
+    checkingLocal.value = false; checkingMap.value = false
+  }, 6500)
+  findLocalMatches(version, name.value.trim(), area.value)
+  findMapMatches(version, name.value.trim(), area.value)
+}
+function finishName(): void { checkingNameInput = false; checkMatches() }
+function recheckMatches(): void {
+  if (busy.value || checkingMatches.value) return
+  resetMatches(); checkMatches()
+}
+function declineMatches(): void {
+  if (busy.value || !needsMatchDecision.value || checkingMatches.value || account != crmOwner()) return
+  similarDeclined.value = true; error.value = ''
+}
+function visitSimilar(row: CompanyMatch): void {
+  if (!needsMatchDecision.value || busy.value || account != crmOwner() || row.area != area.value ||
+      row.state != 'PUBLIC' || row.storeId.length == 0 || !similarLocal.value.some((r: CompanyMatch): boolean => r.storeId == row.storeId)) return
+  openIntakeStore(row.storeId, 'PUBLIC', false)
+}
+function inspectSimilar(row: IntakeCandidate): void {
+  if (!needsMatchDecision.value || busy.value || account != crmOwner() || row.poi.area != area.value ||
+      !uniqueMapRows.value.some((r: IntakeCandidate): boolean => r.poi.provider == row.poi.provider && r.poi.id == row.poi.id && r.poi.ticket == row.poi.ticket)) return
+  if ((row.state == 'PUBLIC' || row.state == 'MINE') && row.storeId.length > 0) {
+    openIntakeStore(row.storeId, row.state, false); return
+  }
+  if (row.state == 'NEW' && row.poi.ticket.length > 0) { candidateBusy.value = false; candidate.value = row }
+}
+watch((): string => similarKey.value, (key: string) => {
+  if (key == similarRequested.value) return
+  resetMatches(); checkMatches()
+})
+function startName(): void { checkingNameInput = true }
 function clearSavedPreview(): void {
   removeDownloadedFile(savedPhotoPath.value)
   savedPhotoPath.value = ''
@@ -219,6 +348,7 @@ async function load(): Promise<void> {
       if (id.value.length == 0 && !catalog.some((t: IntakeType): boolean => t.code == type.value)) type.value = ''
       if (ctx.reason.length > 0) throw new Error(ctx.reason)
       pendingLocationReviewEnabled.value = ctx.pendingLocationReviewEnabled
+      similarEnabled.value = ctx.similarStoresEnabled == true
     }
     else if (id.value.length == 0) throw new Error('当前账号没有提报门店权限')
     if (!current(request)) return; ready.value = true
@@ -282,6 +412,13 @@ async function submit(): Promise<void> {
   if (busy.value || choosingPhoto.value || !ready.value || !canCreate.value || account != crmOwner()) return
   error.value = ''; photoError.value = ''
   if (name.value.trim().length == 0 || address.value.trim().length == 0 || area.value.length == 0 || type.value.length == 0) { error.value = '请填写门店名称、地区、详细地址和分类'; return }
+  if (similarKey.value.length > 0) {
+    finishName()
+    if (!similarVisible.value || checkingMatches.value || needsMatchDecision.value) {
+      uni.showToast({ title: checkingMatches.value ? '正在核对同区门店，请稍候' : '请在所在地区下方核对相似门店', icon: 'none' })
+      return
+    }
+  }
   const p = point.value
   if (p == null || (p.locationPending == true ? !allowPending.value : p.area != area.value)) { error.value = '请选择所在地区，再用现场定位或地图选点'; return }
   if (!hasPhoto.value) { photoError.value = '请上传能看清完整店名的门头照片'; error.value = photoError.value; return }
@@ -319,11 +456,16 @@ function openStore(): void { if (lead.value != null) openIntakeStore(lead.value!
 function back(): void { uni.redirectTo({ url: '/pages/store-leads/store-leads' }) }
 onLoad((params) => { account = crmOwner(); id.value = params['id'] ?? ''; if (id.value.length == 0) { name.value = params['name'] ?? ''; const seed = takeIntakeSeed(); if (seed != null) { name.value = seed.name; address.value = seed.address; area.value = seed.area; selectedArea.value = seed.area; phone.value = seed.phone; type.value = 'POI_' + seed.type.split(';')[0]; point.value = { poiId: seed.id, poiName: seed.name, longitude: seed.longitude, latitude: seed.latitude, area: seed.area, address: seed.address } as IntakePoint } }; load() })
 onBackPress((): boolean => { if (candidate.value != null) { if (!candidateBusy.value) candidate.value = null; return true }; if (picking.value) { picking.value = false; return true }; if (choice.value.length > 0) { choice.value = ''; return true }; return busy.value })
-onUnload(() => { generation++; clearSavedPreview() })
-watch((): string => crmOwner(), (_owner: string) => { generation++; candidate.value = null; locating.value = false; picking.value = false; point.value = null; photoPath.value = ''; clearSavedPreview(); removedSavedPhoto.value = false; photoLoadFailed.value = false; photoError.value = ''; choosingPhoto.value = false; lead.value = null; name.value = ''; address.value = ''; phone.value = ''; point.value = null; picking.value = false; ready.value = false; busy.value = false; loading.value = false; error.value = '账号已变更，请重新进入' })
+onUnload(() => { generation++; resetMatches(); clearSavedPreview() })
+watch((): string => crmOwner(), (_owner: string) => { generation++; resetMatches(); candidate.value = null; locating.value = false; picking.value = false; point.value = null; photoPath.value = ''; clearSavedPreview(); removedSavedPhoto.value = false; photoLoadFailed.value = false; photoError.value = ''; choosingPhoto.value = false; lead.value = null; name.value = ''; address.value = ''; phone.value = ''; point.value = null; picking.value = false; ready.value = false; busy.value = false; loading.value = false; error.value = '账号已变更，请重新进入' })
 </script>
 <style>
 @import '../../styles/store-intake.css';
+.lead-similar { background-color: #f5f7fa; border-radius: 12px; padding: 12px; margin-top: 10px; margin-bottom: 4px; }
+.lead-match { margin-top: 9px; padding: 10px; background-color: #ffffff; border-radius: 10px; }
+.lead-match-head { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+.lead-match-action { color: #a64017; font-size: 13px; line-height: 24px; font-weight: 500; }
+.lead-match-name { margin-top: 6px; font-size: 15px; line-height: 22px; color: var(--sw-ink); font-weight: 600; }
 .lead-detail-title { margin-top: 0; margin-bottom: 4px; }
 .lead-reject-banner { margin-top: 0; margin-bottom: 4px; }
 .lead-card { padding: 4px 16px; }

@@ -772,3 +772,92 @@ test('两家地图都不可用时，手动新增仅凭授权地区、现场定�
  assert.equal(form.locationPending,true)
  assert.equal(form.longitude,coordinates.gpsToMapPoint(120.1,30.2).longitude)
 })
+
+function matchingProposal() {
+ const f=fixture(), {run,ctx}=leadPage(f)
+ let timeout
+ ctx.setTimeout=(callback,ms)=>{assert.equal(ms,6500); timeout=callback;return 1}
+ ctx.clearTimeout=()=>{timeout=null}
+ run("ready.value=similarEnabled.value=pendingLocationReviewEnabled.value=true; areas.value=[{code:'330105',level:'COUNTY'},{code:'330106',level:'COUNTY'}]; area.value=selectedArea.value='330105'; name.value=' 星球台球俱乐部 '; address.value='测试路6号'; point.value={longitude:120.1,latitude:30.2,locationPending:true}; photoPath.value='kept.jpg'")
+ return {f,run,ctx,expire:()=>timeout?.()}
+}
+const settleProposals=()=>new Promise(resolve=>setImmediate(resolve))
+const publicProposal={...poi,storeId:'123',name:'星球',state:'PUBLIC',creationSource:'MANUAL'}
+const mapProposal={state:'NEW',poi:{...poi,id:'T_5',name:'星球俱乐部',provider:'TIANDITU',ticket:'signed'}}
+test('填写完整店名和区县后才查重，公海优先、同一档案只展示一次，选择地图原始门店走确认',async()=>{
+ const {f,run}=matchingProposal()
+ f.respond(path=>path.includes('/similar-map?')?{data:{coordinateSystem:'GCJ02',items:[
+    {state:'PUBLIC',storeId:'123',poi},mapProposal,{state:'NEW',poi:{...poi,areaCode:'330106',ticket:'wrong'}},
+    {state:'NEW',poi} ]}}:{data:[publicProposal,{...publicProposal,areaCode:'330106'}, {...publicProposal,state:'MINE'}]})
+ run("startName();checkMatches();name.value=' 星球台球俱乐部 '; checkMatches()")
+ assert.equal(f.calls.length,0)
+ run('finishName();finishName();checkMatches()')
+ await settleProposals()
+ assert.equal(f.calls.length,2)
+ for(const [path] of f.calls)assert.match(decodeURIComponent(path),/similar(-map)?\?name=星球台球俱乐部&areaCode=330105$/)
+ assert.equal(run('similarCount.value'),2)
+ assert.equal(run('needsMatchDecision.value'),true)
+ run('visitSimilar(publicPreview.value[0])')
+ assert.match(f.navigation[0].url,/id=123&source=PUBLIC/)
+ run('inspectSimilar(mapPreview.value[0])')
+ assert.equal(run('candidate.value.poi.ticket'),'signed')
+ assert.equal(run('photoPath.value'),'kept.jpg')
+ assert.equal(f.calls.length,2)
+})
+test('相似候选未确认不能提报，点都不是后只按手填原文和门头照送人工审核',async()=>{
+ const {f,run}=matchingProposal()
+ f.respond(path=>path.includes('/similar-map?')?{data:{coordinateSystem:'GCJ02',items:[mapProposal]}}:
+   path.includes('/similar?')?{data:[publicProposal]}:{...lead,locationPending:true,hasStorefrontPhoto:true})
+ await run('submit()'); await settleProposals()
+ await run('submit()')
+ assert.equal(f.calls.length,2)
+ run('declineMatches()')
+ assert.equal(run('needsMatchDecision.value'),false)
+ run("name.value='星球台球（万达店）';checkMatches()")
+ await settleProposals()
+ assert.equal(run('needsMatchDecision.value'),true)
+ run("declineMatches();address.value='测试路7号';checkMatches()")
+ assert.equal(f.calls.length,4)
+ await run('submit()')
+ const [url,file,payload]=f.calls.at(-1)
+ assert.equal(url,'/crm/stores/leads/with-photo');assert.equal(file,'kept.jpg')
+ const cmd=JSON.parse(payload.command)
+ assert.equal(cmd.name,'星球台球（万达店）');assert.equal(cmd.address,'测试路7号')
+ assert.equal(cmd.amapPoiId,null);assert.equal(cmd.locationPending,true)
+})
+test('地图超时不丢公海结果，旧响应不覆盖已确认的提报，切账号后不开放原档案',async()=>{
+ const {f,ctx,run,expire}=matchingProposal()
+ let reply
+ f.respond(path=>path.includes('/similar-map?')?new Promise(r=>{reply=r}):{data:[publicProposal]})
+ run('checkMatches()'); await settleProposals()
+ assert.equal(run('similarCount.value'),1);assert.equal(run('checkingMatches.value'),true)
+ run('declineMatches()');assert.equal(run('similarDeclined.value'),false)
+ expire()
+ assert.equal(run('checkingMatches.value'),false);assert.match(run('similarMapError.value'),/手动提报/)
+ run('declineMatches()')
+ reply({data:{coordinateSystem:'GCJ02',items:[mapProposal]}}); await settleProposals()
+ assert.equal(run('similarCount.value'),1);assert.equal(run('similarDeclined.value'),true)
+ run('similarDeclined.value=false')
+ ctx.crmOwner=()=> 'unrelated:user'
+ run('visitSimilar(publicPreview.value[0])')
+ assert.equal(f.navigation.length,0)
+})
+test('更换区县丢弃旧结果，公海和地图同时失败仍可提交人工，旧后端不请求新接口',async()=>{
+ const {f,run}=matchingProposal()
+ let old=[]
+ f.respond(path=>{
+  if(path.includes('areaCode=330105'))return new Promise(r=>old.push(r))
+  if(path.includes('areaCode=330106'))throw new Error('超时')
+  return {...lead,locationPending:true,hasStorefrontPhoto:true}
+ })
+ run("similarEnabled.value=false;checkMatches();similarEnabled.value=true;area.value=selectedArea.value='330100';checkMatches()")
+ assert.equal(f.calls.length,0)
+ run("area.value=selectedArea.value='330105';checkMatches();area.value=selectedArea.value='330106';checkMatches()")
+ await settleProposals()
+ assert.equal(run('localUnavailable.value'),true);assert.match(run('similarMapError.value'),/手动提报/)
+ old[0]({data:[publicProposal]});old[1]({data:{coordinateSystem:'GCJ02',items:[mapProposal]}})
+ await settleProposals()
+ assert.equal(run('similarCount.value'),0)
+ await run('submit()')
+ assert.equal(f.calls.at(-1)[0],'/crm/stores/leads/with-photo')
+})
