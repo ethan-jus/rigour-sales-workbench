@@ -810,7 +810,7 @@ export function resumeCrmUploadQueue(): void {
   }
   recoverUploadQueue()
 }
-export async function crmTakePhoto(capture: string, supplemental: boolean = false, maximumAccuracy: number | null = null): Promise<void> {
+export async function crmTakePhoto(capture: string, supplemental: boolean = false, maximumAccuracy: number | null = null, queueAfterCapture: boolean = true): Promise<void> {
   // #ifdef APP
   const owner = crmMediaOwner(); const revision = crmOwner()
   const source = await new Promise<string>((resolve, reject) => { uni.chooseImage({ count: 1, sourceType: ['camera'], success: (result) => resolve(result.tempFilePaths[0]), fail: (_) => reject(new Error('拍照未完成')) }) })
@@ -833,7 +833,8 @@ export async function crmTakePhoto(capture: string, supplemental: boolean = fals
     entry.accuracyMeters = fix.getNumber('accuracyMeters')!
   }
   media.photos.push(entry)
-  saveMedia(owner, capture, media); crmQueueUpload(capture, owner)
+  saveMedia(owner, capture, media)
+  if (queueAfterCapture) crmQueueUpload(capture, owner)
   // #endif
   // #ifndef APP
   throw new Error('请在原生 App 中拍摄现场照片')

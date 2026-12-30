@@ -24,8 +24,9 @@
         <view v-if="pendingDraft != null" class="cv-card">
           <text class="cv-heading">拜访已保存，待同步</text>
           <text class="cv-paragraph">{{ pendingError.length > 0 ? pendingError : pendingDraft!.lastError ?? (pendingDraft!.message.length > 0 ? pendingDraft!.message : '联网后可重新同步，提交前请保留本机数据。') }}</text>
+          <button v-if="pendingDraft!.server.length > 0 && (pendingDraft!.message.length > 0 || (pendingDraft!.lastError ?? '').length > 0)" class="cv-text-action" :disabled="busy || crmUploadState.busy" @click="supplementPending">核对门头照并回店补拍</button>
           <view class="cv-footer-inner">
-            <button v-if="pendingDraft!.server.length > 0" class="cv-cancel" :disabled="busy || crmUploadState.busy" @click="confirmPendingCancel">取消拜访</button>
+            <button v-if="pendingDraft!.server.length > 0 && canWriteVisit" class="cv-cancel" :disabled="busy || crmUploadState.busy" @click="confirmPendingCancel">取消拜访</button>
             <button class="cv-complete cv-primary" :disabled="busy || crmUploadState.busy" @click="retryPending">{{ busy ? '处理中…' : crmUploadState.busy ? '同步中…' : pendingConfirmation ? '确认门店资料' : '重新同步' }}</button>
           </view>
         </view>
@@ -181,16 +182,17 @@
       <view v-if="permissionMessage.length > 0 && status == 'CHECKED_IN'" class="cv-permission">
         <text class="cv-small">{{ permissionMessage }} 本次材料可继续保存。</text>
         <button class="cv-text-action" :disabled="busy" @click="openPermissionSettings">打开设置</button>
-        <button class="cv-text-action" :disabled="busy" @click="confirmInterruption">异常结束拜访</button>
+        <button v-if="!offlineMode" class="cv-text-action" :disabled="busy || !canWriteVisit" @click="confirmInterruption">异常结束拜访</button>
       </view>
+      <view v-if="onlineWriteBlocked" class="cv-permission"><text class="cv-small">{{ visitWriteHint }}</text></view>
       <view v-if="needsSupplement" class="cv-permission">
         <text class="cv-small">还差 {{ requiredPhotos - visiblePhotoCount }} 张门头照。{{ canSupplement ? '限签到当天在原门店范围内补拍。' : supplementBlockReason }}</text>
         <button v-if="canSupplement" class="cv-text-action" :disabled="busy" @click="saveDraftAndLeave">保存草稿并返回</button>
       </view>
       <view class="cv-footer-inner">
-        <button v-if="!offlineMode || captureId.startsWith('offline-')" class="cv-cancel" :disabled="busy" @click="confirmCancellation">取消拜访</button>
+        <button v-if="!offlineMode || captureId.startsWith('offline-')" class="cv-cancel" :disabled="busy || (!captureId.startsWith('offline-') && !canWriteVisit)" @click="confirmCancellation">取消拜访</button>
         <button v-if="needsSupplement && canSupplement" class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy" :loading="busy" @click="takePhoto">{{ busy ? '处理中…' : '回店补拍' }}</button>
-        <button v-else-if="needsSupplement" class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy" @click="saveDraftAndLeave">保存草稿并返回</button>
+        <button v-else-if="needsSupplement || onlineWriteBlocked" class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy || !ready" @click="saveDraftAndLeave">保存草稿并返回</button>
         <button v-else class="cv-complete cv-primary" hover-class="sw-pressed" :disabled="busy || !ready || (status == 'CHECKED_IN' && permissionMessage.length > 0)" :loading="busy" @click="completeVisit">{{ busy ? (completionStage.length > 0 ? completionStage : '处理中…') : status == 'CHECKED_IN' ? '完成拜访' : '提交结果' }}</button>
       </view>
     </view>
@@ -361,6 +363,14 @@ function checkRecordingEntry(): void {
   }
   try { crmEnsureAutomaticRecording(captureId.value) } catch (e) { recordingProblem.value = crmMessage(e) }
 }
+const visitWriteHint = '当前账号无权提交、取消或异常结束拜访。请保存草稿并联系管理员。'
+const canWriteVisit = computed((): boolean => hasPermission('sales:visit:own:write'))
+const onlineWriteBlocked = computed((): boolean => !offlineMode.value && !canWriteVisit.value)
+function allowVisitWrite(): boolean {
+  if (canWriteVisit.value) return true
+  error.value = visitWriteHint
+  return false
+}
 const arrivalMs = ref(0)
 const needsSupplement = computed((): boolean => ready.value && status.value == 'CHECKED_OUT' && !submitted.value && visiblePhotoCount.value < requiredPhotos.value)
 const supplementBlockReason = computed((): string => {
@@ -385,7 +395,7 @@ function saveDraft(): void {
   catch (e) { draftSaved.value = false; error.value = '本机草稿保存失败，请保留当前页面' }
 }
 function saveDraftAndLeave(): void {
-  if (!pageVisible || busy.value || owner != crmOwner() || !needsSupplement.value) return
+  if (!pageVisible || busy.value || owner != crmOwner() || !ready.value || submitted.value || cancelled.value || (!needsSupplement.value && !onlineWriteBlocked.value)) return
   saveDraft()
   if (draftSaved.value) uni.navigateBack()
 }
@@ -560,6 +570,46 @@ async function finishLocal(v: LocalVisit): Promise<void> {
 const pendingDraft = ref<LocalVisit | null>(null)
 const pendingError = ref('')
 const pendingConfirmation = computed((): boolean => pendingDraft.value != null && needsStoreConfirmation(pendingDraft.value!))
+async function supplementPending(): Promise<void> {
+  const draft = pendingDraft.value
+  if (draft == null || draft.server.length == 0 || !pageVisible || owner != crmOwner() || busy.value || crmUploadState.busy) return
+  if (!session.authenticated || !hasPermission('sales:evidence:own:write')) { pendingError.value = '请联网登录并确认拍照上传权限。'; return }
+  const account = owner; const version = generation; const capture = draft.capture; const server = draft.server
+  const current = (): boolean => {
+    if (version != generation || account != crmOwner() || pendingDraft.value?.capture != capture) return false
+    const latest = pendingLocalVisit(capture)
+    return latest != null && latest.server == server && latest.result == draft.result
+  }
+  busy.value = true; pendingError.value = ''
+  try {
+    const url = '/sales/me/visits/' + encodeURIComponent(server)
+    const detail = crmObject(await crmCall(url))
+    if (!current() || !pageVisible) return
+    if (detail.getString('status') != 'CHECKED_OUT' || (detail.getString('resultSubmittedAt') ?? '').length > 0 || detail.getString('endReason') == 'PERMISSION_LOST') {
+      pendingError.value = '仅已签退且未提交的拜访能补拍，请重新同步核对状态。'; return
+    }
+    const evidence = crmObject(await crmCall(url + '/evidence'))
+    if (!current() || !pageVisible || crmUploadState.busy) return
+    const count = evidence.getNumber('storefrontPhotoCount')
+    const required = evidence.getNumber('requiredStorefrontPhotoCount')
+    if (count == null || required == null || evidence.getBoolean('storefrontPhotoSatisfied') != false || count >= required) {
+      pendingError.value = '未确认缺少门头照，请重新同步核对材料。'; return
+    }
+    refreshFollowupDay()
+    const arrived = Date.parse(detail.getString('checkedInAt') ?? '')
+    if (!Number.isFinite(arrived) || arrived <= 0 || visitTime(arrived).substring(0, 10) != visitToday.value) {
+      pendingError.value = '补拍仅限签到当天，请保留原材料并联系管理员。'; return
+    }
+    if (!hasPermission('sales:evidence:own:write')) { pendingError.value = '请确认拍照上传权限。'; return }
+    photoCaptureActive.value = true
+    // The original offline result stays blocked until the salesperson explicitly retries it.
+    await crmTakePhoto(capture, true, draft.kit.rules.maximumLocationAccuracyMeters, false)
+    if (!current()) return
+    await crmUploadPhotos(capture)
+    if (current()) pendingError.value = pendingConfirmation.value ? '已补拍，请继续确认门店资料。' : '已补拍，请点「重新同步」提交原拜访。'
+  } catch (e) { if (current()) pendingError.value = crmMessage(e) }
+  finally { photoCaptureActive.value = false; busy.value = false }
+}
 async function retryPending(): Promise<void> {
   const draft = pendingDraft.value
   if (draft == null || busy.value || crmUploadState.busy) return
@@ -589,6 +639,7 @@ async function retryPending(): Promise<void> {
   finally { busy.value = false }
 }
 async function cancelSaved(draft: LocalVisit): Promise<void> {
+  if (!canWriteVisit.value) { pendingError.value = visitWriteHint; return }
   const account = crmOwner()
   if (!pageVisible || busy.value || owner != account || pendingDraft.value?.capture != draft.capture) return
   busy.value = true; pendingError.value = ''
@@ -602,6 +653,7 @@ async function cancelSaved(draft: LocalVisit): Promise<void> {
   finally { busy.value = false }
 }
 function confirmPendingCancel(): void {
+  if (!canWriteVisit.value) { pendingError.value = visitWriteHint; return }
   const draft = pendingDraft.value
   if (draft == null || draft.server.length == 0 || busy.value || crmUploadState.busy) return
   uni.showModal({title:'取消本次拜访？',content:'取消后不再提交这次拜访，不计为完成。录音和照片会保留。',confirmText:'确认取消',cancelText:'返回',
@@ -803,7 +855,7 @@ async function removePhoto(photo: CrmPhoto): Promise<void> {
   try {
     await crmRemovePhoto(captureId.value, photo.id)
     if (account != crmOwner() || version != generation) return
-    uni.removeStorageSync(completionStorageKey())
+    uni.removeStorageSync(completionStorageKey()); completionBody = null
     if (photo.uploaded) photoCount.value = Math.max(0, photoCount.value - 1)
     refreshMedia()
     await refreshPhotoStatus()
@@ -831,15 +883,35 @@ async function confirmShortRecording(): Promise<boolean> {
       cancelText: '返回拜访', confirmText: '仍要提交', success: (result) => resolve(result.confirm), fail: (_) => resolve(false) })
   })
 }
+function acknowledgeCompletion(receipt: UTSJSONObject, version: number, startedAt: number): void {
+  removeLocalVisit(crmMediaOwner(),captureId.value)
+  rememberVisitReceipt(captureId.value, 'SUBMITTED', receipt.getString('checkedOutAt') ?? '')
+  submitted.value = true; status.value = 'CHECKED_OUT'; invalidateCustomerCache()
+  uni.removeStorageSync(draftKey()); uni.removeStorageSync(completionStorageKey()); completionBody = null
+  crmCompleteRecording(captureId.value); stopCrmDeparture(captureId.value)
+  if (appEnvironment.environment == 'development') console.log('[DEV VISIT COMPLETE] totalMs=' + (Date.now() - startedAt).toString())
+  if (version == generation && pageVisible) { uni.showToast({ title: '拜访已提交', icon: 'success' }); uni.redirectTo({ url: verificationUrl() + '&submitted=1' }) }
+}
+function requiresSupplement(): boolean {
+  if (!needsSupplement.value) return false
+  refreshFollowupDay()
+  focusPhotos()
+  uni.showToast({ title: canSupplement.value ? '请回到原门店补拍门头照' : supplementBlockReason.value, icon: 'none' })
+  return true
+}
 async function completeVisit(): Promise<void> {
   if (busy.value || !ready.value || submitted.value || cancelled.value || owner != crmOwner()) return
-  if (status.value == 'CHECKED_IN') {
-    refreshPermissions()
-    if (permissionMessage.value.length > 0) { saveDraft(); return }
-  }
   if (completionBody == null) {
     const saved = uni.getStorageSync(completionStorageKey())
     if (saved != null && (saved as string).length > 0) completionBody = JSON.parse<UTSJSONObject>(saved as string)
+  }
+  if (completionBody == null || offlineMode.value) {
+    if (!offlineMode.value && !allowVisitWrite()) return
+    if (requiresSupplement()) return
+    if (status.value == 'CHECKED_IN') {
+      refreshPermissions()
+      if (permissionMessage.value.length > 0) { saveDraft(); return }
+    }
   }
   if (completionBody == null) {
     validationAttempted.value = true; validateFields()
@@ -854,30 +926,45 @@ async function completeVisit(): Promise<void> {
     const local = localVisit(captureId.value)
     if (offlineMode.value && local != null) { await finishLocal(local); return }
     let checkoutPoint: CrmVisitLocation | null = null
-    if (completionBody == null) {
-      saveDraft()
+    if (completionBody != null) {
+      // A lost response may already have closed this visit. Read its receipt before considering any new write.
+      const latest = crmObject(await crmCall('/sales/me/visits/' + captureId.value))
+      if (account != crmOwner() || version != generation) return
+      const state = latest.getString('status') ?? ''
+      if (state != 'CHECKED_IN' && state != 'CHECKED_OUT') throw new Error('拜访状态已变化，请刷新后重试')
+      status.value = state
+      if (state == 'CHECKED_OUT' && (latest.getString('resultSubmittedAt') ?? '').length > 0) {
+        acknowledgeCompletion(latest, version, startedAt)
+        return
+      }
+      if (!allowVisitWrite() || requiresSupplement()) return
+      if (state == 'CHECKED_IN') {
+        refreshPermissions()
+        if (permissionMessage.value.length > 0) { saveDraft(); return }
+      }
+    }
+    if (!allowVisitWrite()) return
+    if (completionBody == null) saveDraft()
+    if (completionBody == null || media.value.photos.some((photo: CrmPhoto): boolean => crmPhotoPending(photo))) {
       await crmUploadPhotos(captureId.value)
-      if (account != crmOwner()) return
+      if (account != crmOwner() || version != generation) return
       refreshMedia()
-      const evidence = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/evidence'))
-      if (account != crmOwner()) return
-      applyPhotoStatus(evidence)
-      if (evidence.getBoolean('storefrontPhotoSatisfied') != true) throw new Error(visiblePhotoCount.value >= requiredPhotos.value ? '照片已保存在本机，请重试同步' : '请补拍所需的现场照片')
+    }
+    const evidence = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/evidence'))
+    if (account != crmOwner() || version != generation) return
+    applyPhotoStatus(evidence)
+    if (requiresSupplement()) return
+    if (evidence.getBoolean('storefrontPhotoSatisfied') != true) throw new Error(visiblePhotoCount.value >= requiredPhotos.value ? '照片已保存在本机，请重试同步' : '请补拍所需的现场照片')
+    if (completionBody == null) {
       if (status.value == 'CHECKED_IN') checkoutPoint = await completionLocation()
       if (account != crmOwner()) return
       completionStage.value = '保存录音…'
       await crmFinishRecording(captureId.value, true)
       if (account != crmOwner()) return
       ending.value = true
-    } else {
-      const latest = crmObject(await crmCall('/sales/me/visits/' + captureId.value))
-      if (account != crmOwner()) return
-      const state = latest.getString('status') ?? ''
-      if (state != 'CHECKED_IN' && state != 'CHECKED_OUT') throw new Error('拜访状态已变化，请刷新后重试')
-      status.value = state
     }
     if (status.value == 'CHECKED_IN' && crmRecentVisitLocation(checkoutPoint, rules.value.maximumLocationAccuracyMeters) == null) checkoutPoint = await completionLocation()
-    if (account != crmOwner()) return
+    if (account != crmOwner() || version != generation || !allowVisitWrite() || requiresSupplement()) return
     if (completionBody == null) completionBody = { result: { contactOutcome: outcome.value, kpName: null, kpPhone: null, intentionLevel: null, resultNote: note.value.trim(), fieldwork: visitFieldworkBody(fieldwork.value) } as UTSJSONObject, checkout: null } as UTSJSONObject
     const eventId = crmId()
     // Never send a saved checkout point on a later tap. Reconcile first, then create a fresh attempt.
@@ -887,13 +974,7 @@ async function completeVisit(): Promise<void> {
     completionStage.value = '提交拜访…'
     const receipt = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/complete', 'POST', completionBody))
     if (account != crmOwner()) return
-    removeLocalVisit(crmMediaOwner(),captureId.value)
-    rememberVisitReceipt(captureId.value, 'SUBMITTED', receipt.getString('checkedOutAt') ?? '')
-    submitted.value = true; status.value = 'CHECKED_OUT'; invalidateCustomerCache()
-    uni.removeStorageSync(draftKey()); uni.removeStorageSync(completionStorageKey()); completionBody = null
-    crmCompleteRecording(captureId.value); stopCrmDeparture(captureId.value)
-    if (appEnvironment.environment == 'development') console.log('[DEV VISIT COMPLETE] totalMs=' + (Date.now() - startedAt).toString())
-    if (version == generation && pageVisible) { uni.showToast({ title: '拜访已提交', icon: 'success' }); uni.redirectTo({ url: verificationUrl() + '&submitted=1' }) }
+    acknowledgeCompletion(receipt, version, startedAt)
   } catch (e) {
     if (account != crmOwner()) return
     const message = crmMessage(e); const field = visitServerFieldError(message)
@@ -946,7 +1027,8 @@ async function retainRecordingForExit(): Promise<boolean> {
   }
 }
 async function cancelVisit(): Promise<void> {
-  if (busy.value || submitted.value) return
+  if (busy.value || submitted.value || cancelled.value || owner != crmOwner()) return
+  if (!captureId.value.startsWith('offline-') && !allowVisitWrite()) return
   const capture = captureId.value
   const mediaOwner = crmMediaOwner()
   busy.value = true; error.value = ''; completionStage.value = '取消中…'; const account = crmOwner(); const version = generation
@@ -963,7 +1045,7 @@ async function cancelVisit(): Promise<void> {
       return
     }
     const evidence = await exitEvidence('用户取消拜访')
-    if (account != crmOwner()) return
+    if (account != crmOwner() || !allowVisitWrite()) return
     const receipt = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/cancel', 'POST', evidence))
     if (account != crmOwner()) return
     rememberVisitReceipt(captureId.value, 'CANCELLED', receipt.getString('checkedOutAt') ?? '')
@@ -980,14 +1062,14 @@ async function cancelVisit(): Promise<void> {
   finally { busy.value = false; completionStage.value = '' }
 }
 async function interruptVisit(): Promise<void> {
-  if (busy.value || submitted.value || status.value != 'CHECKED_IN') return
+  if (busy.value || submitted.value || status.value != 'CHECKED_IN' || owner != crmOwner() || offlineMode.value || !allowVisitWrite()) return
   saveDraft(); busy.value = true; error.value = ''
   const account = crmOwner()
   try {
     const recordingSaved = await retainRecordingForExit()
     if (account != crmOwner()) return
     const evidence = await exitEvidence(permissionMessage.value.length > 0 ? permissionMessage.value : '外勤权限中断')
-    if (account != crmOwner()) return
+    if (account != crmOwner() || !allowVisitWrite()) return
     const receipt = crmObject(await crmCall('/sales/me/visits/' + captureId.value + '/interrupt','POST', evidence))
     if (account != crmOwner()) return
     stopCrmDeparture(captureId.value); if (recordingSaved) crmCompleteRecording(captureId.value)
@@ -999,11 +1081,13 @@ async function interruptVisit(): Promise<void> {
   finally { busy.value = false }
 }
 function confirmInterruption(): void {
+  if (busy.value || submitted.value || status.value != 'CHECKED_IN' || owner != crmOwner() || offlineMode.value || !allowVisitWrite()) return
   uni.showModal({ title: '异常结束本次拜访？', content: '已采集的材料会保留。本次记录为异常结束，交由风控核查。', confirmText: '异常结束',
     success: (r) => { if (r.confirm) interruptVisit() } })
 }
 function confirmCancellation(): void {
-  if (busy.value || submitted.value) return
+  if (busy.value || submitted.value || cancelled.value || owner != crmOwner()) return
+  if (!captureId.value.startsWith('offline-') && !allowVisitWrite()) return
   uni.showModal({ title: '取消本次拜访？', content: captureId.value.startsWith('offline-') ? '取消后停止录音，本次拜访不再提交，已保存的材料保留在本机。' : '取消后停止录音，本次不计为完成拜访。', confirmText: '取消拜访', cancelText: '继续拜访', success: (result) => { if (result.confirm) cancelVisit() } })
 }
 watch((): number => visiblePhotoCount.value, (_count: number) => { if (validationAttempted.value && !submitted.value) validateFields() })
@@ -1019,6 +1103,7 @@ function showPage(): void {
   // Camera return must keep the mounted photo list, regardless of onShow/capture callback order.
   if (photoReturnPending) {
     photoReturnPending = false
+    if (pendingDraft.value != null) return
     if (departureRevisionAtHide != crmDeparture.completedRevision) { reload().then(() => { focusPhotos() }); return }
     refreshMedia(); focusPhotos(); refreshPhotoStatus(); return
   }

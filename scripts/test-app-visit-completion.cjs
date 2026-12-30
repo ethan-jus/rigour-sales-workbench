@@ -19,13 +19,13 @@ function fixture(storage=new Map()) {
   '../../services/crm-departure.uts':{crmDeparture:{},stopCrmDeparture:()=>events.push('stop-monitor')},
   '../../services/visit-fieldwork.uts':{...fieldworkModule.exports,visitFieldworkBody:d=>d,validateVisitFieldwork:()=>[],visitServerFieldError:m=>m==='请在门店补拍现场照片'?{field:'photos',message:m}:m==='请选择接待人'?{field:'contacts',message:m}:null},
   '../../services/visit-policy.uts':{emptyCaptureRules:()=>({maximumLocationAccuracyMeters:100})},
-  '../../services/session.uts':{session:{authenticated:true},hasPermission:key=>key==='sales:evidence:own:write'},'../../services/api.uts':{apiErrorMessage:code=>code},
+  '../../services/session.uts':{session:{authenticated:true},hasPermission:key=>['sales:evidence:own:write','sales:visit:own:write'].includes(key)},'../../services/api.uts':{apiErrorMessage:code=>code},
   '../../services/customer-cache.uts':{invalidateCustomerCache:()=>events.push('invalidate')},'../../services/config.uts':{appEnvironment:{environment:'test'}}}
  const ctx={exports:{},require:n=>modules[n]??{},ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},nextTick:f=>f(),onBackPress:()=>{},onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,Promise,Error,Map,Date,console,setInterval,clearInterval,uni:{getStorageSync:k=>storage.get(k)??'',setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:k=>storage.delete(k),showToast:v=>events.push(v.title),showModal:v=>modals.push(v),navigateBack:()=>events.push('back'),redirectTo:({url})=>events.push(url)}}
  const source=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
    + '\nexports.audio = { recordingProblem, recordingNotice, recordingInterrupted, rules, openRecordings, sheet, offlineMode, startRecording, retainAndContinue, canRetainMissing, retainOnly, canRetainOnly, rejectedAudioHint, pendingRecordingTotal };'
    + '\nexports.followup = { openFollowupDate, closeSheet, firstFollowupDay, followupPickerDay, followupDateLabel, chooseNextDate, clearFollowup };'
- vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; owner=crmOwner(); exports.api={arrivalMs,refreshFollowupDay,canSupplement,needsSupplement,supplementBlockReason,saveDraftAndLeave,requiredPhotos,offlineName,selectedPeople,reload,retryPending,pendingDraft,confirmPendingCancel,minimumRecordingSeconds,confirmedRecordingTotal,remindPaused,visibleAgain:()=>{pageVisible=true},distanceLabel,refreshVisitDistance,setDistanceTarget:(t)=>{distanceTarget=t},media,visiblePhotoCount,pendingMaterials,takePhoto,photoCaptureActive,completeVisit,cancelVisit,interruptVisit,permissionMessage,interrupted,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
+ vm.runInNewContext(ts.transpileModule(source+'\npageVisible = true; owner=crmOwner(); exports.api={confirmCancellation,confirmInterruption,onlineWriteBlocked,supplementPending,pendingError,arrivalMs,refreshFollowupDay,canSupplement,needsSupplement,supplementBlockReason,saveDraftAndLeave,requiredPhotos,offlineName,selectedPeople,reload,retryPending,pendingDraft,confirmPendingCancel,minimumRecordingSeconds,confirmedRecordingTotal,remindPaused,visibleAgain:()=>{pageVisible=true},distanceLabel,refreshVisitDistance,setDistanceTarget:(t)=>{distanceTarget=t},media,visiblePhotoCount,pendingMaterials,takePhoto,photoCaptureActive,completeVisit,cancelVisit,interruptVisit,permissionMessage,interrupted,ready,busy,status,submitted,captureId,fieldwork,photoCount,note,outcome,fieldErrors,error,completionStage};',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,ctx)
  const mediaModule = modules['../../services/crm-media.uts']
  mediaModule.crmStartRecording = id => events.push('start microphone ' + id)
  mediaModule.crmRefreshRecordingStatus = id => events.push('refresh microphone ' + id)
@@ -196,7 +196,7 @@ test('checked-out visits with missing photos open the location-required original
  assert.equal(a.needsSupplement.value,true);assert.equal(a.canSupplement.value,true)
  const template=fs.readFileSync('app/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup')[0]
  assert.match(template,/v-if="needsSupplement && canSupplement"[^>]+@click="takePhoto"/)
- assert.match(template,/v-else-if="needsSupplement"[^>]+@click="saveDraftAndLeave"/)
+ assert.match(template,/v-else-if="needsSupplement \|\| onlineWriteBlocked"[^>]+@click="saveDraftAndLeave"/)
  const shots=[]
  mediaModule.crmTakePhoto=async(...args)=>shots.push(args)
  f.mediaWith(()=>({photos:[{id:'at-store',captureSource:'APP_CAMERA',uploaded:false}],recordings:[]}))
@@ -234,6 +234,71 @@ test('submitted, cancelled, and switched-owner visits cannot capture, submit, or
   if(state==='owner') f.switchOwner()
   await a.takePhoto();await a.completeVisit();a.saveDraftAndLeave()
   assert.equal(storage.size,0);assert.equal(calls.length,0);assert.deepEqual(events,[])
+ }
+})
+test('a direct voice-enrollment return focuses missing photos without entering the submission flow',async()=>{
+ const {a,events,calls,storage}=checkedOutWithoutPhoto()
+ await a.completeVisit()
+ assert.deepEqual(events,['请回到原门店补拍门头照']);assert.equal(calls.length,0);assert.equal(storage.size,0)
+})
+async function interruptedSubmission(){
+ const f=fixture();const attempt=f.a.completeVisit();await flush()
+ f.calls[0].reject(Error('网络中断'));await attempt
+ return f.storage
+}
+test('a saved command that finds a new checkout must wait for photos and recheck evidence before retry',async()=>{
+ const saved=await interruptedSubmission(),f=fixture(saved),{a,calls,events,runtime}=f
+ a.arrivalMs.value=Date.now();a.refreshFollowupDay();a.photoCount.value=0
+ const first=a.completeVisit();await flush()
+ calls[0].resolve({status:'CHECKED_OUT'});await first
+ assert.equal(calls.length,1);assert.equal(a.needsSupplement.value,true);assert.equal(saved.size,2)
+ assert.deepEqual(events,['请回到原门店补拍门头照'])
+ a.photoCount.value=1
+ const crm=runtime.require('../../services/crm.uts'),original=crm.crmCall
+ crm.crmCall=(url,...args)=>url.endsWith('/evidence')?Promise.resolve({storefrontPhotoCount:0,requiredStorefrontPhotoCount:1,storefrontPhotoSatisfied:false}):original(url,...args)
+ const again=a.completeVisit();await flush();calls[1].resolve({status:'CHECKED_OUT'});await again
+ assert.equal(calls.length,2);assert.equal(a.needsSupplement.value,true);assert.equal(saved.size,2)
+ a.media.value={photos:[{captureSource:'APP_CAMERA',uploaded:false}],recordings:[]}
+ crm.crmCall=original
+ const finish=a.completeVisit();await flush();calls[2].resolve({status:'CHECKED_OUT'});await flush()
+ assert.equal(events.at(-1),'photos');assert.equal(calls[3].body.checkout,null)
+ calls[3].resolve({});await finish;assert.equal(saved.size,0)
+})
+test('lost response can be acknowledged after permission loss, but a pending write stays saved',async()=>{
+ for(const accepted of [false,true]){
+  const saved=await interruptedSubmission(),{a,runtime,calls,events}=fixture(saved)
+  runtime.require('../../services/session.uts').hasPermission=()=>false
+  a.photoCount.value=0
+  const pending=a.completeVisit();await flush()
+  calls[0].resolve({status:'CHECKED_OUT',resultSubmittedAt:accepted?'2026-12-30T08:12:00Z':null})
+  await pending
+  assert.equal(calls.length,1);assert.equal(a.submitted.value,accepted)
+  assert.equal(saved.size,accepted?0:2);assert.ok(!events.includes('stop'))
+  if(!accepted) assert.match(a.error.value,/无权提交/)
+ }
+})
+test('visit write permission is checked before any online submission, cancellation or interruption',async()=>{
+ const {a,runtime,calls,events,modals,storage}=fixture()
+ runtime.require('../../services/session.uts').hasPermission=k=>k==='sales:evidence:own:write'
+ assert.equal(a.onlineWriteBlocked.value,true)
+ a.confirmCancellation();a.confirmInterruption()
+ for(const action of [a.completeVisit,a.cancelVisit,a.interruptVisit]){
+  a.error.value='';await action();assert.match(a.error.value,/无权提交/)
+ }
+ assert.equal(calls.length,0);assert.deepEqual(events,[]);assert.equal(modals.length,0)
+ a.saveDraftAndLeave();assert.equal(storage.size,1);assert.deepEqual(events,['back'])
+})
+test('a local visit can still finish or cancel locally without online write grants',async()=>{
+ for(const cancel of [true,false]){
+  const {a,runtime,offline,mediaModule,events,calls}=fixture()
+  runtime.require('../../services/session.uts').hasPermission=()=>false
+  a.captureId.value='offline-capture';a.audio.offlineMode.value=true
+  const draft={capture:'offline-capture',kit:{offset:0},ended:0};offline.localVisit=()=>draft
+  offline.saveLocalVisit=()=>events.push('local-finish')
+  mediaModule.cancelLocalCapture=()=>events.push('local-cancel')
+  if(cancel) await a.cancelVisit();else await a.completeVisit()
+  assert.equal(a.submitted.value,true);assert.equal(calls.length,0)
+  assert.ok(events.includes(cancel?'local-cancel':'local-finish'))
  }
 })
 test('photo button reports pending work, blocks duplicate taps and recovers after cancellation',async()=>{
@@ -491,4 +556,32 @@ test('a rejected recording remains retryable but is excluded from local recordin
   a.media.value.recordings[0].rejected=false
   assert.equal(a.pendingMaterials.value,1)
   assert.equal(a.audio.rejectedAudioHint.value,'')
+})
+
+test('mapped offline draft verifies server evidence before supplementing the original local capture',async()=>{
+ for (const state of ['missing','complete','cancelled','different-day','submitted','permission','account','changed-draft','interrupted','unconfirmed']) {
+   const {a,runtime,offline,mediaModule}=checkedOutWithoutPhoto(), actions=[]
+   const draft={kit:{rules:{maximumLocationAccuracyMeters:60}},server:'server-1',capture:'offline-1',result:'original',ended:12345,message:'请拍摄门头照'}
+   a.pendingDraft.value=draft
+   offline.pendingLocalVisit=id=>id==='offline-1'?draft:null
+   const crm=runtime.require('../../services/crm.uts')
+   runtime.require('../../services/session.uts').hasPermission=()=>state!=='permission'
+   crm.crmCall=async url=>{
+     if(url.endsWith('/evidence')){
+       if(state==='account')crm.crmOwner=()=> 'changed'
+       if(state==='changed-draft')offline.pendingLocalVisit=()=>null
+       return {storefrontPhotoCount:state==='complete'?1:0,requiredStorefrontPhotoCount:1,storefrontPhotoSatisfied:state==='unconfirmed'?null:state==='complete'}
+     }
+     assert.equal(url,'/sales/me/visits/server-1')
+     return {status:state==='cancelled'?'CANCELLED':'CHECKED_OUT',resultSubmittedAt:state==='submitted'?'already':null,endReason:state==='interrupted'?'PERMISSION_LOST':'AUTO',checkedInAt:state==='different-day'?'2026-12-29T07:35:00Z':'2026-12-30T07:35:00Z'}
+   }
+   mediaModule.crmUploadState={busy:false}
+   mediaModule.crmTakePhoto=async(...args)=>actions.push(args)
+   mediaModule.crmUploadPhotos=async id=>actions.push(['photos',id])
+   await a.supplementPending()
+   assert.deepEqual(actions,state==='missing'?[['offline-1',true,60,false],['photos','offline-1']]:[],state)
+   assert.equal(draft.result,'original');assert.equal(draft.ended,12345)
+   assert.equal(a.busy.value,false)
+   if(state==='missing')assert.match(a.pendingError.value,/重新同步/)
+ }
 })
