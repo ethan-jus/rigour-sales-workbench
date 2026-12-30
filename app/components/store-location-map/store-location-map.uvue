@@ -47,10 +47,16 @@ function key(): string { return consentPrefix + appEnvironment.environment + '|'
 function readConsent(): void { consented.value = session.authenticated && uni.getStorageSync(key()) == true }
 function agree(): void { if (!session.authenticated) return; uni.setStorageSync(key(), true); consented.value = true }
 function privacy(): void { openSchema(policy) }
-function pick(event: UniMapTapEvent): void { const point = event.detail; if (props.selectable && point?.longitude != null && point?.latitude != null) emit('pick', point!.longitude!, point!.latitude!) }
+let centerRequest = 0
+function pick(event: UniMapTapEvent): void {
+  const point = event.detail
+  if (props.selectable && point?.longitude != null && point?.latitude != null) {
+    centerRequest++; emit('moving', false); emit('pick', point!.longitude!, point!.latitude!)
+  }
+}
 function regionChanged(event: UniMapRegionChangeEvent): void {
   if (!props.selectable) return
-  if (event.type == 'begin') { emit('moving', true); return }
+  if (event.type == 'begin') { centerRequest++; emit('moving', true); return }
   if (event.type != 'end') return
   if (event.causedBy != 'drag' && event.causedBy != 'scale') { emit('moving', false); return }
   // #ifdef APP-ANDROID || APP-IOS
@@ -60,13 +66,15 @@ function regionChanged(event: UniMapRegionChangeEvent): void {
   const ctx = uni.createMapContext('store-position-map', mapComponent)
   // #endif
   if (ctx == null) { emit('moving', false); emit('pickError'); return }
+  const request = ++centerRequest
   ctx.getCenterLocation({
-    success: (center: AmapLocationObject) => { emit('moving', false); emit('pick', center.longitude, center.latitude) },
-    fail: (_error: MapContextFail) => { emit('moving', false); emit('pickError') }
+    success: (center: AmapLocationObject) => { if (request == centerRequest) { emit('moving', false); emit('pick', center.longitude, center.latitude) } },
+    fail: (_error: MapContextFail) => { if (request == centerRequest) { emit('moving', false); emit('pickError') } }
   } as MapContextGetCenterLocationOptions)
 }
 const markers = computed((): AmapMarker[] => props.selectable ? [] as AmapMarker[] : [{ id: 1, longitude: props.longitude, latitude: props.latitude, iconPath: '/static/customers/store-pin.png', width: 30, height: 38, anchor: { x: 0.5, y: 1 } as AmapAnchor } as AmapMarker])
 onMounted(readConsent)
+onUnmounted(() => { centerRequest++ })
 watch((): string => session.tenantId + ':' + session.userId + ':' + session.authenticated.toString(), (_value: string) => readConsent())
 // #endif
 </script>

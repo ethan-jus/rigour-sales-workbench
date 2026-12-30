@@ -142,17 +142,25 @@ const emptyMapLabel = computed((): string => loading.value ? '正在读取行程
 function refreshTrackAddressView(current: FieldTrack): void {
   track.value = { distance: current.distance, distanceMeters: current.distanceMeters, storeDistance: current.storeDistance, referenceCount: current.referenceCount, confirmedTrack: current.confirmedTrack, available: current.available, gaps: current.gaps, pointCount: current.pointCount, lastPointAt: current.lastPointAt, rejected: current.rejected, events: current.events, lines: current.lines, points: current.points, markers: current.markers, segments: current.segments, dwellMinutes: current.dwellMinutes, dwellIncomplete: current.dwellIncomplete } as FieldTrack
 }
+function hasPunchLocation(event: FieldEvent): boolean {
+  return (event.kind == 'start' || event.kind == 'end') && event.latitude != null && event.longitude != null
+}
+let addressRequest = 0
 async function loadAddresses(): Promise<void> {
-  const version = generation; const owner = crmOwner(); const current = track.value
-  if (current == null) return
+  const version = generation; const owner = crmOwner(); const current = track.value; const request = ++addressRequest
   addressError.value = ''
+  if (current == null || !current.events.some((event: FieldEvent): boolean => hasPunchLocation(event))) return
   try {
     const addresses = await readPunchAddresses(date.value)
-    if (version != generation || owner != crmOwner()) return
-    for (const event of track.value!.events) { const found = addresses.find((item): boolean => item.key == event.key); if (found != null) event.address = found!.address }
+    if (request != addressRequest || version != generation || owner != crmOwner() || track.value == null) return
+    for (const event of track.value!.events) {
+      if (!hasPunchLocation(event)) continue
+      const found = addresses.find((item): boolean => item.key == event.key)
+      event.address = found?.address ?? '地址暂未解析'
+    }
     refreshTrackAddressView(track.value!)
   } catch (_) {
-    if (version != generation || owner != crmOwner()) return
+    if (request != addressRequest || version != generation || owner != crmOwner() || track.value == null) return
     addressError.value = '打卡地址暂未加载'
     for (const event of track.value!.events) { if (event.kind == 'start' || event.kind == 'end') event.address = event.latitude == null ? '未记录打卡位置' : '地址暂未解析' }
     refreshTrackAddressView(track.value!)
@@ -198,15 +206,19 @@ async function refreshLive(uploaded: boolean = false): Promise<void> {
     const result = hasPermission('sales:track:own:read') && current != null ? await readFieldTrack(selectedDate) : null
     if (version != generation || owner != crmOwner()) return
     const previous = track.value
-    if (result != null && previous != null) {
+    let needsAddress = false
+    if (result != null) {
       for (const event of result!.events) {
-        const old = previous!.events.find((item: FieldEvent): boolean => item.key == event.key && item.sortTime == event.sortTime)
-        if (old != null && (event.kind == 'start' || event.kind == 'end')) event.address = old!.address
+        if (!hasPunchLocation(event)) continue
+        const old = previous?.events.find((item: FieldEvent): boolean => item.key == event.key && item.kind == event.kind &&
+          item.sortTime == event.sortTime && item.longitude == event.longitude && item.latitude == event.latitude)
+        if (old != null) event.address = old!.address
+        else needsAddress = true
       }
     }
     day.value = current; track.value = result; error.value = ''
     if (selected.value.length > 0 && !events.value.some((event: FieldEvent): boolean => event.key == selected.value)) clearSelection()
-    if (result != null && (previous == null || result!.events.length != previous!.events.length)) loadAddresses()
+    if (needsAddress) loadAddresses()
   } catch (e) { if (version == generation && owner == crmOwner()) error.value = '行程更新失败，当前显示上次记录：' + crmMessage(e) }
   finally {
     liveRefreshing = false

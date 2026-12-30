@@ -173,9 +173,18 @@ test('hidden account changes clear fieldwork without fetching and logout clears 
   assert.equal(f.view.loading.value, false)
   assert.deepEqual(f.navigations, ['/pages/login/login'])
 })
-function routeMapFixture(t, options = {}) {
+function routeMapFixture(t, options = {}, platform = 'APP-ANDROID') {
+  const enabled = [true]
   const source = fs.readFileSync('app/components/field-route-map/field-route-map.uvue', 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
-    .replace(/\/\/ #ifdef APP-HARMONY\n[\s\S]*?\/\/ #endif/g, '')
+    .split('\n').filter(line => {
+      const directive = line.match(/^\s*\/\/ #ifdef (.+)$/)
+      if (directive) {
+        enabled.push(enabled.at(-1) && directive[1].split('||').some(value => ['APP', platform].includes(value.trim())))
+        return false
+      }
+      if (/^\s*\/\/ #endif/.test(line)) { enabled.pop(); return false }
+      return enabled.at(-1)
+    }).join('\n')
   const props = reactive({ owner: 'owner', showCurrent: true, focus: null, markers: [], lines: [], localLines: [], localTail: null, points: [], ...options })
   const actions = []
   let granted = true
@@ -184,22 +193,28 @@ function routeMapFixture(t, options = {}) {
     includePoints({ points, success }) { actions.push(['fit', JSON.parse(JSON.stringify(points))]); success?.({}) },
     moveToLocation({ latitude, longitude, success }) { actions.push(['move', latitude, longitude]); success?.({}) },
   }
+  const coordinates = {}
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/services/field-coordinates.uts','utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports: coordinates })
   const modules = {
-    '../../uni_modules/uni-map-amap': { createAmapContext: () => map, convertGpsMapPoint: (latitude, longitude) => ({ latitude, longitude }) },
+    '../../uni_modules/uni-map-amap': { createAmapContext: () => map },
+    '../../services/field-coordinates.uts': coordinates,
     '../../services/fieldwork.uts': { visibleFieldLines: lines => lines },
   }
   const context = {
     exports: {}, ref, computed, watch, require: name => modules[name] ?? {},
+    getCurrentInstance: () => ({ proxy: {} }),
     defineProps: () => props, defineEmits: () => name => actions.push([name]),
     uni: {
-      getStorageSync: () => true, getAppAuthorizeSetting: () => ({ locationAuthorized: granted ? 'authorized' : 'denied' }),
+      createMapContext: () => map, getStorageSync: () => true, getAppAuthorizeSetting: () => ({ locationAuthorized: granted ? 'authorized' : 'denied' }),
       showToast: ({ title }) => actions.push(['toast', title]),
     },
     onMounted: fn => mounted.push(fn),
   }
   const scope = effectScope()
   t.after(() => scope.stop())
-  scope.run(() => vm.runInNewContext(ts.transpileModule(source + '\nexports.view = { initialCenter, initialBounds, fitOverview, moveToCurrent, locationAllowed };', {
+  scope.run(() => vm.runInNewContext(ts.transpileModule(source + '\nexports.view = { initialCenter, initialBounds, fitOverview, moveToCurrent, locationAllowed, mapPoint };', {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, context))
   mounted.forEach(fn => fn())
@@ -211,10 +226,21 @@ test('a single map location retains street-level scale instead of fitting zero-s
   assert.equal(f.view.initialBounds.value, null)
   assert.deepEqual(plain(f.view.initialCenter.value), { latitude: 39, longitude: 116 })
 })
+for (const platform of ['APP-ANDROID','APP-IOS','APP-HARMONY']) test(platform + ' converts only raw WGS84 track samples with valid coordinates and time, even for identical timestamps', t => {
+  const {mapPoint} = routeMapFixture(t,{},platform).view
+  const sample = {longitude:116.397128,latitude:39.916527,time:1,coordinateSystem:'WGS84'}
+  const mapped = mapPoint(sample)
+  assert.deepEqual(plain(mapped),{longitude:116.403372,latitude:39.917931,time:1,coordinateSystem:'GCJ02'})
+  assert.equal(mapPoint(mapped),null)
+  assert.deepEqual(plain(mapPoint({...sample,longitude:120,latitude:30})),{longitude:120.00466,latitude:29.997534,time:1,coordinateSystem:'GCJ02'})
+  for (const invalid of [{coordinateSystem:undefined},{longitude:190},{longitude:0,latitude:0},{latitude:NaN},{longitude:undefined},{time:0},{time:Infinity}]) {
+    assert.equal(mapPoint({...sample,...invalid}),null)
+  }
+})
 test('default and manual overview fit the whole route, including unsynced fixes, without jumping on updates', t => {
   const f = routeMapFixture(t, { points: [{ latitude: 39, longitude: 116, time: 1 }, { latitude: 39.15, longitude: 116.18, time: 2 }],
-    localLines: [{ points: [{ latitude: 39.12, longitude: 116.1, time: 3 }, { latitude: 39.21, longitude: 116.13, time: 4 }] }] })
-  const firstFit = [{ latitude: 39, longitude: 116 }, { latitude: 39.21, longitude: 116.18 }]
+    localLines: [{ points: [{ latitude: 39.12, longitude: 116.1, time: 3, coordinateSystem: 'WGS84' }, { latitude: 39.21, longitude: 116.13, time: 4, coordinateSystem: 'WGS84' }] }] })
+  const firstFit = [{ latitude: 39, longitude: 116 }, { latitude: 39.211179, longitude: 116.18 }]
   assert.deepEqual(plain(f.view.initialBounds.value), firstFit)
   assert.equal(f.actions.length, 0)
   f.props.points.push({ latitude: 39.3, longitude: 116.25, time: 5 })
@@ -324,7 +350,7 @@ test('colocated visits keep every ordinal while punches stay separately identifi
 
 test('address hydration replaces the native track reference and rejects an old account response', async t => {
   const f = pageFixture(t)
-  f.trackResult.events = [{ key: 'punch-0', kind: 'start', address: '地址加载中…' }]
+  f.trackResult.events = [{ key: 'punch-0', kind: 'start', latitude:30, longitude:120, address: '地址加载中…' }]
   f.session.permissions.push('sales:track:own:read')
   await nextTick()
   f.hooks.show(); await settle(); f.calls[0].resolve({ id: 'day' }); await settle()
@@ -358,7 +384,7 @@ test('selected segments keep server gaps and never use store coordinates as rout
 
 test('live track refresh preserves map selection and hydrated addresses while updating the route',async t=>{
  const f=pageFixture(t);f.session.permissions.push('sales:track:own:read');await nextTick()
- f.trackResult.events=[{key:'punch-0',sortTime:'start',kind:'start',address:'地址加载中…'}]
+ f.trackResult.events=[{key:'punch-0',sortTime:'start',kind:'start',latitude:30,longitude:120,address:'地址加载中…'}]
  f.hooks.show();await settle();f.calls[0].resolve({id:'day',status:'ACTIVE'});await settle()
  f.addressCalls[0]([{key:'punch-0',address:'已解析地址'}]);await settle()
  f.view.mapFullscreen.value=true;f.view.selected.value='punch-0'
@@ -366,11 +392,24 @@ test('live track refresh preserves map selection and hydrated addresses while up
  Array.from(f.timers.values()).find(t=>t.delay===15000).fn()
  assert.notEqual(f.view.workDuration.value,before)
  f.trackResult.distance='2.1'
+ f.trackResult.events.push({key:'visit-1',kind:'visit',latitude:31,longitude:121,address:'门店'})
  const pending=f.live();await settle();assert.equal(f.calls.length,2)
  f.calls[1].resolve({id:'day',status:'ACTIVE'});await pending
  assert.equal(f.view.track.value.distance,'2.1');assert.equal(f.view.mapFullscreen.value,true)
  assert.equal(f.view.selected.value,'punch-0');assert.equal(f.view.track.value.events[0].address,'已解析地址')
  assert.equal(f.addressCalls.length,1)
+ f.trackResult.events[0].longitude=121
+ const changed=f.live();await settle();f.calls[2].resolve({id:'day',status:'ACTIVE'});await changed
+ assert.equal(f.addressCalls.length,2)
+ assert.equal(f.view.track.value.events[0].address,'地址加载中…')
+})
+test('a track without located punches never asks the server to resolve addresses',async t=>{
+ const f=pageFixture(t);f.session.permissions.push('sales:track:own:read');await nextTick()
+ f.trackResult.events=[{key:'punch-0',kind:'start',latitude:null,longitude:null,address:'未记录打卡位置'},
+   {key:'visit-1',kind:'visit',latitude:31,longitude:121,address:'门店'}]
+ f.hooks.show();await settle();f.calls[0].resolve({id:'day',status:'ACTIVE'});await settle()
+ assert.equal(f.addressCalls.length,0)
+ assert.equal(f.view.track.value.events[0].address,'未记录打卡位置')
 })
 test('live refresh stops when hidden and never installs a late response',async t=>{
  const f=pageFixture(t);f.session.permissions.push('sales:track:own:read');await nextTick()

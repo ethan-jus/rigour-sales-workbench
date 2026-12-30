@@ -1,6 +1,6 @@
 <template>
   <view class="sw-page customer-list-page">
-    <intake-location-picker v-if="picking" :initial="mapPoint" :area="searchArea" @selected="pickSearchPoint" @close="picking = false" />
+    <intake-location-picker v-if="picking" :initial="mapPoint" :area="searchArea" :nearby-only="true" @selected="pickSearchPoint" @close="picking = false" />
     <pool-poi-detail v-else-if="detailPoi != null" :item="detailPoi!" :areas="areas" :directory-ready="companyDone && companyError.length == 0" :directory-error="companyError" @retryDirectory="moreCompany" @working="setDetailWorking" @close="detailPoi = null" @changed="search" />
     <template v-else>
     <view class="customer-nav">
@@ -16,8 +16,8 @@
           <text :class="kind == 'COOPERATED' ? 'c-tab-text c-tab-active' : 'c-tab-text'">合作客户</text>
           <view v-if="kind == 'COOPERATED'" class="c-tab-line" />
         </view>
-        <view v-if="canPublic" class="c-tab" @click="switchView('PUBLIC')">
-          <text :class="kind == 'PUBLIC' ? 'c-tab-text c-tab-active' : 'c-tab-text'">公海</text>
+        <view v-if="canPublic || canDevelop" class="c-tab" @click="switchView('PUBLIC')">
+          <text :class="kind == 'PUBLIC' ? 'c-tab-text c-tab-active' : 'c-tab-text'">{{ canPublic ? '公海' : '地图找店' }}</text>
           <view v-if="kind == 'PUBLIC'" class="c-tab-line" />
         </view>
       </view>
@@ -29,7 +29,7 @@
         <work-image class="c-icon" src="/static/customers/search.svg" />
         <input class="c-input" v-model="keyword" :placeholder="kind == 'PUBLIC' && canDevelop && canPublic ? '输入店名或地址，查找门店' : '搜索门店名称或地址'" confirm-type="search" @confirm="submitSearch" />
         <button v-if="kind == 'PUBLIC' && keyword.length > 0" class="pool-clear" aria-label="清空搜索" @click="clearSearch">×</button>
-        <button :class="kind == 'PUBLIC' ? 'pool-search-submit' : 'c-search-button'" @click="submitSearch">搜索</button>
+        <button :class="kind == 'PUBLIC' ? 'pool-search-submit' : 'c-search-button'" @click="submitSearch">{{ mapOnly ? '地图搜索' : '搜索' }}</button>
       </view>
       <view v-if="kind == 'PUBLIC'" class="pool-tools">
         <view class="pool-area-hit" hover-class="c-pressed" @click="openArea"><view class="pool-chip"><text class="c-region-label">{{ areaLabel }}</text><work-image class="pool-down" src="/static/home/chevron-down.svg" /></view></view>
@@ -65,7 +65,8 @@
       <list-item v-if="finding" type="search-status"><view class="c-list-content">
         <view v-if="companyError.length > 0 || mapError.length > 0" class="c-error">
           <text class="c-error-text">{{ companyError.length > 0 ? '公司门店查询失败。' + companyError : '地图查询失败。' + mapError }}</text>
-          <button class="pool-control" @click="search">重新搜索</button></view>
+          <button v-if="companyError.length > 0" class="pool-control" @click="search">重查公司门店</button>
+          <button v-else class="pool-control" :disabled="!canSearchMap" @click="searchMap">重试地图搜索</button></view>
         <text v-if="(companyBusy || mapBusy) && companyRows.length == 0 && visibleMapRows.length == 0" class="c-muted c-section">查找中…</text>
         <button v-if="companyMore" class="pool-control" :disabled="companyBusy" @click="moreCompany">更多匹配门店</button>
       </view></list-item>
@@ -77,6 +78,10 @@
         <text v-if="!recent" class="pool-empty-hint">{{ canDevelop ? '可核对店名和地区，或提报一家新门店。' : '当前授权地区内没有匹配门店，可换个店名或门牌再搜。' }}</text>
         <button v-if="canManual" class="sw-button sw-primary pool-add" @click="manual">新增门店</button>
       </view>
+    </view>
+    <view v-if="newMapTerm || (canSearchMap && mapError.length == 0)" class="pool-manual-bar">
+      <text class="c-muted">{{ newMapTerm ? '要找公司名录外的门店？' : companyDone && companyRows.length == 0 ? '公司名录暂无匹配门店' : '没找到要找的门店？' }}</text>
+      <button class="pool-control" @click="findStoreOnMap">在地图查找新店</button>
     </view>
     <view v-if="canManual && !combinedEmpty" class="pool-manual-bar">
       <text class="c-muted">没找到要找的门店？</text><button class="pool-control" @click="manual">新增门店</button>
@@ -110,7 +115,7 @@
         <scroll-view v-else class="sw-grow" direction="vertical">
           <view v-if="canPublic && !finding" class="pool-filter-row" @click="chooseBusiness"><text class="c-text">公海经营状态</text><text class="pool-filter-action">{{ business == 'OPEN' ? '正常营业' : business == 'UNKNOWN' ? '待核实' : '全部' }} ›</text></view>
           <view v-if="canDevelop && canPublic" class="pool-filter-row" @click="sheet = 'radius'"><text class="c-text">地图搜索范围</text><text class="pool-filter-action">{{ radiusLabel }}</text></view>
-          <view v-if="canDevelop" class="pool-filter-row" @click="sheet = ''; picking = true"><text class="c-text">附近搜索位置</text><text class="pool-filter-value">{{ mapPoint == null ? '当前位置' : mapPoint!.address }}</text><text class="pool-filter-action">更改位置</text></view>
+          <view v-if="canDevelop" class="pool-filter-row" @click="sheet = ''; picking = true"><text class="c-text">附近搜索位置</text><text class="pool-filter-value">{{ mapPoint == null ? '当前位置' : mapPoint!.address.length > 0 ? mapPoint!.address : '地图选点' }}</text><text class="pool-filter-action">更改位置</text></view>
           <view v-if="canPublic" class="pool-filter-row"><view class="sw-grow"><text class="c-text">{{ nearDisplayed ? '公海按距离排序' : '公海按默认顺序' }}</text><text class="c-nearby-hint">{{ locationError.length > 0 ? locationError : nearChanged ? '位置已变化，可刷新距离' : locationTime.length > 0 ? '距离更新于 ' + locationTime : '' }}</text></view><button class="pool-control" :disabled="locationBusy || busy || loading" @click="refreshNearby">{{ locationBusy ? '更新距离…' : '刷新附近' }}</button></view>
         </scroll-view>
       </view>
@@ -125,7 +130,7 @@ import { apiErrorMessage } from '../../services/api.uts'
 import { session, hasPermission } from '../../services/session.uts'
 import { crmList, crmListSnapshot, crmMessage, crmClaimStore, crmOwner, crmToday, crmPublicAreas, crmAreaChildren, CrmArea, CrmStore } from '../../services/crm.uts'
 import { customerList, customerListSnapshot, customerStoreRow, customerOpen, CustomerRow } from '../../services/customer-workbench.uts'
-import { NearbyOrigin, customerNearbyLocation, customerNearbyList, customerNearbySnapshot, customerNearbyOriginSnapshot, nearbyDistance, nearbyUpdateDistances } from '../../services/customer-nearby.uts'
+import { NearbyOrigin, customerNearbyLocation, customerNearbyList, customerNearbySnapshot, customerNearbyOriginSnapshot, customerNearbyVisitLocation, nearbyDistance, nearbyUpdateDistances } from '../../services/customer-nearby.uts'
 import { CompanyMatch, intakeCompanySearch, intakeAction, IntakePoint, IntakeCandidate, intakeDiscover, intakeDevicePoint, intakeContext, intakeManual, openIntakeStore } from '../../services/store-intake.uts'
 const canReadLeads = computed((): boolean => hasPermission('crm:lead:read'))
 const canDevelop = computed((): boolean => hasPermission('crm:lead:create'))
@@ -178,6 +183,11 @@ const finding = computed((): boolean => kind.value == 'PUBLIC' && (recent.value 
 const browseRows = computed((): CustomerRow[] => finding.value ? [] as CustomerRow[] : rows.value)
 const companyRows = ref<CompanyMatch[]>([]); const companyBusy = ref(false); const companyDone = ref(false)
 const companyError = ref(''); const companyMore = ref(false); let companyPage = 0
+const mapOnly = computed((): boolean => kind.value == 'PUBLIC' && canDevelop.value && !canPublic.value)
+const newMapTerm = computed((): boolean => kind.value == 'PUBLIC' && canDevelop.value && canPublic.value && !recent.value &&
+  keyword.value.trim().length > 0 && keyword.value.trim() != mapTerm.value)
+const canSearchMap = computed((): boolean => finding.value && !recent.value && canDevelop.value &&
+  !mapBusy.value && !mapDone.value && companyError.value.length == 0 && keyword.value.trim() == mapTerm.value)
 const searchComplete = computed((): boolean => finding.value && companyDone.value && (!canDevelop.value || mapDone.value) &&
   !companyBusy.value && !mapBusy.value && companyError.value.length == 0 && mapError.value.length == 0 && keyword.value.trim() == mapTerm.value)
 const visibleMapRows = computed((): IntakeCandidate[] => {
@@ -219,24 +229,27 @@ async function moreCompany(): Promise<void> {
   } catch (e) { if (request == mapGeneration && account == crmOwner()) companyError.value = crmMessage(e) }
   finally { if (request == mapGeneration) companyBusy.value = false }
 }
-async function searchMap(): Promise<void> {
+function searchDirectory(): void {
   clearMap()
   if (!visible || kind.value != 'PUBLIC' || (!canPublic.value && !canDevelop.value) || (!recent.value && submittedTerm.value.length == 0)) return
   mapTerm.value = submittedTerm.value
   moreCompany()
-  if (recent.value) { mapDone.value = true; return }
-  if (!canDevelop.value) return
-  const request = mapGeneration; const account = crmOwner(); const term = submittedTerm.value
-  mapBusy.value = true; mapTerm.value = term
+  if (recent.value) mapDone.value = true
+}
+// 只有用户明确查找地图新店才发起 POI 请求，普通搜索和页面恢复只读公司名录。
+async function searchMap(): Promise<void> {
+  if (!visible || !canSearchMap.value) return
+  const request = mapGeneration; const account = crmOwner(); const term = mapTerm.value
+  mapBusy.value = true; mapError.value = ''
   try {
     const area = searchArea.value
     let origin = mapPoint.value
     // Explicit area and a typed name use area search even when GPS is in another city.
     if (area.length > 0 && term.length > 0 && !useRadius) origin = null
     else if (origin == null) {
-      const nearby = nearCurrent.value
-      if (nearby != null) origin = { longitude: nearby!.gcjLongitude, latitude: nearby!.gcjLatitude, area: '', address: '' } as IntakePoint
-      else origin = await intakeDevicePoint()
+      const nearby = customerNearbyVisitLocation()
+      if (nearby != null) origin = { longitude: nearby.location.getNumber('longitude')!, latitude: nearby.location.getNumber('latitude')!, area: '', address: '' } as IntakePoint
+      else origin = await intakeDevicePoint(false)
     }
     if (request != mapGeneration || account != crmOwner()) return
     const result = await intakeDiscover(term, area, origin, distances[radiusIndex.value] * 1000)
@@ -317,14 +330,23 @@ async function load(append: boolean, preserveRows: boolean = false): Promise<voi
     }
   } finally { if (request == generation) loading.value = false }
 }
-function search(): void { searchMap(); if (!cohort.value && nearCurrent.value != null) { nearAnchor.value = nearCurrent.value; nearChanged.value = false }; listRevision.value++; load(false) }
+function search(): void { searchDirectory(); if (!cohort.value && nearCurrent.value != null) { nearAnchor.value = nearCurrent.value; nearChanged.value = false }; listRevision.value++; load(false) }
 function toggleRecent(): void { recent.value = !recent.value; submittedTerm.value = keyword.value.trim(); search() }
-function submitSearch(): void { submittedTerm.value = keyword.value.trim(); search() }
+function submitSearch(): void {
+  if (mapOnly.value && mapBusy.value && keyword.value.trim() == mapTerm.value) return
+  submittedTerm.value = keyword.value.trim()
+  search()
+  if (mapOnly.value) searchMap()
+}
+function findStoreOnMap(): void {
+  if (newMapTerm.value) submitSearch()
+  searchMap()
+}
 function manual(): void { if (keyword.value.trim() != mapTerm.value) { submitSearch(); return }; if (canManual.value) intakeManual(null, mapTerm.value) }
 function changeRadius(index: number): void { sheet.value = ''; radiusIndex.value = index; useRadius = true; search() }
 function pickSearchPoint(p: IntakePoint): void { mapPoint.value = p; picking.value = false; county.value = ''; city.value = ''; province.value = ''; search() }
 async function refreshLocation(reorder: boolean): Promise<void> {
-  if (!visible || cohort.value || (kind.value == 'PUBLIC' && !canPublic.value) || locationBusy.value || busy.value) return
+  if (!visible || finding.value || cohort.value || (kind.value == 'PUBLIC' && !canPublic.value) || locationBusy.value || busy.value) return
   const version = ++locationGeneration; const account = crmOwner(); locationBusy.value = true
   try {
     const point = await customerNearbyLocation(kind.value, reorder)
@@ -415,7 +437,7 @@ onShow(() => {
   if (!session.authenticated) return
   if (kind.value == 'PUBLIC') {
     loadAreas()
-    if (recent.value || submittedTerm.value.length > 0) searchMap()
+    if (recent.value || submittedTerm.value.length > 0) searchDirectory()
   }
   if (!cohort.value) {
     if (nearCurrent.value == null) nearCurrent.value = customerNearbyOriginSnapshot()

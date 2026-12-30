@@ -42,6 +42,7 @@
 </template>
 <script setup lang="uts">
 import { attendanceClock } from '../../services/attendance.uts'
+import { gpsToMapPoint } from '../../services/field-coordinates.uts'
 import { FieldLine, FieldMarker, FieldPoint, visibleFieldLines } from '../../services/fieldwork.uts'
 // The provider boundary owns SDK consent and types; mileage remains server-calculated.
 // #ifdef APP-ANDROID || APP-IOS
@@ -55,7 +56,7 @@ import Uri from 'android.net.Uri'
 import { openMapPrivacy } from '../../uni_modules/uni-map-amap'
 // #endif
 // #ifdef APP-ANDROID || APP-IOS
-import { createAmapContext, convertGpsMapPoint } from '../../uni_modules/uni-map-amap'
+import { createAmapContext } from '../../uni_modules/uni-map-amap'
 import { AmapContext, AmapMarker, AmapMapMarkerLabel, AmapAnchor, AmapLocationObject, Polyline as AmapPolyline, MapContextIncludePointsOptions, MapContextMoveToLocationOptions, MapContextFail } from '../../uni_modules/uni-map-amap/utssdk/interface.uts'
 import { UniMapMarkerTapEvent as AmapMarkerTapEvent } from '../../uni_modules/uni-map-amap/components/amap/global.uts'
 // #endif
@@ -65,7 +66,6 @@ const emit = defineEmits<{ (event: 'select', markerId: number): void; (event: 'f
 function toggleFullscreen(): void { emit('fullscreen') }
 const mapId = 'fieldwork-route-map'
 // #ifdef APP-HARMONY
-import { convertGpsMapPoint } from '../../uni_modules/rigour-location-service'
 import { openSchema } from '../../uni_modules/uts-openSchema'
 type AmapMarker = Marker
 type AmapPolyline = Polyline
@@ -83,7 +83,7 @@ function routeMapContext(): AmapContext | null { return createAmapContext(mapId,
 // #endif
 // #ifdef APP
 const consented = ref(false)
-const converted = new Map<number, FieldPoint>()
+const converted = new Map<string, FieldPoint>()
 const initialCenter = ref<AmapLocationObject>({ latitude: 35, longitude: 104 } as AmapLocationObject)
 const initialScale = ref(17)
 const initialBounds = ref<AmapLocationObject[] | null>(null)
@@ -104,15 +104,17 @@ function openPrivacy(): void {
 }
 function selectMarker(event: AmapMarkerTapEvent): void { emit('select', event.detail?.markerId ?? 0) }
 function mapPoint(raw: FieldPoint): FieldPoint | null {
-  if (!consented.value) return null
-  const cached = converted.get(raw.time)
+  // 只有本机尚未同步的轨迹点是 WGS84，服务端轨迹直接展示。
+  if (!consented.value || raw.coordinateSystem != 'WGS84' || !Number.isFinite(raw.time) || raw.time <= 0) return null
+  if (!Number.isFinite(raw.longitude) || !Number.isFinite(raw.latitude) || (raw.longitude == 0 && raw.latitude == 0)) return null
+  const key = raw.time.toString() + ':' + raw.longitude.toString() + ':' + raw.latitude.toString()
+  const cached = converted.get(key)
   if (cached != null) return cached
   try {
-    const result = convertGpsMapPoint(raw.latitude, raw.longitude)
-    if (result == null) return null
-    const point = { latitude: result.latitude, longitude: result.longitude, time: raw.time } as FieldPoint
+    const result = gpsToMapPoint(raw.longitude, raw.latitude)
+    const point = { latitude: result.latitude, longitude: result.longitude, time: raw.time, coordinateSystem: 'GCJ02' } as FieldPoint
     if (converted.size >= 2048) converted.clear()
-    converted.set(raw.time, point)
+    converted.set(key, point)
     return point
   } catch (_) { return null }
 }

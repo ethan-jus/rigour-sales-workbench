@@ -2,7 +2,8 @@ import { reactive, watch } from 'vue'
 import { attendance } from './attendance.uts'
 import { acquireBackgroundLocation, releaseBackgroundLocation, BackgroundPoint } from './background-location.uts'
 import { rememberVisitReceipt, visitRefresh } from './visit-workbench.uts'
-import { crmCall, crmObject, crmId, crmOwner, crmMessage } from './crm.uts'
+import { crmCall, crmObject, crmId, crmOwner, crmMessage, normalizeFieldFix } from './crm.uts'
+import { gpsToMapPoint } from './field-coordinates.uts'
 import { crmMediaOwner, crmFinishRecording, crmCompleteRecording, crmEndingVisit } from './crm-media.uts'
 
 type DepartureTarget = { captureId: string, longitude: number, latitude: number, radius: number, maximumAccuracy: number | null }
@@ -72,11 +73,9 @@ async function acceptLocation(point: BackgroundPoint): Promise<void> {
   }
   processing = true
   try {
-    const location = crmObject(await crmCall('/sales/work/location/normalize', 'POST', { longitude: longitude, latitude: latitude, coordinateSystem: 'WGS84' } as UTSJSONObject))
-    if (target?.captureId != current.captureId || account != crmMediaOwner() || revision != crmOwner()) return
-    const lng = location.getNumber('longitude'); const lat = location.getNumber('latitude')
-    if (location.getString('coordinateSystem') != 'GCJ02' || lng == null || lat == null) throw new Error('坐标转换未完成')
-    const distance = departureDistance(lng!, lat!, current.longitude, current.latitude)
+    if ((longitude == 0 && latitude == 0) || (current.longitude == 0 && current.latitude == 0)) throw new Error('定位坐标无效')
+    const candidate = gpsToMapPoint(longitude, latitude)
+    const distance = departureDistance(candidate.longitude, candidate.latitude, current.longitude, current.latitude)
     const beyond = distance - accuracy - current.radius
     if (beyond <= 0) nearAt = now
     let eligible = true
@@ -92,8 +91,16 @@ async function acceptLocation(point: BackgroundPoint): Promise<void> {
     outsideLastAt = now
     crmDeparture.message = '正在确认已离开门店范围'
     if (outsideCount < 3 || now - outsideSince < 45000) return
+    // 用触发确认的同一条设备采样复核，接口拒绝或复核不通过时不能结束录音。
+    const location = await normalizeFieldFix(longitude, latitude, 'WGS84', accuracy)
+    if (target?.captureId != current.captureId || account != crmMediaOwner() || revision != crmOwner() || crmEndingVisit(current.captureId)) return
+    const checked = departureDistance(location.getNumber('longitude')!, location.getNumber('latitude')!, current.longitude, current.latitude) - accuracy - current.radius
+    if (checked <= 0) nearAt = now
+    if (!Number.isFinite(checked) || Date.now() < now || Date.now() - now > 30000 || checked <= 0 || checked > 50 * (now - nearAt) / 1000) {
+      outsideSince = 0; outsideLastAt = 0; crmDeparture.message = '离店位置待重新确认'; return
+    }
     const id = crmId()
-    pending = { idempotencyKey: id, deviceEventId: id, clientOccurredAt: new Date(now + attendance.serverOffset).toISOString(), location: { longitude: lng!, latitude: lat!, accuracyMeters: accuracy, source: 'APP_NATIVE' } as UTSJSONObject } as UTSJSONObject
+    pending = { idempotencyKey: id, deviceEventId: id, clientOccurredAt: new Date(now + attendance.serverOffset).toISOString(), location: location } as UTSJSONObject
     uni.setStorageSync(pendingKey(account), JSON.stringify(pending)); stopLocation()
     await completeDeparture()
   } catch (e) { if (account == crmMediaOwner()) { outsideSince = 0; crmDeparture.message = '离店定位待恢复：' + crmMessage(e) } }

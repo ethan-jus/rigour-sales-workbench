@@ -4,7 +4,7 @@ import { LocalTrackPoint } from './field-track-queue.uts'
 import { isRouteVertexSource, routeDistance, routeGapMillis } from './track-motion.uts'
 export type FieldAction = { kind: string, label: string, detail: string, point: FieldPoint }
 export type FieldEvent = { actions?: FieldAction[], key: string, time: string, sortTime: string, endedAt: string, title: string, kind: string, sequence: number, storeLeg: string, badge: string, reason: string, address: string, timeRange: string, dwell: string, dwellMinutes: number, captureId: string, longitude: number | null, latitude: number | null }
-export type FieldPoint = { latitude: number, longitude: number, time: number }
+export type FieldPoint = { latitude: number, longitude: number, time: number, coordinateSystem?: string }
 export type FieldLine = { points: FieldPoint[], color: string, width: number, arrow: boolean, dotted?: boolean, distanceMeters?: number }
 export type FieldMarker = { id: number, latitude: number, longitude: number, kind: string, eventIds: number[], sequences: number[] }
 export type FieldSegment = { key: string, toKey: string, title: string, timeRange: string, distance: string, lines: FieldLine[], points: FieldPoint[] }
@@ -26,7 +26,7 @@ function drawableLocalPoint(p: LocalTrackPoint, limit: number): boolean {
       && Math.abs(p.latitude) <= 90 && Math.abs(p.longitude) <= 180
 }
 function localMapPoint(p: LocalTrackPoint): FieldPoint {
-  return { latitude: p.latitude, longitude: p.longitude, time: p.time } as FieldPoint
+  return { latitude: p.latitude, longitude: p.longitude, time: p.time, coordinateSystem: 'WGS84' } as FieldPoint
 }
 function overlappingFixes(a: LocalTrackPoint, b: LocalTrackPoint): boolean {
   return localDistance(a, b) <= a.accuracy + b.accuracy

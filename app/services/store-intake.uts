@@ -3,6 +3,7 @@ import { invalidateCustomerCache } from './customer-cache.uts'
 import { requestDeviceLocation, DeviceLocation } from './location.uts'
 import { uploadFieldFile } from './field-media-upload.uts'
 import { nearbyDistanceText } from './customer-nearby.uts'
+import { gpsToMapPoint } from './field-coordinates.uts'
 
 export type IntakeType = { code: string, name: string, parent: string }
 export type IntakeContext = { areas: CrmArea[], reason: string }
@@ -100,14 +101,25 @@ export async function intakeResolve(longitude: number, latitude: number, system:
   if (row.getString('status') != 'RESOLVED') throw new Error('地址未解析成功，请重新定位')
   return { longitude: coordinate(row, 'amapLongitude', 180), latitude: coordinate(row, 'amapLatitude', 90), area: requiredString(row, 'adcode'), address: requiredString(row, 'formattedAddress') } as IntakePoint
 }
-export async function intakeDevicePoint(): Promise<IntakePoint> {
+function requireFreshPoint(location: DeviceLocation): void {
+  const now = Date.now()
+  if (!Number.isFinite(location.requestedAt) || !Number.isFinite(location.observedAt) || location.observedAt < location.requestedAt || now - location.observedAt > 30000 || location.observedAt > now) throw new Error('定位已过期，请重新定位')
+  if (location.longitude == 0 && location.latitude == 0) throw new Error('设备坐标无效，请重新定位')
+}
+export async function intakeDevicePoint(resolveAddress: boolean = true): Promise<IntakePoint> {
   const account = crmOwner()
   const location = await new Promise<DeviceLocation>((resolve, reject) => requestDeviceLocation((p: DeviceLocation) => resolve(p), (message: string) => reject(new Error(message)), 15000, 200))
   if (account != crmOwner()) throw new Error('账号已变更，请重新进入')
-  if (location.accuracy != null && location.accuracy! > 200) throw new Error('定位精度不足，请到开阔位置重试')
-  const point = await intakeResolve(location.longitude, location.latitude, 'WGS84')
+  if (location.accuracy == null || !Number.isFinite(location.accuracy!) || location.accuracy! <= 0 || location.accuracy! > 200) throw new Error('定位精度不足，请到开阔位置重试')
+  if (location.coordinateSystem != 'WGS84') throw new Error('设备坐标系无效')
+  requireFreshPoint(location)
+  if (!resolveAddress) {
+    const origin = gpsToMapPoint(location.longitude, location.latitude)
+    return { longitude: origin.longitude, latitude: origin.latitude, area: '', address: '' } as IntakePoint
+  }
+  const point = await intakeResolve(location.longitude, location.latitude, location.coordinateSystem)
   if (account != crmOwner()) throw new Error('账号已变更，请重新进入')
-  if (!Number.isFinite(location.observedAt) || location.observedAt < location.requestedAt || Date.now() - location.observedAt > 30000 || location.observedAt > Date.now()) throw new Error('定位已过期，请重新定位')
+  requireFreshPoint(location)
   return point
 }
 export async function intakeAdmit(poi: string): Promise<string> {

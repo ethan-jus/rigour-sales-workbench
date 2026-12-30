@@ -1,5 +1,8 @@
 const fs=require('node:fs'), vm=require('node:vm'), path=require('node:path'), ts=require('typescript')
 const test=require('node:test'), assert=require('node:assert/strict')
+const coordinates={}
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../app/services/field-coordinates.uts'),'utf8'),
+ {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:coordinates})
 function object(v) {
  if(Array.isArray(v))return v.map(object)
  if(!v||typeof v!=='object')return v
@@ -12,6 +15,7 @@ function fixture(module='store-intake'){
  const calls=[],navigation=[],gps=[]
  const call=async(...args)=>{calls.push(args);return object(await handler(...args))}
  const modules={
+ './field-coordinates.uts':coordinates,
  './field-media-upload.uts':{uploadFieldFile:call},
  './crm.uts':{crmTime:v=>v?'12-20 14:00':'暂无',crmCall:call,crmMutation:call,crmObject:r=>r.data,crmId:()=>String(++sequence),crmOwner:()=>owner},
  './customer-cache.uts':{invalidateCustomerCache:()=>invalidations++},
@@ -97,6 +101,7 @@ test('public search forwards each radius and hides POIs already shown in the pub
  const calls = []
  const ctx = { ref: value => ({value}), computed: get => ({get value(){return get()}}),
    crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
+   customerNearbyVisitLocation: () => ({location:object({longitude:120,latitude:30})}),
    intakeCompanySearch: async () => [{state:'PUBLIC',storeId:'123',name:'球馆',area:'110101',address:'街1号',poiId:'A'}],
    intakeDiscover: async (...args) => { calls.push(args); return [{state:'PUBLIC',storeId:'123',poi:{id:'A'}},{state:'NEW',storeId:'',poi:{id:'B'}}] },
    onLoad(){}, onShow(){}, onHide(){}, onBackPress(){}, onUnload(){}, watch(){},
@@ -107,6 +112,9 @@ test('public search forwards each radius and hides POIs already shown in the pub
  for (const [index, km] of [1,3,5,10,15,20].entries()) {
    vm.runInContext('changeRadius('+index+')',ctx)
    await new Promise(resolve=>setImmediate(resolve))
+   assert.equal(calls.length,index)
+   assert.equal(vm.runInContext('canSearchMap.value',ctx),true)
+   await vm.runInContext('searchMap()',ctx)
    assert.equal(calls.at(-1)[3],km*1000)
    assert.equal(vm.runInContext('radiusLabel.value',ctx),km+'公里')
    assert.equal(vm.runInContext('visibleMapRows.value.map(row=>row.poi.id).join()',ctx),'B')
@@ -137,20 +145,72 @@ test('public search forwards each radius and hides POIs already shown in the pub
  const pending = []
  ctx.crmMessage = error => error.message
  ctx.intakeDiscover = () => new Promise((resolve,reject) => pending.push({resolve,reject}))
- vm.runInContext("kind.value='PUBLIC'; keyword.value='旧词'; submitSearch(); keyword.value='新词'; submitSearch()",ctx)
+ vm.runInContext("kind.value='PUBLIC'; keyword.value='旧词'; submitSearch(); searchMap(); keyword.value='新词'; submitSearch(); searchMap()",ctx)
  pending[1].resolve([{state:'NEW',poi:{id:'new'}}])
  pending[0].resolve([{state:'NEW',poi:{id:'old'}}])
  await new Promise(resolve=>setImmediate(resolve))
  assert.equal(vm.runInContext('visibleMapRows.value[0].poi.id',ctx),'new')
- vm.runInContext('search()',ctx)
+ vm.runInContext('search(); searchMap()',ctx)
  pending[2].reject(new Error('地图暂不可用'))
  await new Promise(resolve=>setImmediate(resolve))
  assert.equal(vm.runInContext('mapError.value',ctx),'地图暂不可用')
  assert.equal(vm.runInContext('rows.value[0].id',ctx),'123')
+ assert.equal(vm.runInContext('companyRows.value[0].storeId',ctx),'123')
+ assert.equal(vm.runInContext('canManual.value',ctx),false)
  assert.equal(vm.runInContext('mapDone.value',ctx),false)
  ctx.hasPermission = () => false
  vm.runInContext('search()',ctx)
  assert.equal(pending.length,3)
+})
+test('directory search never requests POIs automatically, while lead-only users can search the map directly', async () => {
+ const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
+ const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
+ const directory = [], maps = []
+ const ctx = { ref: value => ({value}), computed: get => ({get value(){return get()}}),
+   crmToday: () => '2026-12-10', crmOwner: () => 'owner', hasPermission: () => true,
+   intakeCompanySearch: async (...args) => { directory.push(args); return [] },
+   customerNearbyVisitLocation: () => null,
+   intakeDevicePoint: async (address) => { assert.equal(address,false); return {longitude:120,latitude:30} },
+   intakeDiscover: (...args) => new Promise(resolve => maps.push({args,resolve})),
+   onLoad(){}, onShow(){}, onHide(){}, onBackPress(){}, onUnload(){}, watch(){},
+ }
+ vm.createContext(ctx)
+ vm.runInContext(ts.transpile(script,{target:ts.ScriptTarget.ES2022}),ctx)
+ const run = source => vm.runInContext(source,ctx)
+ const tick = () => new Promise(resolve=>setImmediate(resolve))
+ run("visible=true; kind.value='PUBLIC'; keyword.value='新店'; submitSearch()")
+ await tick()
+ assert.equal(directory.length,1)
+ assert.equal(maps.length,0)
+ assert.equal(run('canSearchMap.value && !canManual.value'),true)
+ run("keyword.value='另一家新店'")
+ assert.equal(run('newMapTerm.value'),true)
+ run('findStoreOnMap(); findStoreOnMap()')
+ await tick()
+ assert.equal(maps.length,1)
+ assert.equal(maps[0].args[0],'另一家新店')
+ assert.equal(directory.at(-1)[0],'另一家新店')
+ run('toggleRecent(); searchMap()')
+ maps[0].resolve([{state:'NEW',poi:{id:'stale'}}])
+ await tick()
+ assert.equal(run('mapBusy.value || mapRows.value.length>0 || canSearchMap.value || canManual.value'),false)
+ ctx.hasPermission = perm => perm === 'crm:pool:public-read'
+ run('toggleRecent(); submitSearch(); searchMap()')
+ await tick()
+ assert.equal(maps.length,1)
+ ctx.hasPermission = perm => perm === 'crm:lead:create'
+ run('submitSearch(); submitSearch()')
+ await tick()
+ assert.equal(run('mapOnly.value'),true)
+ assert.equal(directory.at(-1)[3],false)
+ assert.equal(maps.length,2)
+ maps[1].resolve([{state:'NEW',poi:{id:'available'}}])
+ await tick()
+ assert.equal(run('visibleMapRows.value[0].poi.id'),'available')
+ run('searchDirectory()')
+ await tick()
+ assert.equal(maps.length,2)
+ assert.equal(run('mapRows.value.length'),0)
 })
 test('a map result opens for review while the directory is pending and yields to a duplicate', async () => {
  const source = fs.readFileSync(path.join(__dirname, '../app/pages/customer-list/customer-list.uvue'), 'utf8')
@@ -247,7 +307,7 @@ test('only an explicit removal on a corrected proposal detaches its saved storef
 })
 test('device fix uses WGS84 conversion and account changes discard a pending fix before any lookup',async()=>{
  const f=fixture();f.respond(()=>({data:{status:'RESOLVED',formattedAddress:'地址',adcode:'330105',amapLongitude:120.105,amapLatitude:30.202}}))
- let pending=f.api.intakeDevicePoint();f.gps[0]({longitude:120.1,latitude:30.2,accuracy:15,requestedAt:Date.now(),observedAt:Date.now()});assert.equal((await pending).longitude,120.105);assert.match(f.calls[0][0],/coordinateSystem=WGS84/)
+ let pending=f.api.intakeDevicePoint();f.gps[0]({longitude:120.1,latitude:30.2,coordinateSystem:'WGS84',accuracy:15,requestedAt:Date.now(),observedAt:Date.now()});assert.equal((await pending).longitude,120.105);assert.match(f.calls[0][0],/coordinateSystem=WGS84/)
  pending=f.api.intakeDevicePoint();f.owner('tenant:other');f.gps[1]({longitude:120.1,latitude:30.2,accuracy:15,requestedAt:Date.now(),observedAt:Date.now()});await assert.rejects(pending,/账号已变更/);assert.equal(f.calls.length,1)
 })
 test('manual seed is consumed once and never crosses accounts',()=>{
@@ -261,7 +321,7 @@ test('attendance return uses the existing detail with plan context, clears only 
  f.api.signInForStore('123','门店','');f.owner('other');f.api.returnToVisitStore();assert.equal(f.navigation.length,3);assert.equal(f.api.visitReturn.store,'')
 })
 
-test('a report searches its written name in its selected district even with an existing map pin', async () => {
+test('a report searches its written name in its selected district only on request, even with an existing map pin', async () => {
  const source = fs.readFileSync(path.join(__dirname,'../app/components/intake-location-picker/intake-location-picker.uvue'),'utf8')
  const script = source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'')
  const calls = [], start = []
@@ -272,6 +332,8 @@ test('a report searches its written name in its selected district even with an e
  vm.runInContext(ts.transpile(script,{target:ts.ScriptTarget.ES2022}),ctx)
  start[0]()
  await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(calls.length,0)
+ await vm.runInContext('search()',ctx)
  assert.deepEqual(calls[0].slice(0,3),['瑞盖成都分公司','510108',null])
  const f=fixture()
  f.respond(()=>({data:{items:[],coordinateSystem:'GCJ02'}}))
@@ -279,23 +341,71 @@ test('a report searches its written name in its selected district even with an e
  assert.doesNotMatch(f.calls[0][0],/longitude|latitude|radiusMeters/)
 })
 
-test('dragging to another map point confirms the latest resolved address, including after an out-of-order lookup',async()=>{
+test('nearby search converts a device fix locally without requesting an address', async()=>{
+ const f=fixture()
+ function request(override={}){
+   const pending=f.api.intakeDevicePoint(false)
+   const now=Date.now()
+   f.gps.at(-1)({longitude:120.1,latitude:30.2,coordinateSystem:'WGS84',accuracy:15,requestedAt:now,observedAt:now,...override})
+   return pending
+ }
+ const origin=await request()
+ assert.deepEqual([origin.longitude,origin.latitude,origin.address,origin.area],[120.104803,30.197725,'',''])
+ await assert.rejects(request({accuracy:201}),/精度不足/)
+ await assert.rejects(request({coordinateSystem:'GCJ02'}),/坐标系无效/)
+ await assert.rejects(request({longitude:0,latitude:0}),/坐标无效/)
+ await assert.rejects(request({observedAt:Date.now()-35000}),/已过期/)
+ assert.equal(f.calls.length,0)
+})
+test('nearby-only picker uses GCJ02 pin coordinates without reverse geocoding or accepting a missing fix',async()=>{
  const source=fs.readFileSync(path.join(__dirname,'../app/components/intake-location-picker/intake-location-picker.uvue'),'utf8')
  const script=source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'')
- const saved=[],pending=[]
+ const saved=[],flags=[]
+ let mount
+ const ctx={defineProps:()=>({area:'',initial:null,nearbyOnly:true}),clearTimeout,
+   defineEmits:()=>(event,p)=>saved.push([event,p]),ref:value=>({value}),crmOwner:()=>'qa',
+   intakeDevicePoint:async flag=>{flags.push(flag);return {longitude:120,latitude:30,area:'',address:''}},
+   onMounted(fn){mount=fn},onUnmounted(){}}
+ vm.createContext(ctx)
+ const run=code=>vm.runInContext(code,ctx)
+ run(ts.transpile(script,{target:ts.ScriptTarget.ES2022}))
+ mount();await new Promise(resolve=>setImmediate(resolve))
+ assert.deepEqual(flags,[false])
+ run('pick(0,0);confirm();pick(NaN,30);confirm()')
+ assert.equal(saved.length,0)
+ run('pick(116.41,39.91);confirm()')
+ assert.deepEqual(JSON.parse(JSON.stringify(saved)),[['selected',{longitude:116.41,latitude:39.91,area:'',address:''}]])
+})
+test('map picks are coalesced and only the latest resolved center can be saved',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../app/components/intake-location-picker/intake-location-picker.uvue'),'utf8')
+ const script=source.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'')
+ const saved=[],pending=[],timers=new Map()
+ let sequence=0,unmount
+ const flush=()=>{for(const fn of timers.values()) fn(); timers.clear()}
  const ctx={defineProps:()=>({area:'110101',storeName:'金源',initial:{longitude:116.4,latitude:39.9,address:'原门牌'}}),
    defineEmits:()=>(event,p)=>saved.push([event,p]),ref:value=>({value}),crmOwner:()=>'qa',
    intakeResolve:(longitude,latitude)=>new Promise(resolve=>pending.push(address=>resolve({longitude,latitude,address,area:'110101'}))),
-   onMounted(){},onUnmounted(){}}
+   setTimeout:fn=>{timers.set(++sequence,fn);return sequence},clearTimeout:id=>timers.delete(id),
+   onMounted(){},onUnmounted(fn){unmount=fn}}
  vm.createContext(ctx)
  const run=code=>vm.runInContext(code,ctx)
  run(ts.transpile(script,{target:ts.ScriptTarget.ES2022}))
  run('setMoving(true); confirm()')
  assert.equal(saved.length,0)
- await Promise.resolve(run('setMoving(false); void pick(116.42,39.91); void pick(116.43,39.92); confirm()'))
+ run('setMoving(false); pick(116.4,39.9)')
+ assert.equal(timers.size,0)
+ run('pick(116.41,39.91); pick(116.42,39.91); confirm()')
+ assert.equal(timers.size,1);assert.equal(pending.length,0)
+ flush();assert.equal(pending.length,1)
+ run('pick(116.42,39.91)')
+ assert.equal(timers.size,0)
+ run('pick(116.43,39.92); confirm()')
+ flush();assert.equal(pending.length,2)
  assert.equal(saved.length,0)
  pending[1]('新门牌');pending[0]('旧门牌')
  await new Promise(resolve=>setImmediate(resolve))
  run('confirm()')
  assert.deepEqual(saved,[['selected',{longitude:116.43,latitude:39.92,address:'新门牌',area:'110101'}]])
+ run('pick(116.44,39.93)');unmount();flush()
+ assert.equal(pending.length,2)
 })
