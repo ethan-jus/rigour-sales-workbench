@@ -18,11 +18,20 @@ export function nearbyDistanceText(meters: number | null): string {
   const kilometers = distance / 1000
   return '约' + kilometers.toFixed(1) + '公里'
 }
+// 列表按整十米或一位小数展示，拜访核验继续使用上面的精度提示。
+export function storeDistanceText(meters: number | null): string {
+  const distance = meters ?? -1
+  if (!Number.isFinite(distance) || distance < 0) return ''
+  if (distance < 50) return '<50m'
+  if (distance < 995) return (Math.round(distance / 10) * 10).toFixed(0) + 'm'
+  const tenths = Math.round(distance / 100)
+  return (tenths / 10).toFixed(tenths % 10 == 0 ? 0 : 1) + 'km'
+}
 export function nearbyUpdateDistances(items: CustomerRow[], origin: NearbyOrigin): void {
   for (const row of items) {
-    if (row.nearLongitude == null || row.nearLatitude == null || !['GCJ02', 'WGS84'].includes(row.nearCoordinateSystem)) { row.distanceText = '距离未知'; continue }
+    if (row.nearLongitude == null || row.nearLatitude == null || !['GCJ02', 'WGS84'].includes(row.nearCoordinateSystem)) { row.distanceText = ''; continue }
     const gps = row.nearCoordinateSystem == 'WGS84'
-    row.distanceText = nearbyDistanceText(nearbyDistance(gps ? origin.gpsLongitude : origin.gcjLongitude, gps ? origin.gpsLatitude : origin.gcjLatitude, row.nearLongitude!, row.nearLatitude!))
+    row.distanceText = storeDistanceText(nearbyDistance(gps ? origin.gpsLongitude : origin.gcjLongitude, gps ? origin.gpsLatitude : origin.gcjLatitude, row.nearLongitude!, row.nearLatitude!))
   }
 }
 function pointQuery(lng: number, lat: number): string { return '&nearLongitude=' + lng.toFixed(6) + '&nearLatitude=' + lat.toFixed(6) + '&nearCoordinateSystem=WGS84' }
@@ -85,7 +94,7 @@ function nearbyPage(data: UTSJSONObject, kind: string): NearbyPage {
     const store = entry.getJSON('store'); if (store == null || (store!.getString('id') ?? '').trim().length == 0) throw new Error('附近门店资料不完整')
     const row = history ? customerHistoryRow(store!) : customerStoreRow(crmStore(store!))
     row.nearLongitude = entry.getNumber('longitude'); row.nearLatitude = entry.getNumber('latitude'); row.nearCoordinateSystem = entry.getString('coordinateSystem') ?? ''
-    row.distanceText = nearbyDistanceText(entry.getNumber('distanceMeters'))
+    row.distanceText = storeDistanceText(entry.getNumber('distanceMeters'))
     return row
   })
   return { items: items, total: data.getNumber('total')!, cursor: data.getString('nextCursor') ?? '', origin: parseOrigin(center!) } as NearbyPage

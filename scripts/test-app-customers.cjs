@@ -106,15 +106,19 @@ const nearbyOrigin={gpsLongitude:120,gpsLatitude:30,gcjLongitude:120.005,gcjLati
 test('nearby API unwraps store projections, preserves distance and uses an encoded fixed origin cursor',async()=>{
  const f=fixture();f.respond({data:{total:170000,origin:nearbyOrigin,items:[{store:{id:'9',name:'近店',poolType:'PUBLIC'},distanceMeters:350,longitude:120.006,latitude:30.002,coordinateSystem:'GCJ02'},{store:{id:'10',name:'未知位置店',poolType:'PUBLIC'},distanceMeters:null}],nextCursor:'opaque'}})
  const page=await f.nearby.customerNearbyList('PUBLIC','2026-11-01','2026-11-13','门店&x=1','','&city=510100',nearbyOrigin,'opaque+next')
- assert.equal(page.items[0].id,'9');assert.equal(page.items[0].distanceText,'约350米');assert.equal(page.items[1].distanceText,'距离未知');assert.equal(page.total,170000)
+ assert.equal(page.items[0].id,'9');assert.equal(page.items[0].distanceText,'350m');assert.equal(page.items[1].distanceText,'');assert.equal(page.total,170000)
  const url=new URL('https://test'+f.requests[0]);assert.equal(url.pathname,'/crm/stores/nearby');assert.equal(url.searchParams.get('nearCursor'),'opaque+next');assert.equal(url.searchParams.get('nearCoordinateSystem'),'WGS84');assert.equal(url.searchParams.get('city'),'510100');assert.equal(url.searchParams.get('keyword'),'门店&x=1')
  f.respond({data:{total:1,origin:nearbyOrigin,items:[{store:{id:'11',relation:'TRANSFERRED',orderCount:2},distanceMeters:1200,longitude:120.01,latitude:30,coordinateSystem:'GCJ02'}]}})
  const history=await f.nearby.customerNearbyList('COOPERATED','2026-11-01','2026-11-13','','TRANSFERRED','',nearbyOrigin,'');assert.equal(history.items[0].source,'HISTORY');assert.match(f.requests[1],/customer-workbench\/nearby/)
 })
 test('live distance uses the matching coordinate system and leaves list ordering unchanged',()=>{
  const f=fixture();const rows=[{id:'gcj',nearLongitude:120.005,nearLatitude:30.002,nearCoordinateSystem:'GCJ02'},{id:'gps',nearLongitude:120,nearLatitude:30,nearCoordinateSystem:'WGS84'},{id:'unknown',nearLongitude:null,nearLatitude:null,nearCoordinateSystem:''}]
- f.nearby.nearbyUpdateDistances(rows,nearbyOrigin);assert.deepEqual(rows.map(x=>x.id),['gcj','gps','unknown']);assert.deepEqual(rows.map(x=>x.distanceText),['约50米内','约50米内','距离未知'])
+ f.nearby.nearbyUpdateDistances(rows,nearbyOrigin);assert.deepEqual(rows.map(x=>x.id),['gcj','gps','unknown']);assert.deepEqual(rows.map(x=>x.distanceText),['<50m','<50m',''])
  assert.ok(f.nearby.nearbyDistance(120,30,120.01,30)>900);assert.equal(f.nearby.nearbyDistanceText(null),'距离未知')
+ assert.equal(f.nearby.nearbyDistanceText(2630),'约2.6公里','拜访页中文精度提示保持原样')
+ for(const [meters,label] of [[null,''],[-1,''],[NaN,''],[Infinity,''],[0,'<50m'],[49.9,'<50m'],[50,'50m'],[857,'860m'],[994,'990m'],[995,'1km'],[1000,'1km'],[2649,'2.6km'],[2650,'2.7km'],[10035,'10km']]){
+  assert.equal(f.nearby.storeDistanceText(meters),label,String(meters))
+ }
 })
 test('malformed nearby receipts are rejected, and locating uses only the CRM read context',async()=>{
  const f=fixture();f.respond({data:nearbyOrigin});assert.equal((await f.nearby.customerNearbyLocation('PUBLIC')).gpsLongitude,120);assert.match(f.requests[0],/crm\/stores\/nearby\/origin\?view=PUBLIC/)

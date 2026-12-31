@@ -3,7 +3,7 @@ import { apiErrorMessage } from './api.uts'
 import { invalidateCustomerCache } from './customer-cache.uts'
 import { requestDeviceLocation, DeviceLocation } from './location.uts'
 import { uploadFieldFile } from './field-media-upload.uts'
-import { nearbyDistanceText } from './customer-nearby.uts'
+import { storeDistanceText } from './customer-nearby.uts'
 import { gpsToMapPoint } from './field-coordinates.uts'
 
 export type IntakeType = { code: string, name: string, parent: string }
@@ -19,7 +19,7 @@ export function intakeStatus(state: string): string {
   if (state == 'HELD') return '私海'
   if (state == 'PENDING') return '已提报，审核中'
   if (state == 'REVIEW') return '疑似与已有门店重复'
-  if (state == 'NEW') return '地图找到的新店'
+  if (state == 'NEW') return ''
   return '公司已收录，暂不可认领'
 }
 function ownershipLabel(row: UTSJSONObject, state: string): string {
@@ -98,7 +98,7 @@ export function parseIntakeCandidate(row: UTSJSONObject): IntakeCandidate {
   // 命中已有档案时，徽标仍展示原建档来源，补充显示本次匹配地图。
   if (source.length > 0 && source != mapPoi.provider) label += mapPoi.provider == 'TIANDITU' ? ' · 天地图匹配' : ' · 高德地图匹配'
   const action = intakeAction(state)
-  return { poi: mapPoi, creationSource: source, state: state, storeId: storeId, label: label, action: action, distance: nearbyDistanceText(row.getNumber('distanceMeters')) } as IntakeCandidate
+  return { poi: mapPoi, creationSource: source, state: state, storeId: storeId, label: label, action: action, distance: storeDistanceText(row.getNumber('distanceMeters')) } as IntakeCandidate
 }
 export async function intakeContext(): Promise<IntakeContext> {
   const data = crmObject(await crmCall('/crm/stores/intake/context')); const rows = data.getArray<UTSJSONObject>('areas')

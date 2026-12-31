@@ -51,10 +51,10 @@
           <button :class="mapSelected ? 'c-period pool-source' : 'c-period pool-source c-period-active'" @click="preferMap = false">公司名录 {{ companyRows.length }}</button>
           <button :class="mapSelected ? 'c-period pool-source c-period-active' : 'c-period pool-source'" @click="preferMap = true">{{ mapBusy ? '地图搜索中…' : !mapDone ? '地图找店' : '地图结果 ' + visibleMapRows.length.toString() }}</button>
         </view>
-        <view v-if="(showMapResults || canSearchNearby) && mapError.length == 0 && companyError.length == 0" class="pool-search-info">
+        <view v-if="!chooseMapSearch && (showMapResults || canSearchNearby) && mapError.length == 0 && companyError.length == 0" class="pool-search-info">
           <text class="c-muted sw-grow">{{ mapSummary }}</text>
-          <button v-if="canSearchNearby" class="pool-control c-nearby-btn" @click="searchNearby">搜我附近 {{ radiusLabel }}</button>
-          <button v-else-if="mapSelected && mapNearby && !mapBusy" class="pool-control c-nearby-btn" @click="sheet = 'radius'">改范围</button>
+          <button v-if="canSearchNearby && !editingMapQuery" class="pool-control c-nearby-btn" @click="searchNearby">搜我附近 {{ radiusLabel }}</button>
+          <button v-else-if="mapSelected && mapNearby && !mapBusy && !editingMapQuery" class="pool-control c-nearby-btn" @click="sheet = 'radius'">改范围</button>
         </view>
       </view>
     </view>
@@ -62,7 +62,30 @@
       <list-item v-if="kind == 'PUBLIC' && !finding && canPublic && rows.length > 0" type="pool-heading">
         <view class="pool-section c-list-content"><text class="c-heading">公海待认领</text><text class="c-muted">{{ countLabel }}</text></view>
       </list-item>
-      <list-item v-for="row in browseRows" :key="row.id" type="customer"><view class="c-list-wrap"><view class="c-list-row"><view class="sw-row"><view class="sw-grow" @click="open(row)"><view class="sw-row"><text class="c-name c-list-name">{{ row.name }}</text><text v-if="row.tag.length > 0" class="c-tag">{{ row.tag }}</text><work-image v-if="kind != 'PUBLIC'" class="c-arrow" src="/static/home/chevron-right.svg" /></view><store-source-badge v-if="row.source != 'ORDER'" :source="row.creationSource ?? 'UNKNOWN'" /><text v-if="row.address.length > 0" class="c-address">{{ row.address }}</text><text v-if="!cohort" class="c-nearby-distance">{{ row.distanceText }}</text><view class="c-metadata"><text class="c-muted">{{ row.meta }}</text><text class="c-muted">{{ row.deadline }}</text></view></view><view v-if="kind == 'PUBLIC' && canClaim" class="c-claim-hit" hover-class="c-pressed" @click="claim(row)"><view :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim c-claim-disabled' : 'c-claim'"><text :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim-text c-claim-text-disabled' : 'c-claim-text'">{{ row.blocked.length == 0 && (loading || error.length > 0) ? '待核实' : row.claimLabel }}</text></view></view></view><view v-if="row.blocked.length > 0" class="c-claim-notice" @click="open(row)"><text class="c-claim-message">{{ row.blocked }}</text></view></view></view></list-item>
+      <list-item v-for="row in browseRows" :key="row.id" type="customer">
+        <view class="c-list-wrap"><view class="c-list-row" @click="open(row)">
+          <view class="pool-result-title">
+            <text class="c-name">{{ row.name }}</text>
+            <text v-if="row.tag.length > 0" class="c-tag">{{ row.tag }}</text>
+            <text v-if="!cohort && row.distanceText.length > 0" class="store-distance">{{ row.distanceText }}</text>
+            <work-image v-if="kind != 'PUBLIC' && (cohort || row.distanceText.length == 0)" class="c-arrow" src="/static/home/chevron-right.svg" />
+          </view>
+          <text v-if="row.address.length > 0" class="c-address">{{ row.address }}</text>
+          <view class="pool-result-footer">
+            <view class="pool-result-info">
+              <view v-if="row.source != 'ORDER'" class="pool-origin"><store-source-badge :source="row.creationSource ?? 'UNKNOWN'" /></view>
+              <text v-if="row.meta.length > 0" class="pool-result-state">{{ row.meta }}</text>
+            </view>
+            <text v-if="row.deadline.length > 0" class="c-muted">{{ row.deadline }}</text>
+            <view v-if="kind == 'PUBLIC' && canClaim" class="c-claim-hit" hover-class="c-pressed" @click.stop="claim(row)">
+              <view :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim c-claim-disabled' : 'c-claim'">
+                <text :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim-text c-claim-text-disabled' : 'c-claim-text'">{{ row.blocked.length == 0 && (loading || error.length > 0) ? '待核实' : row.claimLabel }}</text>
+              </view>
+            </view>
+          </view>
+          <view v-if="row.blocked.length > 0" class="c-claim-notice"><text class="c-claim-message">{{ row.blocked }}</text></view>
+        </view></view>
+      </list-item>
       <list-item v-if="!finding" type="status"><view class="c-list-content">
       <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button :class="kind == 'PUBLIC' ? 'pool-control' : 'sw-text-button'" :disabled="loading" @click="search">重试</button></view>
       <view v-if="(!loading || total != null) && error.length == 0 && rows.length == 0 && (kind != 'PUBLIC' || (canPublic && !showMapResults))" class="c-empty"><text class="c-muted">{{ kind == 'PUBLIC' ? '当前范围内没有公海门店' : '暂无符合条件的客户' }}</text><button v-if="kind != 'PUBLIC' && keyword.length > 0" class="sw-text-button" @click="clearSearch">清空搜索</button></view>
@@ -70,14 +93,40 @@
       </view></list-item>
       <list-item v-for="(row, index) in displayedCompanyRows" :key="'company-' + index.toString()" type="company-result">
         <view class="c-list-wrap"><view class="c-list-row pool-result">
-          <view class="pool-result-info"><text class="pool-name">{{ row.match.name }}</text><store-source-badge :source="row.match.creationSource" /><text class="c-address">{{ row.address }}</text><text v-if="row.distance.length > 0" class="c-nearby-distance">{{ row.distance }}</text><text class="pool-result-state">{{ row.match.label }}</text></view>
-          <view v-if="row.match.storeId.length > 0" class="pool-action-hit" hover-class="c-pressed" @click="openCompanyMatch(row.match)"><text class="pool-action">{{ resultAction(row.match.state) }}</text></view>
+          <view class="pool-result-title">
+            <text class="pool-name">{{ row.match.name }}</text>
+            <text v-if="row.distance.length > 0" class="store-distance">{{ row.distance }}</text>
+          </view>
+          <text class="c-address">{{ row.address }}</text>
+          <view class="pool-result-footer">
+            <view class="pool-result-info">
+              <view class="pool-origin"><store-source-badge :source="row.match.creationSource" /></view>
+              <text class="pool-result-state">{{ row.match.label }}</text>
+            </view>
+            <view v-if="row.match.storeId.length > 0" class="pool-action-hit" hover-class="c-pressed" @click="openCompanyMatch(row.match)">
+              <text class="pool-action">{{ resultAction(row.match.state) }}</text>
+            </view>
+          </view>
         </view></view>
       </list-item>
-      <list-item v-for="row in displayedMapRows" :key="row.candidate.poi.provider + '-' + row.candidate.poi.id" type="map-poi"><view class="c-list-wrap"><view class="c-list-row pool-result" :hover-class="row.candidate.action.length > 0 ? 'c-pressed' : 'none'" @click="selectPoi(row.candidate)">
-        <view class="pool-result-info"><text class="pool-name">{{ row.candidate.poi.name }}</text><store-source-badge :source="row.candidate.poi.provider" /><text class="c-address">{{ row.address }}</text><text class="c-nearby-distance">{{ row.distance }}</text><text class="pool-result-state">{{ row.candidate.label }}</text></view>
-        <view v-if="row.candidate.action.length > 0" class="pool-action-hit" hover-class="c-pressed" @click.stop="selectPoi(row.candidate)"><text class="pool-action">{{ row.candidate.action }}</text></view>
-      </view></view></list-item>
+      <list-item v-for="row in displayedMapRows" :key="row.candidate.poi.provider + '-' + row.candidate.poi.id" type="map-poi">
+        <view class="c-list-wrap"><view class="c-list-row pool-result" :hover-class="row.candidate.action.length > 0 ? 'c-pressed' : 'none'" @click="selectPoi(row.candidate)">
+          <view class="pool-result-title">
+            <text class="pool-name">{{ row.candidate.poi.name }}</text>
+            <text v-if="row.distance.length > 0" class="store-distance">{{ row.distance }}</text>
+          </view>
+          <text class="c-address">{{ row.address }}</text>
+          <view class="pool-result-footer">
+            <view class="pool-result-info">
+              <view class="pool-origin"><store-source-badge :source="row.candidate.poi.provider" /></view>
+              <text v-if="row.candidate.state == 'REVIEW'" class="pool-review">疑似重复</text>
+            </view>
+            <view v-if="row.candidate.action.length > 0" class="pool-action-hit" hover-class="c-pressed" @click.stop="selectPoi(row.candidate)">
+              <text class="pool-action">{{ row.candidate.action }}</text>
+            </view>
+          </view>
+        </view></view>
+      </list-item>
       <list-item v-if="mapSelected && !mapBusy && !hasMapMatches && (companyRows.length > 0 || mapError.length > 0)" type="map-empty">
         <view class="pool-empty c-list-content">
           <text class="pool-empty-title">{{ mapError.length > 0 ? '地图搜索未完成' : '没有可新增的地图门店' }}</text>
@@ -85,8 +134,21 @@
           <button v-if="companyRows.length > 0" class="pool-control pool-add" @click="preferMap = false">查看公司名录</button>
         </view>
       </list-item>
-      <list-item v-if="finding && !mapSelected" type="search-status"><view class="c-list-content">
-        <text v-if="companyBusy && companyError.length == 0 && companyRows.length == 0 && !mapBusy" class="c-muted c-section">查找中…</text>
+      <list-item v-if="chooseMapSearch" type="map-choice">
+        <view class="c-list-content pool-map-choice">
+          <view class="pool-choice-body">
+            <text class="pool-empty-title">公司名录暂无匹配</text>
+            <text class="pool-empty-hint">可在地图上继续查找「{{ mapTerm }}」</text>
+            <button v-if="mapNearby" class="sw-button sw-primary pool-add" @click="searchMap">{{ mapPoint == null ? '搜我附近 ' : '搜选点附近 ' }}{{ radiusLabel }}</button>
+            <button v-else class="sw-button sw-primary pool-add" @click="searchNearby">搜我附近 {{ radiusLabel }}</button>
+            <button v-if="mapNearby" class="sw-button pool-choice-secondary" @click="openArea">按地区找店</button>
+            <button v-else class="sw-button pool-choice-secondary" @click="searchMap">{{ mapArea.length > 0 ? '在' + areaLabel + '查地图' : '选择地区找店' }}</button>
+            <button v-if="canManual" class="sw-text-button pool-choice-manual" @click="manual">手动新增门店</button>
+          </view>
+        </view>
+      </list-item>
+      <list-item v-if="finding && !mapSelected && !chooseMapSearch" type="search-status"><view class="c-list-content">
+        <text v-if="companyBusy && !companyDone && companyError.length == 0 && companyRows.length == 0 && !mapBusy" class="c-muted c-section">正在查公司名录…</text>
         <button v-if="companyMore" class="pool-control" :disabled="companyBusy || mapBusy" @click="moreCompany">更多匹配门店</button>
       </view></list-item>
     </list-view>
@@ -100,7 +162,7 @@
         <button v-else-if="canManualDifferentAddress" class="pool-control pool-add" @click="manualDifferentAddress">同名不同址提报</button>
       </view>
     </view>
-    <view v-if="showSearchActions" class="pool-manual-bar">
+    <view v-if="showSearchActions" class="pool-manual-safe"><view class="pool-manual-bar">
       <view class="sw-grow">
         <text class="c-muted">{{ searchHint }}</text>
         <text v-if="canSearchMap && mapNearby && mapError.length == 0" class="pool-map-hint">{{ mapScope }}</text>
@@ -108,7 +170,7 @@
       <button v-if="canSearchMap && (mapError.length == 0 || retryNearby)" class="pool-control" @click="searchMap">地图找店</button>
       <button v-if="canManual" class="pool-control pool-create" @click="manual">手动新增门店</button>
       <button v-else-if="canManualDifferentAddress" class="pool-control pool-create" @click="manualDifferentAddress">同名不同址提报</button>
-    </view>
+    </view></view>
     <view v-if="kind == 'PUBLIC' && sheet.length > 0" class="c-area-overlay">
       <view class="c-area-scrim" @click="sheet = ''" />
       <view class="c-area-sheet">
@@ -131,6 +193,9 @@
           </scroll-view>
         </template>
         <scroll-view v-else-if="sheet == 'radius'" class="sw-grow" direction="vertical">
+          <view v-if="canSwitchToArea" class="c-area-option" hover-class="c-pressed" @click="searchByRegion">
+            <text class="c-text c-orange">{{ regionSearchTitle }}</text>
+          </view>
           <view v-for="(label, index) in radii" :key="label" class="c-area-option" hover-class="c-pressed" @click="changeRadius(index)">
             <text class="c-text sw-grow">{{ label }}</text><text v-if="index == radiusIndex" class="c-orange">✓</text>
           </view>
@@ -153,7 +218,7 @@ import { apiErrorMessage } from '../../services/api.uts'
 import { session, hasPermission } from '../../services/session.uts'
 import { crmList, crmListSnapshot, crmMessage, crmClaimStore, crmOwner, crmToday, crmPublicAreas, crmAreaChildren, CrmArea, CrmStore } from '../../services/crm.uts'
 import { customerList, customerListSnapshot, customerStoreRow, customerOpen, CustomerRow } from '../../services/customer-workbench.uts'
-import { NearbyOrigin, customerNearbyLocation, customerNearbyList, customerNearbySnapshot, customerNearbyOriginSnapshot, customerNearbyVisitLocation, nearbyDistance, nearbyDistanceText, nearbyUpdateDistances } from '../../services/customer-nearby.uts'
+import { NearbyOrigin, customerNearbyLocation, customerNearbyList, customerNearbySnapshot, customerNearbyOriginSnapshot, customerNearbyVisitLocation, nearbyDistance, storeDistanceText, nearbyUpdateDistances } from '../../services/customer-nearby.uts'
 import { CompanyMatch, intakeCompanySearch, intakeAction, IntakePoint, IntakeCandidate, intakeDiscover, intakeContext, intakeManual, openIntakeStore } from '../../services/store-intake.uts'
 import { SearchCenter, locateForMapSearch, recentSearchCenter } from '../../services/store-search-location.uts'
 const canReadLeads = computed((): boolean => hasPermission('crm:lead:read'))
@@ -233,6 +298,8 @@ const canSearchMap = computed((): boolean => companyChecked.value && !recent.val
   !mapBusy.value && !mapDone.value && !mapDailyLimit.value)
 const canSearchNearby = computed((): boolean => companyChecked.value && !recent.value && canDevelop.value &&
   !mapBusy.value && !mapNearby.value && !mapDailyLimit.value)
+const chooseMapSearch = computed((): boolean => canSearchMap.value && companyRows.value.length == 0 && mapError.value.length == 0)
+const regionSearchTitle = computed((): string => areaLabel.value == '地区' ? '选择地区找店' : '在' + areaLabel.value + '查地图')
 const searchComplete = computed((): boolean => companyChecked.value && (!canDevelop.value || mapDone.value) &&
   !mapBusy.value && mapError.value.length == 0)
 // 查重来自服务端全库，已入库的门店可能不在当前名录页，不能只按本页 ID 判重。
@@ -249,19 +316,26 @@ const visibleMapRows = computed((): IntakeCandidate[] => {
 const preferMap = ref(true)
 const hasMapMatches = computed((): boolean => mapDone.value && visibleMapRows.value.length > 0)
 const mapSelected = computed((): boolean => showMapResults.value && (preferMap.value || companyRows.value.length == 0))
+const canSwitchToArea = computed((): boolean => companyChecked.value && mapSelected.value && mapNearby.value &&
+  mapDone.value && !mapBusy.value && !mapDailyLimit.value && mapError.value.length == 0)
+const editingMapQuery = computed((): boolean => mapSelected.value && mapDone.value && mapError.value.length == 0 &&
+  keyword.value.trim().length > 0 && keyword.value.trim() != mapTerm.value)
 const resultListKey = computed((): string => listRevision.value.toString() + (mapSelected.value ? '-map' : '-company'))
 const combinedEmpty = computed((): boolean => searchComplete.value && companyRows.value.length == 0 && !hasMapMatches.value)
 const distanceOrigin = computed((): NearbyOrigin | null => locationTime.value.length > 0 && locationError.value.length == 0 ? nearCurrent.value : null)
 const mapSummary = computed((): string => {
+  if (editingMapQuery.value) return '点击搜索更新结果'
   if (showMapResults.value && !mapSelected.value) return '公司名录 · 按匹配程度展示'
   if (mapBusy.value) return retryNearby.value ? '正在搜索我附近的门店…' : '正在搜索地图…'
   if (!mapDone.value) return mapScope.value
   if (!hasMapMatches.value) return mapRows.value.length > 0 ? '地图找到的门店已在公司名录中或暂不可新增' : mapScope.value + '，未找到匹配门店'
-  const label = companyRows.value.length == 0 ? '地图结果 ' + visibleMapRows.value.length.toString() + ' 家 · ' : ''
+  const label = companyRows.value.length == 0 ? visibleMapRows.value.length.toString() + ' 家 · ' : ''
   const related = relatedTerm.value.length > 0 ? ' · 已补搜“' + relatedTerm.value + '”' : ''
-  const order = mapPoint.value != null ? ' · 距选点由近到远' : distanceOrigin.value != null || phoneCenter.value != null ? ' · 由近到远' : ''
+  const order = mapPoint.value != null ? ' · 距选点由近到远' : distanceOrigin.value != null || phoneCenter.value != null
+    ? ' · 由近到远' : locationBusy.value ? ' · 定位中' : ' · 未获取位置'
   const sample = centerTime.value.length > 0 ? ' · 按' + centerTime.value + '定位' : ''
-  return label + mapScope.value + related + sample + order
+  const scope = mapNearby.value ? (mapPoint.value == null ? '附近 ' : '选点 ') + radiusLabel.value : areaLabel.value
+  return label + scope + related + sample + order
 })
 type CompanyResultRow = { match: CompanyMatch, address: string, distance: string }
 type MapResultRow = { candidate: IntakeCandidate, address: string, distance: string, meters: number | null }
@@ -278,7 +352,7 @@ const displayedCompanyRows = computed((): CompanyResultRow[] => {
     if (point != null && origin != null) {
       const gps = point.coordinateSystem == 'WGS84'
       const meters = nearbyDistance(gps ? origin.gpsLongitude : origin.gcjLongitude, gps ? origin.gpsLatitude : origin.gcjLatitude, point.longitude, point.latitude)
-      distance = '距我' + nearbyDistanceText(meters)
+      distance = storeDistanceText(meters)
     }
     return { match, address: resultAddress(match.name, match.address), distance } as CompanyResultRow
   })
@@ -290,17 +364,10 @@ function mapResultRow(candidate: IntakeCandidate): MapResultRow {
   const phone = phoneCenter.value
   const meters = phone != null ? nearbyDistance(phone.longitude, phone.latitude, point.longitude, point.latitude)
     : origin == null ? null : nearbyDistance(origin.gcjLongitude, origin.gcjLatitude, point.longitude, point.latitude)
-  let distance = meters == null ? '' : (centerTime.value.length > 0 ? '距上次定位' : '距我') + nearbyDistanceText(meters)
-  if (pin != null) {
-    const fromPin = nearbyDistance(pin.longitude, pin.latitude, point.longitude, point.latitude)
-    distance += (distance.length > 0 ? ' · ' : '') + '距选点' + nearbyDistanceText(fromPin)
-    return { candidate, address, distance, meters: fromPin } as MapResultRow
-  }
-  if (meters == null) {
-    if (mapNearby.value && candidate.distance.length > 0 && candidate.distance != '距离未知') distance = '距搜索中心' + candidate.distance
-    else distance = locationBusy.value ? '正在获取距离…' : '暂未获取当前位置'
-  }
-  return { candidate, address, distance, meters } as MapResultRow
+  // 右侧只显示与当前排序参照点一致的一组数字。参照点在列表顶部统一说明。
+  const orderedMeters = pin == null ? meters : nearbyDistance(pin.longitude, pin.latitude, point.longitude, point.latitude)
+  const distance = orderedMeters == null && mapNearby.value ? candidate.distance : storeDistanceText(orderedMeters)
+  return { candidate, address, distance, meters: orderedMeters } as MapResultRow
 }
 const displayedMapRows = computed((): MapResultRow[] => {
   if (!mapSelected.value || mapBusy.value) return [] as MapResultRow[]
@@ -309,7 +376,18 @@ const displayedMapRows = computed((): MapResultRow[] => {
   if (distanceOrigin.value != null || mapPoint.value != null || phoneCenter.value != null) results.sort((a: MapResultRow, b: MapResultRow): number => (a.meters ?? 0) - (b.meters ?? 0))
   return results
 })
-const detailDistance = computed((): string => detailPoi.value == null ? '' : mapResultRow(detailPoi.value!).distance)
+const detailDistance = computed((): string => {
+  const item = detailPoi.value
+  if (item == null) return ''
+  const row = mapResultRow(item)
+  if (row.distance.length == 0) return ''
+  const pin = mapPoint.value
+  if (pin == null) return (row.meters == null ? '距搜索中心 ' : centerTime.value.length > 0 ? '距上次定位 ' : '距我 ') + row.distance
+  const origin = distanceOrigin.value
+  const toPin = '距选点 ' + row.distance
+  if (origin == null) return toPin
+  return toPin + ' · 距我 ' + storeDistanceText(nearbyDistance(origin.gcjLongitude, origin.gcjLatitude, item.poi.longitude, item.poi.latitude))
+})
 function comparableStoreName(name: string): string {
   return name.replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')').toLowerCase()
 }
@@ -321,7 +399,7 @@ const canManual = computed((): boolean => {
     !mapRows.value.some((m: IntakeCandidate): boolean => (m.state ?? '') != 'UNAVAILABLE' && comparableStoreName(m.poi.name) == name)
 })
 const canManualDifferentAddress = computed((): boolean => !recent.value && canDevelop.value && companyChecked.value && !canManual.value)
-const showSearchActions = computed((): boolean => !combinedEmpty.value &&
+const showSearchActions = computed((): boolean => !combinedEmpty.value && !chooseMapSearch.value &&
   ((canSearchMap.value && (mapError.value.length == 0 || retryNearby.value)) || canManual.value || canManualDifferentAddress.value))
 const searchHint = computed((): string => {
   if (mapError.value.length > 0 && retryNearby.value && hasMapMatches.value) return '附近搜索未完成，保留上次地区结果'
@@ -366,12 +444,12 @@ function refreshDirectoryOnly(periodic: boolean = false): void {
   if (!visible || !finding.value || companyBusy.value || mapBusy.value || detailWorking.value) return
   loadCompanyPage(true, periodic)
 }
-function searchDirectory(): void {
+function searchDirectory(): Promise<void> | null {
   clearMap()
-  if (!visible || kind.value != 'PUBLIC' || (!canPublic.value && !canDevelop.value) || (!recent.value && submittedTerm.value.length == 0)) return
+  if (!visible || kind.value != 'PUBLIC' || (!canPublic.value && !canDevelop.value) || (!recent.value && submittedTerm.value.length == 0)) return null
   mapTerm.value = submittedTerm.value
-  moreCompany()
   if (recent.value) mapDone.value = true
+  return moreCompany()
 }
 async function loadAreas(): Promise<void> {
   const request = ++areaGeneration; areaLoading.value = true; areaError.value = ''
@@ -532,21 +610,39 @@ function searchMap(): Promise<void> {
   if (canSearchMap.value && !mapNearby.value && mapArea.value.length > 0) refreshSearchDistance()
   return runMapSearch(false)
 }
-function search(): void {
-  searchDirectory()
+function searchByRegion(): void {
+  if (!visible || !canSwitchToArea.value) return
+  if (searchArea.value.length == 0 && provinces.value.length != 1) { openArea(); return }
+  // 仅更换地图的范围。名录已查过同一地区，切换时不向地区搜索上传定位。
+  sheet.value = ''; mapPoint.value = null; useRadius.value = false
+  phoneCenter.value = null; mapRows.value = []; mapDone.value = false; relatedTerm.value = ''
+  searchMap()
+}
+function beginSearch(): Promise<void> | null {
+  const checking = searchDirectory()
   if (!cohort.value && nearCurrent.value != null) { nearAnchor.value = nearCurrent.value; nearChanged.value = false }
   listRevision.value++; load(false)
   refreshSearchDistance()
+  return checking
 }
+function search(): void { beginSearch() }
 function onPoiChanged(): void {
   if (finding.value) refreshDirectoryOnly()
   else load(false)
 }
 function toggleRecent(): void { recent.value = !recent.value; submittedTerm.value = keyword.value.trim(); search() }
-function submitSearch(): void {
+async function submitSearch(): Promise<void> {
   if (kind.value == 'PUBLIC' && (companyBusy.value || mapBusy.value) && keyword.value.trim() == mapTerm.value) return
+  // 沿用用户刚刚选择的地图范围。初次查询、点回名录、切页面和定时刷新都不会主动查询地图。
+  const continueMap = editingMapQuery.value && (mapNearby.value || mapArea.value.length > 0)
+  const account = continueMap ? crmOwner() : ''
   submittedTerm.value = keyword.value.trim()
-  search()
+  const checking = beginSearch()
+  if (!continueMap || checking == null) return
+  const request = mapGeneration
+  await checking!
+  if (!visible || request != mapGeneration || account != crmOwner() || !chooseMapSearch.value) return
+  await searchMap()
 }
 function manual(): void { if (keyword.value.trim() != mapTerm.value) { submitSearch(); return }; if (canManual.value) intakeManual(null, mapTerm.value) }
 function manualDifferentAddress(): void { if (keyword.value.trim() != mapTerm.value) { submitSearch(); return }; if (canManualDifferentAddress.value) intakeManual(null, mapTerm.value) }
@@ -663,7 +759,7 @@ watch((): string => crmOwner(), (_value: string) => { submittedTerm.value = ''; 
 .c-nearby-title { color: #4e5865; font-size: 12px; line-height: 18px; font-weight: 500; }
 .c-nearby-hint { color: #5b6470; font-size: 11px; line-height: 16px; margin-top: 2px; }
 .c-nearby-btn { min-height: 32px; height: 32px; line-height: 30px; padding: 0 10px; border-radius: 16px; font-size: 12px; margin-left: 8px; }
-.c-nearby-distance { color: #c64c1c; font-size: 12px; line-height: 18px; font-weight: 600; margin-top: 5px; }
+.store-distance { flex-shrink: 0; margin-left: 10px; color: #424c59; font-size: 14px; line-height: 23px; text-align: right; font-weight: 500; }
 .c-native-list { flex: 1; }
 .pool-tools { flex-direction: row; flex-wrap: wrap; align-items: center; padding-top: 6px; padding-bottom: 4px; }
 .pool-control { margin: 0; padding: 0 12px; min-height: 36px; line-height: 34px; font-size: 13px; font-weight: 500; color: #343c43; background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #d8dee4; border-radius: 18px; }
@@ -678,20 +774,29 @@ watch((): string => crmOwner(), (_value: string) => { submittedTerm.value = ''; 
 .pool-leads { background-color: #ffffff; border-color: #d8dee4; }
 .pool-chip-text { font-size: 12px; line-height: 18px; color: #4e5865; font-weight: 500; }
 .pool-down { width: 11px; height: 11px; margin-left: 3px; opacity: 0.65; }
-.pool-result { flex-direction: row; align-items: center; }
+.pool-result { padding: 12px 14px 7px; }
+.pool-result-title { flex-direction: row; align-items: flex-start; }
+.pool-result-footer { flex-direction: row; align-items: center; margin-top: 4px; }
+.pool-origin { flex-shrink: 0; padding-bottom: 4px; }
+.pool-review { color: #8b460e; font-size: 12px; line-height: 18px; }
 .pool-source { flex: 1; height: 38px; line-height: 38px; }
 .pool-search-info { flex-direction: row; align-items: center; min-height: 36px; padding-top: 4px; }
-.pool-result-info { flex: 1; min-width: 0; }
-.pool-name { font-size: 15px; font-weight: bold; line-height: 22px; color: #181d24; }
-.pool-action-hit { min-height: 44px; margin-left: 10px; justify-content: center; }
+.pool-result-info { flex: 1; min-width: 0; flex-direction: row; flex-wrap: wrap; align-items: center; }
+.pool-name { flex: 1; min-width: 0; font-size: 16px; font-weight: bold; line-height: 23px; color: #181d24; }
+.pool-action-hit { flex-shrink: 0; min-height: 44px; margin-left: 8px; justify-content: center; }
 .pool-action { padding: 0 12px; line-height: 30px; font-size: 12px; font-weight: 600; color: #c64c1c; background-color: #fff3ec; border-width: 1px; border-style: solid; border-color: #f6d2be; border-radius: 16px; }
 .pool-filter-action { margin-left: 8px; padding: 0 12px; line-height: 34px; font-size: 13px; color: #343c43; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #e2e6ea; border-radius: 16px; }
 .pool-section { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 14px; padding-bottom: 2px; }
 .pool-empty { align-items: center; padding-top: 48px; padding-bottom: 24px; }
 .pool-empty-title { margin-top: 10px; font-size: 18px; line-height: 26px; font-weight: bold; color: #181d24; }
 .pool-empty-hint { margin-top: 8px; font-size: 13px; line-height: 21px; color: #5b6470; text-align: center; }
-.pool-result-state { margin-top: 5px; color: #5b6470; font-size: 12px; line-height: 18px; }
-.pool-manual-bar { flex-direction: row; align-items: center; justify-content: space-between; padding: 10px 16px; padding-bottom: var(--uni-safe-area-inset-bottom); border-top-width: 1px; border-top-style: solid; border-top-color: #eaedf0; background-color: #ffffff; }
+.pool-map-choice { padding-top: 20px; padding-bottom: 24px; }
+.pool-choice-body { align-items: center; padding: 12px 18px 14px; background-color: #ffffff; border-radius: 16px; border-width: 1px; border-style: solid; border-color: #e6eaee; }
+.pool-choice-secondary { margin-top: 10px; width: 100%; }
+.pool-choice-manual { margin-top: 8px; }
+.pool-result-state { min-width: 0; flex-shrink: 1; color: #5b6470; font-size: 12px; line-height: 18px; }
+.pool-manual-safe { padding-bottom: var(--uni-safe-area-inset-bottom); background-color: #ffffff; }
+.pool-manual-bar { flex-direction: row; align-items: center; justify-content: space-between; padding: 9px 16px; border-top-width: 1px; border-top-style: solid; border-top-color: #eaedf0; }
 .pool-map-hint { color: #5b6470; font-size: 11px; margin-top: 2px; }
 .pool-create { margin-left: 8px; border-color: #f6d2be; background-color: #fff3ec; color: #c64c1c; font-weight: 600; }
 .pool-add { margin-top: 20px; width: 100%; }

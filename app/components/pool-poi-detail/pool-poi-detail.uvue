@@ -8,7 +8,7 @@
     </view>
     <scroll-view class="sw-grow" direction="vertical"><view class="i-content">
       <view class="i-card poi-hero">
-        <view class="sw-row"><text class="i-title sw-grow poi-title">{{ selected!.poi.name }}</text><text class="i-tag poi-badge">{{ selected!.label }}</text></view>
+        <view class="sw-row"><text class="i-title sw-grow poi-title">{{ selected!.poi.name }}</text><text v-if="selected!.label.length > 0" class="i-tag poi-badge">{{ selected!.label }}</text></view>
         <store-source-badge :source="selected!.poi.provider" />
         <text v-if="distanceLabel.length > 0" class="i-caption poi-distance">{{ distanceLabel }}</text>
         <button v-if="!showMap && selected!.poi.provider == 'AMAP'" class="i-link" @click="showMap = true">查看地图位置</button>
