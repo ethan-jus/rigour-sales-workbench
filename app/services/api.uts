@@ -141,7 +141,10 @@ function sendAuthenticatedRequest(path: string, method: string, body: UTSJSONObj
       }
       if (result == null) { fail('服务未返回有效数据，请重试。'); return }
       if (code.length > 0 && code != 'OK') { fail(apiResponseErrorMessage(code, response.statusCode, result)); return }
-      if (method != 'GET' && method != 'HEAD' && path != '/sales/me/work-diagnostics') invalidateHomeCache()
+      // 企微状态与通讯录通过 POST 传查询条件。门店详情定时读状态，不能因此丢失上级清单位置。
+      const readPost = method == 'POST' && (path == '/sales/me/work-diagnostics'
+        || path == '/crm/wecom/contact-status' || path == '/crm/wecom/contacts/query')
+      if (method != 'GET' && method != 'HEAD' && !readPost) invalidateHomeCache()
       success(result)
     },
     fail: (error) => {

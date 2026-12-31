@@ -361,6 +361,19 @@ test('only successful business mutations invalidate homepage snapshots and pendi
   assert.equal(f.invalidations(),4)
 })
 
+test('read-only WeCom POSTs preserve list position but real changes still invalidate cached workbench reads', () => {
+  const f = apiFixture()
+  const complete = (path, method='POST') => {
+    f.api.requestApi(path,method,{},()=>{},()=>{})
+    f.requests.at(-1).success({statusCode:200,data:JSON.stringify({code:'OK',data:{}})})
+  }
+  for (const path of ['/crm/wecom/contacts/query','/crm/wecom/contact-status','/crm/wecom/contact-status']) complete(path)
+  assert.equal(f.invalidations(),0)
+  for (const path of ['/crm/stores/reminders/123/contact-records','/crm/wecom/contacts/123/link','/crm/wecom/contact-status/update']) complete(path)
+  complete('/crm/wecom/contacts/query','DELETE')
+  assert.equal(f.invalidations(),4)
+})
+
 test('intentional validation and conflict messages reach form fields, while mismatched responses stay generic', () => {
   for (const [status, code, message] of [[400,'VALIDATION_FAILED','请选择接待人'],[422,'VALIDATION_FAILED','请选择经营类型'],[409,'CONFLICT','门店资料已更新，请刷新后确认']]) {
     const f=apiFixture();f.request();f.requests[0].success({statusCode:status,data:JSON.stringify({code,message})});assert.equal(f.errors[0],message)
