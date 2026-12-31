@@ -368,7 +368,7 @@
           </view>
 
           <view v-if="hasTodoChips" :class="(canReadOrders || canReadPlan || canReadReminders) ? 'home-todo-chips home-todo-chips-sep' : 'home-todo-chips'">
-            <view v-if="reminderOverduePositive" class="home-todo-chip home-todo-chip-error" hover-class="home-control-pressed" aria-role="button" @click="openReminder('FIRST_VISIT')">
+            <view v-if="reminderOverduePositive" class="home-todo-chip home-todo-chip-error" hover-class="home-control-pressed" aria-role="button" @click="openReminder('OVERDUE')">
               <view class="home-todo-chip-dot home-todo-dot-error" />
               <text class="home-todo-chip-text home-todo-chip-text-error" :lines="1">首访逾期 {{ reminderOverdueText }}家</text>
               <text class="home-todo-chip-arrow home-todo-chip-text-error">›</text>
@@ -1054,7 +1054,7 @@ function openFollowups(): void { if (canFollow.value) uni.navigateTo({ url: '/pa
 function openReminder(kind: string): void {
   if (!requireSession()) return
   if (!canReadReminders.value) { uni.showToast({ title: '暂无客户查看权限', icon: 'none' }); return }
-  if (kind != 'FIRST_VISIT' && kind != 'NO_ORDER' && kind != 'REVISIT' && kind != 'EXPIRING') return
+  if (kind != 'FIRST_VISIT' && kind != 'OVERDUE' && kind != 'NO_ORDER' && kind != 'REVISIT' && kind != 'EXPIRING') return
   uni.navigateTo({ url: '/pages/store-reminders/store-reminders?kind=' + kind })
 }
 function products(): void { if (canReadProducts.value) uni.navigateTo({ url: '/pages/commerce/commerce?view=products' }) }

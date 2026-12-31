@@ -335,6 +335,39 @@ test('分页期间总数增减、部分重复或漏店会提示刷新，不能�
   }
 })
 
+test('首页首访逾期使用独立清单和游标，只能到店，返回仍保持逾期分类',async()=>{
+  const s=fixture()
+  const due={...row,kind:'OVERDUE',overdue:true,canRecord:false}
+  const cursor='OVERDUE-1780000000-0-25'
+  s.respond(()=>page('OVERDUE',[due]))
+  const details=await s.api.storeReminderPage('OVERDUE',cursor)
+  assert.equal(s.requests.at(-1).url,'/crm/stores/reminders?kind=OVERDUE&size=20&cursor='+cursor)
+  assert.equal(details.items[0].overdue,true)
+  assert.equal(details.items[0].canRecord,false)
+  await assert.rejects(s.api.recordStoreContact({...due,canRecord:true},'PHONE','禁止代首访'))
+  await assert.rejects(s.api.storeReminderPage('FIRST_VISIT',cursor))
+  await assert.rejects(s.api.storeReminderPage('OVERDUE',cursor.replace('OVERDUE','FIRST_VISIT')))
+  for(const bad of [{overdue:false},{canRecord:true},{kind:'FIRST_VISIT'}]){
+    s.respond(()=>page('OVERDUE',[{...due,...bad}]))
+    await assert.rejects(s.api.storeReminderPage('OVERDUE'))
+  }
+  const f=pageFixture('OVERDUE')
+  assert.equal(f.reads[0].kind,'OVERDUE')
+  f.reads[0].resolve(details);await settle()
+  assert.equal(f.view.navTitle.value,'首访逾期')
+  assert.equal(f.view.totalLabel.value,'共 1 家')
+  assert.match(f.view.ruleHint.value,/24小时.*本人.*到店/)
+  assert.match(f.actions.rowTimeText(details.items[0]),/^首访截止 /)
+  f.actions.openRecord({...details.items[0],canRecord:true})
+  assert.equal(f.view.recordTarget.value,null)
+  f.actions.openStore(details.items[0])
+  assert.ok(f.navigations.at(-1).includes('source=MINE'))
+  f.actions.openRecorded()
+  assert.equal(f.reads.at(-1).kind,'RECORDED')
+  assert.equal(f.hooks.back(),true)
+  assert.equal(f.reads.at(-1).kind,'OVERDUE')
+  assert.equal(f.writes.length,0)
+})
 test('首访、未下单、成交和保护期只突出各自关键时间，跨年保留年份',async()=>{
   for(const [kind,expected,rule] of [
     ['FIRST_VISIT','首访截止 2027-01-01 12:00','24小时'],

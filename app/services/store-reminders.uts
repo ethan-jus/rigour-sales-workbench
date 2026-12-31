@@ -42,7 +42,7 @@ export type StoreReminderPage = {
 
 const reminderIncomplete = '客户跟进信息不完整，请刷新重试'
 export function validReminderKind(kind: string): boolean {
-  return kind == 'FIRST_VISIT' || kind == 'NO_ORDER' || kind == 'REVISIT' || kind == 'EXPIRING' || kind == 'RECORDED'
+  return kind == 'FIRST_VISIT' || kind == 'OVERDUE' || kind == 'NO_ORDER' || kind == 'REVISIT' || kind == 'EXPIRING' || kind == 'RECORDED'
 }
 function recordableKind(kind: string): boolean {
   return kind == 'NO_ORDER' || kind == 'REVISIT' || kind == 'EXPIRING'
@@ -82,7 +82,8 @@ function reminderRow(row: UTSJSONObject, kind: string): StoreReminder {
   const note = history ? (row.getString('note') ?? '').trim() : ''
   const channel = history ? (row.getString('channel') ?? '') : ''
   if (kind != row.getString('kind') || name.length == 0 || (!history && id != storeId)
-    || overdue == null || canRecord == null || (overdue! && kind != 'FIRST_VISIT')
+    || overdue == null || canRecord == null || (overdue! && kind != 'FIRST_VISIT' && kind != 'OVERDUE')
+    || (kind == 'OVERDUE' && overdue != true)
     || (canRecord! && !recordableKind(kind)) || (history && (note.length == 0 || (channel != 'PHONE' && channel != 'WECOM')))) {
     throw new Error(reminderIncomplete)
   }

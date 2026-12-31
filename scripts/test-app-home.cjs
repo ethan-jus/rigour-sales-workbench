@@ -810,7 +810,10 @@ test('six home actions prioritize collection and differentiate assigned work and
   f.actions.selectPeriod('month')
   assert.equal(f.reminders.length,1)
   assert.equal(f.assigned.length,1)
-  for(const k of ['FIRST_VISIT','NO_ORDER','REVISIT','EXPIRING']){
+  const overdueChip = todoTemplate.split('@click="openReminder(\'OVERDUE\')"')[1]?.split('@click=')[0]
+  assert.ok(overdueChip?.includes('首访逾期 {{ reminderOverdueText }}家'))
+  assert.equal(todoTemplate.split("openReminder('FIRST_VISIT')").length-1,1)
+  for(const k of ['FIRST_VISIT','OVERDUE','NO_ORDER','REVISIT','EXPIRING']){
     f.actions.openReminder(k)
     assert.equal(f.navigations.at(-1),'/pages/store-reminders/store-reminders?kind='+k)
   }

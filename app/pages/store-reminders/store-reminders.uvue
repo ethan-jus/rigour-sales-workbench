@@ -107,7 +107,7 @@
                 >
                   <view class="sr-name-row">
                     <text class="sr-store-name">{{ row.name }}</text>
-                    <text v-if="row.kind == 'FIRST_VISIT' && row.overdue" class="sr-overdue-tag" :lines="1">已逾期</text>
+                    <text v-if="(row.kind == 'FIRST_VISIT' || row.kind == 'OVERDUE') && row.overdue" class="sr-overdue-tag" :lines="1">已逾期</text>
                     <work-image class="sr-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
                   </view>
                   <text v-if="row.address.length > 0" class="sr-store-addr">{{ row.address }}</text>
@@ -316,6 +316,7 @@ function channelLabel(channel: string): string {
 }
 function kindTitle(kind: string): string {
   if (kind == 'FIRST_VISIT') return '认领待首访'
+  if (kind == 'OVERDUE') return '首访逾期'
   if (kind == 'NO_ORDER') return '拜访未下单'
   if (kind == 'REVISIT') return '成交待回访'
   if (kind == 'EXPIRING') return '即将回公海'
@@ -403,6 +404,10 @@ const ruleHint = computed((): string => {
     if (firstHours.value > 0) return '认领后' + firstHours.value.toString() + '小时内到店完成首访'
     return '认领后尽快到店完成首访'
   }
+  if (activeKind.value == 'OVERDUE') {
+    if (firstHours.value > 0) return '认领已满' + firstHours.value.toString() + '小时，需本人尽快到店完成首访'
+    return '认领已超首访时限，需本人尽快到店完成首访'
+  }
   if (activeKind.value == 'NO_ORDER') {
     if (noOrderDays.value > 0) return '上次跟进已满' + noOrderDays.value.toString() + '天，仍未下单'
     return '上次跟进后仍未下单'
@@ -421,6 +426,7 @@ const ruleHint = computed((): string => {
 })
 const emptyTitle = computed((): string => {
   if (activeKind.value == 'FIRST_VISIT') return '暂无认领待首访门店'
+  if (activeKind.value == 'OVERDUE') return '暂无首访逾期门店'
   if (activeKind.value == 'NO_ORDER') return '暂无拜访未下单门店'
   if (activeKind.value == 'REVISIT') return '暂无成交待回访门店'
   if (activeKind.value == 'EXPIRING') return '暂无即将回公海门店'
@@ -452,7 +458,7 @@ const expiringFormNote = computed((): string => {
   return time.length > 0 ? '保护截止 ' + time + ' · 登记沟通不延长保护期' : '保护即将到期 · 登记沟通不延长保护期'
 })
 function rowTimeText(row: StoreReminder): string {
-  if (row.kind == 'FIRST_VISIT') {
+  if (row.kind == 'FIRST_VISIT' || row.kind == 'OVERDUE') {
     const t = compactTime(row.dueText)
     return t.length > 0 ? '首访截止 ' + t : ''
   }
@@ -471,7 +477,7 @@ function rowTimeText(row: StoreReminder): string {
   return ''
 }
 function rowTimeClass(row: StoreReminder): string {
-  if (row.kind == 'FIRST_VISIT' && row.overdue) return 'sr-time-text sr-time-danger'
+  if ((row.kind == 'FIRST_VISIT' || row.kind == 'OVERDUE') && row.overdue) return 'sr-time-text sr-time-danger'
   if (row.kind == 'EXPIRING') return 'sr-time-text sr-time-warn'
   return 'sr-time-text'
 }
