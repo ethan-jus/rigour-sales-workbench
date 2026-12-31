@@ -1,0 +1,88 @@
+// 仅用于找店和展示距离。此类型不包含拜访凭证，不能用于签到、提报选址或轨迹。
+import { DeviceLocation, requestDeviceLocation, deviceLocationServiceEnabled } from './location.uts'
+import { gpsToMapPoint } from './field-coordinates.uts'
+// #ifdef APP-ANDROID
+import Context from 'android.content.Context'
+import LocationManager from 'android.location.LocationManager'
+import Build from 'android.os.Build'
+import SystemClock from 'android.os.SystemClock'
+// #endif
+
+export type SearchCenter = { longitude: number, latitude: number, observedAt: number }
+const maximumAge = 120000
+const maximumError = 200
+
+function mapCenter(lng: number, lat: number, system: string, accuracy: number, observedAt: number, now: number): SearchCenter | null {
+  if (!Number.isFinite(observedAt) || observedAt <= 0 || observedAt > now || now - observedAt > maximumAge ||
+      !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > maximumError ||
+      !Number.isFinite(lng) || !Number.isFinite(lat) || Math.abs(lng) > 180 || Math.abs(lat) > 90 ||
+      (lng == 0 && lat == 0) || (system != 'WGS84' && system != 'GCJ02')) return null
+  if (system == 'GCJ02') return { longitude: lng, latitude: lat, observedAt } as SearchCenter
+  const point = gpsToMapPoint(lng, lat)
+  return { longitude: point.longitude, latitude: point.latitude, observedAt } as SearchCenter
+}
+
+export function recentSearchCenter(): SearchCenter | null {
+  let best: SearchCenter | null = null
+  // #ifdef APP-ANDROID
+  try {
+    const context = UTSAndroid.getAppContext()
+    if (context == null || !deviceLocationServiceEnabled()) return null
+    if (Build.VERSION.SDK_INT >= 23 && context.checkSelfPermission('android.permission.ACCESS_FINE_LOCATION') != 0) return null
+    const manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    const sources = [LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER]
+    if (Build.VERSION.SDK_INT >= 31) sources.push(LocationManager.FUSED_PROVIDER)
+    let bestAccuracy = maximumError + 1
+    for (const provider of sources) {
+      try {
+        if (!manager.isProviderEnabled(provider)) continue
+        const fix = manager.getLastKnownLocation(provider)
+        if (fix == null || !fix.hasAccuracy() || fix.isFromMockProvider()) continue
+        const sample = fix.getElapsedRealtimeNanos().toDouble()
+        const elapsed = SystemClock.elapsedRealtimeNanos().toDouble()
+        if (sample <= 0 || sample > elapsed) continue
+        const now = Date.now()
+        const observed = now - Math.ceil((elapsed - sample) / 1000000)
+        const accuracy = fix.getAccuracy().toDouble()
+        const point = mapCenter(fix.getLongitude(), fix.getLatitude(), 'WGS84', accuracy, observed, now)
+        if (point != null && (best == null || observed > best!.observedAt || (observed == best!.observedAt && accuracy < bestAccuracy))) {
+          best = point
+          bestAccuracy = accuracy
+        }
+      } catch (_) { /* 某个系统来源不可用时继续检查其他来源。 */ }
+    }
+  } catch (_) { return null }
+  // #endif
+  return best
+}
+
+// 先用系统定位。室内迟迟没有新样本时，只在主动点击附近搜索后才尝试已有的室内定位能力，不反查地址。
+export async function locateForMapSearch(current: () => boolean): Promise<SearchCenter> {
+  const cached = recentSearchCenter()
+  if (cached != null) return cached
+  let timedOut = false
+  const locate = (waitMs: number, indoor: boolean): Promise<DeviceLocation> => new Promise<DeviceLocation>((resolve, reject) => {
+    requestDeviceLocation((point: DeviceLocation) => resolve(point), (message: string) => reject(new Error(message)),
+      waitMs, maximumError, (_summary: UTSJSONObject) => { timedOut = true }, Date.now() + waitMs, indoor)
+  })
+  let waitMs = 15000
+  // #ifdef APP-ANDROID
+  waitMs = 4500
+  // #endif
+  let fix: DeviceLocation | null = null
+  try {
+    fix = await locate(waitMs, false)
+  } catch (e) {
+    // #ifdef APP-ANDROID
+    if (!timedOut || !current()) throw e
+    const recent = recentSearchCenter()
+    if (recent != null) return recent
+    fix = await locate(7500, true)
+    // #endif
+    if (fix == null) throw e
+  }
+  if (fix == null || fix!.observedAt < fix!.requestedAt || Date.now() - fix!.observedAt > 10000) throw new Error('没有取得新位置，请重新定位或按地区找店')
+  const center = mapCenter(fix!.longitude, fix!.latitude, fix!.coordinateSystem, fix!.accuracy ?? 0, fix!.observedAt, Date.now())
+  if (center == null) throw new Error('位置不可用，请重新定位或按地区找店')
+  return center
+}
