@@ -6,6 +6,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -17,12 +18,31 @@ class FreshLocationRequest private constructor(
 ) : LocationListener {
     private val startedAt = SystemClock.elapsedRealtimeNanos()
     private var active = true
+    private var currentSignal: CancellationSignal? = null
+    private var retry: Runnable? = null
+
+    // 部分机型在室内持续监听只回放旧点。仅对仍在等待的前台请求补取一次系统位置。
+    private fun requestCurrentIfSlow(context: Context, provider: String) {
+        if (Build.VERSION.SDK_INT < 30) return
+        retry = Runnable {
+            if (!active) return@Runnable
+            val signal = CancellationSignal()
+            currentSignal = signal
+            try {
+                manager.getCurrentLocation(provider, signal, context.mainExecutor) { location ->
+                    // 单次请求也可能返回数秒前的缓存点，必须经过与持续监听完全相同的过滤。
+                    if (location != null && active) onLocationChanged(location)
+                }
+            } catch (_: RuntimeException) { /* 保留持续监听，权限或来源切换由原请求处理。 */ }
+        }.also { main.postDelayed(it, 2_000L) }
+    }
 
     override fun onLocationChanged(location: Location) {
         val sampledAt = location.elapsedRealtimeNanos
         val ageNanos = SystemClock.elapsedRealtimeNanos() - sampledAt
-        if (!active || sampledAt < startedAt || ageNanos < 0 ||
-            !location.hasAccuracy() || location.accuracy <= 0 || location.isFromMockProvider) return
+        if (!active || sampledAt < startedAt || ageNanos < 0 || ageNanos > 10_000_000_000L ||
+            !location.hasAccuracy() || !location.accuracy.isFinite() || location.accuracy <= 0 ||
+            location.isFromMockProvider || (location.longitude == 0.0 && location.latitude == 0.0)) return
         val observedAt = System.currentTimeMillis() - (ageNanos + 999_999L) / 1_000_000L
         point(location.longitude, location.latitude, location.accuracy.toDouble(), observedAt.toDouble(), location.provider == LocationManager.GPS_PROVIDER)
     }
@@ -30,7 +50,12 @@ class FreshLocationRequest private constructor(
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
     override fun onProviderEnabled(provider: String) {}
     override fun onProviderDisabled(provider: String) {}
-    private fun stop() { active = false; manager.removeUpdates(this) }
+    private fun stop() {
+        active = false
+        retry?.let { main.removeCallbacks(it) }
+        currentSignal?.cancel()
+        manager.removeUpdates(this)
+    }
 
     companion object {
         private val requests = mutableMapOf<String, FreshLocationRequest>()
@@ -49,15 +74,17 @@ class FreshLocationRequest private constructor(
                 try {
                     val providers = mutableListOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
                     if (Build.VERSION.SDK_INT >= 31) providers.add(LocationManager.FUSED_PROVIDER)
-                    var subscribed = false
+                    var subscribed: String? = null
                     for (provider in providers) {
-                        if (!manager.allProviders.contains(provider) || !manager.isProviderEnabled(provider)) continue
                         try {
+                            if (!manager.allProviders.contains(provider) || !manager.isProviderEnabled(provider)) continue
                             manager.requestLocationUpdates(provider, 1000L, 0f, request, Looper.getMainLooper())
-                            subscribed = true
+                            subscribed = provider
                         } catch (_: SecurityException) { /* Other granted providers may still work. */ }
+                          catch (_: IllegalArgumentException) { /* Provider changed during registration. */ }
                     }
-                    if (!subscribed) throw IllegalStateException("no enabled authorized provider")
+                    val preferred = subscribed ?: throw IllegalStateException("no enabled authorized provider")
+                    request.requestCurrentIfSlow(context.applicationContext, preferred)
                 } catch (_: Exception) {
                     requests.remove(key)?.stop()
                     failed("无法获取新位置，请检查手机定位服务和精确位置权限后重试。")

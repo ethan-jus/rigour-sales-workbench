@@ -357,7 +357,10 @@ function searchLocationFixture() {
  vm.createContext(ctx)
  vm.runInContext(ts.transpile(source,{target:ts.ScriptTarget.ES2022}),ctx)
  const cached=()=>vm.runInContext('recentSearchCenter()',ctx)
- const locate=(current=()=>true)=>{ctx.current=current;return vm.runInContext('locateForMapSearch(current)',ctx)}
+ const locate=(current=()=>true,allowRecent=true,offerIndoor=true)=>{
+   Object.assign(ctx,{current,allowRecent,offerIndoor})
+   return vm.runInContext('locateForMapSearch(current,allowRecent,offerIndoor)',ctx)
+ }
  return {now,fixes,fix,requests,android,manager,ctx,cached,locate}
 }
 test('Android 找店只接受有权限、未模拟、两分钟内精度达标的位置，按时间再按精度挑选并只转换一次',async()=>{
@@ -380,33 +383,54 @@ test('Android 找店只接受有权限、未模拟、两分钟内精度达标的
  android.checkSelfPermission=()=>0;ctx.deviceLocationServiceEnabled=()=>false;assert.equal(cached(),null)
  ctx.deviceLocationServiceEnabled=()=>true;manager.isProviderEnabled=()=>false;assert.equal(cached(),null)
 })
-test('室内仅在主动定位超时且请求仍有效时补定位，首选新到的系统样本，GCJ02 不重复转换',async()=>{
- for (const state of ['denied','expired','recent','indoor']) {
-  const {now,fixes,fix,requests,locate}=searchLocationFixture()
-  const request=locate(()=>state!=='expired')
+test('主动找店超时且获当次同意才调用室内定位，首选新到的系统样本，GCJ02 不重复转换',async()=>{
+ for (const state of ['denied','expired','recent','indoor','declined','dismissed','switched','auto']) {
+  const {now,fixes,fix,requests,locate,ctx}=searchLocationFixture()
+  let current=true, prompts=0
+  ctx.uni={showModal(m){
+    prompts++
+    assert.match(m.content,/仅本次.*高德/)
+    if(state==='switched') current=false
+    if(state==='dismissed') m.fail({})
+    else m.success({confirm:state!=='declined'})
+  }}
+  const request=locate(()=>current,true,state!=='auto')
   const [,fail,ms,accuracy,timeout,deadline,indoor]=requests[0]
   assert.deepEqual([ms,accuracy,deadline,indoor],[4500,200,now+4500,false])
+  if (state==='expired')current=false
   if (state==='recent')fixes.network=fix({age:500})
   if (state!=='denied')timeout({})
   fail('未能定位')
-  if(state==='denied'||state==='expired') {
-   await assert.rejects(request,/未能定位/);assert.equal(requests.length,1);continue
+  if(state==='denied'||state==='expired'||state==='switched') {
+   await assert.rejects(request,/未能定位/);assert.equal(requests.length,1);assert.equal(prompts,state==='switched'?1:0);continue
   }
   if(state==='recent') {
-   assert.equal((await request).observedAt,now-500);assert.equal(requests.length,1);continue
+   assert.equal((await request).observedAt,now-500);assert.equal(requests.length,1);assert.equal(prompts,0);continue
   }
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(requests.length,2)
+  assert.equal(prompts,state==='auto'?0:1)
   const [ok,,secondMs,,,secondDeadline,secondIndoor]=requests[1]
-  assert.deepEqual([secondMs,secondDeadline,secondIndoor],[7500,now+7500,true])
+  assert.deepEqual([secondMs,secondDeadline,secondIndoor],[7500,now+7500,state==='indoor'])
   ok({longitude:116.4,latitude:39.9,coordinateSystem:'GCJ02',observedAt:now,requestedAt:now-1000,accuracy:30})
   const point=await request
   assert.equal(point.longitude,116.4);assert.equal(point.latitude,39.9)
  }
 })
+test('选点手动刷新跳过两分钟缓存，晚到的定位不能覆盖已离开的界面',async()=>{
+ const {now,fixes,fix,requests,locate}=searchLocationFixture()
+ fixes.network=fix({age:35000})
+ let current=true
+ const pending=locate(()=>current,false,false)
+ assert.equal(requests.length,1)
+ current=false
+ requests[0][0]({longitude:116.4,latitude:39.9,coordinateSystem:'WGS84',observedAt:now,
+   requestedAt:now-1000,accuracy:30})
+ await assert.rejects(pending,/已取消/)
+})
 test('找店主动采样拒绝旧位置、未来时间、精度缺失和未知坐标系',async()=>{
  const {now,requests,locate}=searchLocationFixture()
- for(const invalid of [{observedAt:now-10001,requestedAt:now-15000},{observedAt:now-1200},{observedAt:now+1},
+ for(const invalid of [{observedAt:now-10001,requestedAt:now-15000},{observedAt:now-1200},{observedAt:now+1},{requestedAt:NaN},
    {accuracy:null},{accuracy:201},{coordinateSystem:'OTHER'}]){
   const request=locate()
   requests.at(-1)[0]({longitude:116.4,latitude:39.9,coordinateSystem:'WGS84',observedAt:now,
@@ -1000,13 +1024,22 @@ test('nearby-only picker uses GCJ02 pin coordinates without reverse geocoding or
  let mount
  const ctx={defineProps:()=>({area:'',initial:null,nearbyOnly:true}),clearTimeout,
    defineEmits:()=>(event,p)=>saved.push([event,p]),ref:value=>({value}),crmOwner:()=>'qa',
-   intakeDevicePoint:async flag=>{flags.push(flag);return {longitude:120,latitude:30,area:'',address:''}},
+   locateForMapSearch:async (current,recent,offerIndoor)=>{
+     assert.equal(current(),true)
+     flags.push([recent,offerIndoor])
+     return {longitude:120,latitude:30,observedAt:Date.now()-(recent?10000:0)}
+   },
    onMounted(fn){mount=fn},onUnmounted(){}}
  vm.createContext(ctx)
  const run=code=>vm.runInContext(code,ctx)
  run(ts.transpile(script,{target:ts.ScriptTarget.ES2022}))
  mount();await new Promise(resolve=>setImmediate(resolve))
- assert.deepEqual(flags,[false])
+ assert.deepEqual(flags,[[true,false]])
+ assert.equal(run('recentPin.value'),true)
+ assert.equal(run('point.value.longitude'),120)
+ await run('locatePoint(false)')
+ assert.deepEqual(flags,[[true,false],[false,true]])
+ assert.equal(run('recentPin.value'),false)
  run('pick(0,0);confirm();pick(NaN,30);confirm()')
  assert.equal(saved.length,0)
  run('pick(116.41,39.91);confirm()')

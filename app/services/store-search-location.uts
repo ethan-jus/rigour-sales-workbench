@@ -56,9 +56,23 @@ export function recentSearchCenter(): SearchCenter | null {
   return best
 }
 
-// 先用系统定位。室内迟迟没有新样本时，只在主动点击附近搜索后才尝试已有的室内定位能力，不反查地址。
-export async function locateForMapSearch(current: () => boolean): Promise<SearchCenter> {
-  const cached = recentSearchCenter()
+// 地图展示授权不代表同意第三方定位。仅在主动找店超时后询问一次，不记住选择。
+// #ifdef APP-ANDROID
+function askForIndoorSearch(): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    uni.showModal({
+      title: '还没取得当前位置',
+      content: '可继续用手机定位，或仅本次使用高德定位辅助找店。选择高德后，位置信息将由高德处理。',
+      confirmText: '用高德定位', cancelText: '仅用手机',
+      success: (result) => resolve(result.confirm), fail: (_) => resolve(false)
+    })
+  })
+}
+// #endif
+
+export async function locateForMapSearch(current: () => boolean, allowRecent: boolean = true, offerIndoor: boolean = true): Promise<SearchCenter> {
+  if (!current()) throw new Error('找店请求已取消')
+  const cached = allowRecent ? recentSearchCenter() : null
   if (cached != null) return cached
   let timedOut = false
   const locate = (waitMs: number, indoor: boolean): Promise<DeviceLocation> => new Promise<DeviceLocation>((resolve, reject) => {
@@ -75,13 +89,19 @@ export async function locateForMapSearch(current: () => boolean): Promise<Search
   } catch (e) {
     // #ifdef APP-ANDROID
     if (!timedOut || !current()) throw e
-    const recent = recentSearchCenter()
+    const recent = allowRecent ? recentSearchCenter() : null
     if (recent != null) return recent
-    fix = await locate(7500, true)
+    let indoor = false
+    if (offerIndoor) indoor = await askForIndoorSearch()
+    if (!current()) throw e
+    const updated = allowRecent && offerIndoor ? recentSearchCenter() : null
+    if (updated != null) return updated
+    fix = await locate(7500, indoor)
     // #endif
     if (fix == null) throw e
   }
-  if (fix == null || fix!.observedAt < fix!.requestedAt || Date.now() - fix!.observedAt > 10000) throw new Error('没有取得新位置，请重新定位或按地区找店')
+  if (!current()) throw new Error('找店请求已取消')
+  if (fix == null || !Number.isFinite(fix!.requestedAt) || fix!.requestedAt <= 0 || fix!.observedAt < fix!.requestedAt || Date.now() - fix!.observedAt > 10000) throw new Error('没有取得新位置，请重新定位或按地区找店')
   const center = mapCenter(fix!.longitude, fix!.latitude, fix!.coordinateSystem, fix!.accuracy ?? 0, fix!.observedAt, Date.now())
   if (center == null) throw new Error('位置不可用，请重新定位或按地区找店')
   return center

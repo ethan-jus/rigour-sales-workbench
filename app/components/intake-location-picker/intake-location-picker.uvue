@@ -1,9 +1,13 @@
 <template>
   <view class="sw-page i-page">
-    <view class="i-content"><view class="sw-between"><text class="i-name">确认门店位置</text><button class="i-link" @click="close">返回</button></view><view class="c-search"><input class="c-input" v-model="keyword" placeholder="搜索道路、建筑或门店" confirm-type="search" @confirm="search" /><button class="i-link" :disabled="busy" @click="search">搜索</button></view></view>
+    <view class="i-content"><view class="sw-between"><text class="i-name">{{ nearbyOnly == true ? '选择搜索中心' : '确认门店位置' }}</text><button class="i-link" @click="close">返回</button></view><view class="c-search"><input class="c-input" v-model="keyword" placeholder="搜索道路、建筑或门店" confirm-type="search" @confirm="search" /><button class="i-link" :disabled="busy" @click="search">搜索</button></view></view>
     <view class="location-map"><store-location-map :longitude="point?.longitude ?? 104.2" :latitude="point?.latitude ?? 35.0" :scale="point == null ? 4 : 17" :selectable="true" @pick="pick" @moving="setMoving" @pickError="pickError" /></view>
     <scroll-view class="sw-grow" direction="vertical"><view class="i-content">
-      <view class="sw-between"><text class="i-caption sw-grow">拖动地图，把中心标记对准门店</text><button class="i-link" :disabled="busy" @click="locate">当前位置</button></view>
+      <view class="sw-between">
+        <text class="i-caption sw-grow">{{ nearbyOnly == true ? '拖动地图，选择要搜索的位置' : '拖动地图，把中心标记对准门店' }}</text>
+        <button class="i-link" :disabled="busy" @click="locate">当前位置</button>
+      </view>
+      <text v-if="recentPin && !busy && error.length == 0" class="i-caption">已按手机近期位置选点，可拖动调整或重新定位。</text>
       <text v-if="point != null" class="c-text">{{ point!.address.length > 0 ? point!.address : point!.longitude.toFixed(6) + ', ' + point!.latitude.toFixed(6) }}</text>
       <text v-if="needsAddress && !busy && error.length == 0" class="i-caption">确认位置后解析地址，可继续拖动调整。</text>
       <text v-if="point?.locationPending == true && !busy && error.length == 0" class="i-notice-text">地址解析暂不可用。请确认选点在门店，地区与地址待人工核验。</text>
@@ -19,11 +23,12 @@
         </view>
       </view>
     </view></scroll-view>
-    <view class="i-footer"><button class="i-primary" :disabled="busy || moving || point == null || (!needsAddress && error.length > 0)" @click="confirm">使用此位置</button></view>
+    <view class="i-footer"><button class="i-primary" :disabled="busy || moving || point == null || (!needsAddress && error.length > 0)" @click="confirm">{{ nearbyOnly == true ? '搜索选点附近' : '使用此位置' }}</button></view>
   </view>
 </template>
 <script setup lang="uts">
 import { crmOwner, crmMessage } from '../../services/crm.uts'
+import { locateForMapSearch } from '../../services/store-search-location.uts'
 import { IntakePoint, IntakeCandidate, intakeDiscover, intakeResolve, intakeDevicePoint } from '../../services/store-intake.uts'
 type LocationPickerProps = { initial: IntakePoint | null, area: string, storeName?: string, nearbyOnly?: boolean, allowPending?: boolean, allowAdmission?: boolean }
 const props = defineProps<LocationPickerProps>()
@@ -32,8 +37,9 @@ const point = ref<IntakePoint | null>(props.initial); const busy = ref(false); c
 const moving = ref(false)
 let generation = 0; const account = crmOwner()
 const needsAddress = ref(false)
+const recentPin = ref(false)
 function current(request: number): boolean { return request == generation && account == crmOwner() }
-function cancelPick(): void { generation++; busy.value = false }
+function cancelPick(): void { generation++; busy.value = false; recentPin.value = false }
 function setMoving(active: boolean): void {
   moving.value = active
   if (active && busy.value && needsAddress.value) cancelPick()
@@ -42,15 +48,25 @@ function pickError(): void {
   cancelPick(); needsAddress.value = false; point.value = null
   error.value = '未能读取地图中心，请再次拖动或点选门店位置'
 }
-async function locate(): Promise<void> {
+async function locatePoint(automatic: boolean): Promise<void> {
   if (busy.value || account != crmOwner()) return
   const request = ++generation; busy.value = true; error.value = ''; results.value = []
   try {
-    const p = await intakeDevicePoint(props.nearbyOnly != true, props.allowPending == true)
-    if (current(request)) { point.value = p; needsAddress.value = false }
+    if (props.nearbyOnly == true) {
+      const started = Date.now()
+      const center = await locateForMapSearch((): boolean => current(request), automatic, !automatic)
+      if (!current(request)) return
+      point.value = { longitude: center.longitude, latitude: center.latitude, area: '', address: '' } as IntakePoint
+      recentPin.value = center.observedAt < started
+      needsAddress.value = false
+    } else {
+      const p = await intakeDevicePoint(true, props.allowPending == true)
+      if (current(request)) { point.value = p; needsAddress.value = false }
+    }
   } catch (e) { if (current(request)) error.value = crmMessage(e) }
   finally { if (current(request)) busy.value = false }
 }
+function locate(): void { locatePoint(false) }
 function centerKey(longitude: number, latitude: number): string {
   return longitude.toFixed(6) + ',' + latitude.toFixed(6)
 }
@@ -87,7 +103,7 @@ async function confirm(): Promise<void> {
   } catch (e) { if (current(request)) error.value = crmMessage(e) }
   finally { if (current(request)) busy.value = false }
 }
-onMounted(() => { if ((props.storeName ?? '').trim().length == 0 && point.value == null) locate() })
+onMounted(() => { if ((props.storeName ?? '').trim().length == 0 && point.value == null) locatePoint(true) })
 onUnmounted(cancelPick)
 </script>
 <style>
