@@ -1,28 +1,197 @@
 <template>
-  <scroll-view class="sw-page" direction="vertical" @scrolltolower="more">
-    <view class="sw-content">
-      
-      <view class="sw-between detail-summary"><text class="sw-secondary">{{ periodLabel }}</text><text class="sw-secondary">{{ totalLabel }}</text></view>
-      <text v-if="amount.length > 0" class="detail-total">{{ amount == '—' ? (kind == 'performance' ? '待核定' : '—') : '¥' + amount }}</text>
-      <view v-for="row in rows" :key="row.id" class="detail-row" @click="open(row)">
-        <view class="sw-grow"><text class="sw-body detail-name">{{ row.name }}</text><text v-if="row.time.length > 0" class="sw-caption detail-meta">{{ row.time }}</text><text v-if="row.number.length > 0" class="sw-caption">{{ row.number }}</text></view>
-        <view class="detail-right"><text v-if="row.amount.length > 0" class="detail-money">¥{{ row.amount }}</text><text class="sw-caption">{{ row.status }}</text></view>
-        <work-image class="detail-chevron" src="/static/home/chevron-right.svg" />
+  <view class="sw-page wd-root">
+    <!-- 顶部固定紧凑汇总栏（白底通栏，避免大卡片，口径清晰） -->
+    <view class="wd-header">
+      <view class="wd-scope-row">
+        <view class="sw-row wd-scope-left">
+          <text class="wd-scope-tag" :lines="1">{{ scopeBadge }}</text>
+          <text class="wd-scope-text" :lines="1">{{ periodLabel }}</text>
+        </view>
+        <view
+          v-if="!invalidRoute && hasReadPermission"
+          class="wd-refresh-hit"
+          hover-class="sw-pressed"
+          aria-role="button"
+          @click="refresh"
+        >
+          <text class="wd-refresh-text">{{ loading ? '刷新中' : '刷新' }}</text>
+        </view>
       </view>
-      <view v-if="error.length > 0" class="sw-error-panel detail-feedback"><text class="sw-error">{{ error }}</text><button class="sw-text-button" @click="load(false)">重试</button></view>
-      <text v-else-if="loading" class="sw-secondary detail-feedback">加载中…</text>
-      <text v-else-if="loaded && rows.length == 0" class="sw-secondary detail-feedback">暂无记录</text>
-      <button v-else-if="rows.length < total" class="sw-text-button" @click="more">加载更多</button>
+
+      <!-- 金额类明细汇总：左侧大额完整展示，右侧笔数对齐 -->
+      <view v-if="blockedMessage.length == 0 && !isVisitMode" class="wd-metric-row">
+        <view class="sw-row wd-amount-wrap">
+          <text v-if="showCurrencySymbol" class="wd-currency">¥</text>
+          <text :class="amountTextClass" :lines="1">{{ displayAmount }}</text>
+        </view>
+        <text class="wd-count-text" :lines="1">{{ totalLabel }}</text>
+      </view>
+
+      <!-- 拜访类明细汇总：不展示金额，突出本人拜访次数 -->
+      <view v-else-if="blockedMessage.length == 0 && isVisitMode" class="wd-metric-row">
+        <text class="wd-visit-total" :lines="1">{{ totalLabel }}</text>
+        <text class="wd-visit-note" :lines="1">本人活动拜访</text>
+      </view>
     </view>
-  </scroll-view>
+
+    <!-- 明细主滚动区：触底提前 160px 自动翻页，无常驻“加载更多”按钮 -->
+    <scroll-view
+      class="sw-grow wd-scroll"
+      direction="vertical"
+      :lower-threshold="160"
+      @scrolltolower="onScrollToLower"
+    >
+      <view class="wd-list-shell">
+        <!-- 非法路由或缺少权限：不请求，明确提示 -->
+        <view v-if="blockedMessage.length > 0" class="wd-state-block">
+          <text class="wd-state-title">{{ invalidRoute ? '页面参数有误' : '暂无查看权限' }}</text>
+          <text class="wd-state-desc">{{ blockedMessage }}</text>
+        </view>
+
+        <!-- 首屏错误态：显式失败并支持重试（不伪装为空列表） -->
+        <view v-else-if="error.length > 0 && rows.length == 0" class="wd-error-box">
+          <text class="wd-error-text">{{ error }}</text>
+          <view class="wd-retry-btn" hover-class="sw-pressed" aria-role="button" @click="retryInitial">
+            <text class="wd-retry-text">{{ loading ? '重试中…' : '重新加载' }}</text>
+          </view>
+        </view>
+
+        <!-- 首屏加载态 -->
+        <view v-else-if="loading && rows.length == 0" class="wd-state-block">
+          <text class="wd-state-desc">{{ isVisitMode ? '正在加载拜访记录…' : '正在加载明细…' }}</text>
+        </view>
+
+        <!-- 空态 -->
+        <view v-else-if="loaded && rows.length == 0" class="wd-state-block">
+          <text class="wd-state-title">{{ emptyTitle }}</text>
+          <text class="wd-state-desc">{{ emptyDesc }}</text>
+        </view>
+
+        <!-- 连续白底明细列表 -->
+        <view v-if="rows.length > 0" class="wd-list">
+          <view v-for="(row, idx) in rows" :key="row.id" class="wd-row-wrap">
+            <!-- 拜访类行：展示门店名、审核状态、时间与地址，不展示金额或订单箭头 -->
+            <view v-if="isVisitMode" class="wd-row">
+              <view class="wd-row-top">
+                <text class="wd-row-name">{{ row.name }}</text>
+                <text v-if="row.status.length > 0" :class="statusPillClass(row.status)" :lines="1">{{ row.status }}</text>
+              </view>
+              <text v-if="row.time.length > 0" class="wd-visit-time">{{ row.time }}</text>
+              <text v-if="row.address.length > 0" class="wd-visit-addr">{{ row.address }}</text>
+            </view>
+
+            <!-- 订单 / 到账 / 业绩 / 待回款 / 待出库 / 单客户交易行：长店名/长金额/长编号分层防重叠 -->
+            <view
+              v-else
+              class="wd-row"
+              :hover-class="canRowOpen(row) ? 'wd-row-pressed' : ''"
+              :aria-role="canRowOpen(row) ? 'button' : ''"
+              @click="open(row)"
+            >
+              <view class="wd-row-top">
+                <text class="wd-row-name">{{ isCustomerMode && row.number.length > 0 ? row.number : row.name }}</text>
+                <view class="wd-amount-side">
+                  <text v-if="row.amount.length > 0" class="wd-row-money" :lines="1">{{ row.amount == '—' ? '—' : '¥' + row.amount }}</text>
+                  <work-image v-if="canRowOpen(row)" class="wd-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
+                </view>
+              </view>
+              <view class="wd-row-bottom">
+                <view class="wd-meta-col">
+                  <text v-if="!isCustomerMode && row.number.length > 0" class="wd-row-number">{{ row.number }}</text>
+                  <text v-if="row.time.length > 0" :class="!isCustomerMode && row.number.length > 0 ? 'wd-row-time' : 'wd-row-time wd-row-time-flat'">{{ row.time }}</text>
+                </view>
+                <text v-if="row.status.length > 0" :class="statusPillClass(row.status)" :lines="1">{{ row.status }}</text>
+              </view>
+            </view>
+
+            <view v-if="idx < rows.length - 1" class="wd-divider" />
+          </view>
+        </view>
+
+        <!-- 续页失败：完整保留已加载列表；明细漂移提示从头刷新，普通失败只重试该页 -->
+        <view v-if="loadMoreError.length > 0 && rows.length > 0" class="wd-more-error">
+          <text class="wd-more-error-text">{{ loadMoreError }}</text>
+          <view v-if="stalePage" class="wd-more-retry-hit" hover-class="sw-pressed" aria-role="button" @click="refresh">
+            <text class="wd-more-retry-text">{{ loading ? '刷新中' : '刷新' }}</text>
+          </view>
+          <view v-else class="wd-more-retry-hit" hover-class="sw-pressed" aria-role="button" @click="retryMore">
+            <text class="wd-more-retry-text">{{ loadingMore ? '加载中' : '重试' }}</text>
+          </view>
+        </view>
+
+        <text v-else-if="loadingMore" class="wd-loading-more">正在加载更多…</text>
+
+        <text v-else-if="loaded && rows.length > 0 && !hasMore && error.length == 0 && loadMoreError.length == 0" class="wd-list-end">{{ endLabel }}</text>
+      </view>
+    </scroll-view>
+  </view>
 </template>
 <script setup lang="uts">
 import { requireSession, hasPermission } from '../../services/session.uts'
 import { visitToday, visitReadKey } from '../../services/visits.uts'
-import { requestWorkbench, parseWorkbenchRow, workbenchMoney } from '../../services/workbench.uts'
+import {
+  requestWorkbench,
+  parseWorkbenchRow,
+  workbenchMoney,
+  workbenchOrderPageError,
+  isWorkbenchVisitKind,
+  requestWorkbenchVisits,
+  workbenchHistoryRange,
+  workbenchHistoryError,
+  WorkbenchVisitRow
+} from '../../services/workbench.uts'
 import { commerce } from '../../services/commerce.uts'
-type DetailRow = { id: string, target: string, name: string, time: string, number: string, amount: string, status: string }
+
+type DetailRow = {
+  id: string,
+  target: string,
+  name: string,
+  time: string,
+  number: string,
+  amount: string,
+  status: string,
+  address: string
+}
+
+const ORDER_KINDS = ['orders', 'receipts', 'unpaid', 'outbound', 'performance']
+
+function cleanText(value: string): string {
+  return value.trim()
+}
+function isValidCustomerKey(value: string): boolean {
+  return /^[CS][1-9][0-9]{0,18}$/.test(value)
+}
+function hasDuplicateId(existing: DetailRow[], incoming: DetailRow[]): boolean {
+  const seen: string[] = []
+  for (const item of existing) seen.push(item.id)
+  for (const item of incoming) {
+    if (seen.includes(item.id)) return true
+    seen.push(item.id)
+  }
+  return false
+}
+function mergeUniqueRows(existing: DetailRow[], incoming: DetailRow[]): DetailRow[] {
+  const seen: string[] = []
+  const merged: DetailRow[] = []
+  for (const item of existing) {
+    if (!seen.includes(item.id)) { seen.push(item.id); merged.push(item) }
+  }
+  for (const item of incoming) {
+    if (!seen.includes(item.id)) { seen.push(item.id); merged.push(item) }
+  }
+  return merged
+}
+function statusPillClass(status: string): string {
+  if (status == '已回款' || status == '已收款' || status == '有效') return 'wd-status wd-status-ok'
+  if (status == '无效') return 'wd-status wd-status-err'
+  if (status == '待回款' || status == '部分回款' || status == '待出库' || status == '部分出库' || status == '待核定' || status == '待核查') {
+    return 'wd-status wd-status-warn'
+  }
+  return 'wd-status'
+}
+
 const customerKey = ref('')
+const customerName = ref('')
 const kind = ref('orders')
 const from = ref(visitToday())
 const to = ref(visitToday())
@@ -31,65 +200,452 @@ const rows = ref([] as DetailRow[])
 const total = ref(0)
 const amount = ref('')
 const loading = ref(false)
+const loadingMore = ref(false)
 const loaded = ref(false)
+const exhausted = ref(false)
+const stalePage = ref(false)
 const error = ref('')
+const loadMoreError = ref('')
+
 let version = 0
 let visible = false
-const periodLabel = computed((): string => customerKey.value.length > 0 ? '累计有效成交' : kind.value == 'unpaid' || kind.value == 'outbound' ? '全部待处理' : from.value == to.value ? from.value : from.value + ' — ' + to.value)
-const totalLabel = computed((): string => loaded.value ? total.value.toString() + '笔' : '—')
-function load(append: boolean): void {
-  if (!requireSession() || (append && loading.value)) return
-  const request = ++version; const owner = visitReadKey()
-  if (!append) { rows.value = []; total.value = 0; amount.value = ''; loaded.value = false }
-  loading.value = true; error.value = ''
-  const fail = (message: string): void => { if (request == version && owner == visitReadKey()) { error.value = message; loading.value = false } }
-  const success = (data: UTSJSONObject): void => {
-    if (request != version || owner != visitReadKey()) return
-    loading.value = false
-    const items = data.getArray<UTSJSONObject>('items'); const count = data.getNumber('total')
-    if (items == null || count == null) { error.value = '明细数据格式异常'; return }
-    const next: DetailRow[] = []
-    items!.forEach((item: UTSJSONObject) => {
-      const order = parseWorkbenchRow(item); next.push({ id: order.id, target: order.orderId, name: order.customerName, time: order.time, number: order.number, amount: order.amount, status: order.status } as DetailRow)
-    })
-    rows.value = append ? rows.value.concat(next) : next; total.value = count!; loaded.value = true
-    amount.value = workbenchMoney(data.getNumber('amount'))
+let lastOwner = ''
+let nextBegin = 0
+let lastScrollMoreAt = 0
+
+const isCustomerMode = computed((): boolean => customerKey.value.length > 0)
+const isVisitMode = computed((): boolean => !isCustomerMode.value && isWorkbenchVisitKind(kind.value))
+const isCumulativeMode = computed((): boolean => isCustomerMode.value || kind.value == 'unpaid' || kind.value == 'outbound')
+const isValidCustomer = computed((): boolean => !isCustomerMode.value || isValidCustomerKey(customerKey.value))
+const isValidKind = computed((): boolean => isCustomerMode.value || isVisitMode.value || ORDER_KINDS.includes(kind.value))
+const isValidDate = computed((): boolean => workbenchHistoryRange(from.value, to.value, visitToday()))
+const invalidRoute = computed((): boolean => !isValidCustomer.value || !isValidKind.value || !isValidDate.value)
+const requiredPermission = computed((): string => {
+  if (isVisitMode.value) return 'sales:visit:own:read'
+  if (isCustomerMode.value) return 'order:read'
+  if (kind.value == 'receipts' || kind.value == 'performance') return 'order:payment:read'
+  return 'order:read'
+})
+const hasReadPermission = computed((): boolean => hasPermission(requiredPermission.value))
+const canOpenOrder = computed((): boolean => !isVisitMode.value && hasPermission('order:read'))
+const blockedMessage = computed((): string => {
+  if (!isValidCustomer.value) return '客户标识无效，请返回重新进入'
+  if (!isValidKind.value) return '明细类型不支持，请返回工作台重新进入'
+  if (!isValidDate.value) return workbenchHistoryError
+  if (!hasReadPermission.value) return '当前账号没有此明细读取权限，请联系管理员确认角色配置'
+  return ''
+})
+const scopeBadge = computed((): string => {
+  if (isCustomerMode.value) return '客户累计'
+  if (kind.value == 'unpaid' || kind.value == 'outbound') return '累计待办'
+  if (kind.value == 'performance') return '当期结清'
+  if (kind.value == 'receipts') return '当期到账'
+  if (kind.value == 'orders') return '当期成交'
+  if (kind.value == 'effective') return '有效拜访'
+  if (kind.value == 'first') return '首次拜访'
+  if (kind.value == 'all') return '全部拜访'
+  return '明细'
+})
+const periodLabel = computed((): string => {
+  if (isCustomerMode.value) return '累计有效成交'
+  if (kind.value == 'unpaid') return '历史累计待回款'
+  if (kind.value == 'outbound') return '全部待出库订单'
+  return from.value == to.value ? from.value : from.value + ' 至 ' + to.value
+})
+const unitLabel = computed((): string => isVisitMode.value ? '次' : '笔')
+const totalLabel = computed((): string => {
+  if (!loaded.value) return loading.value ? '统计中…' : '—'
+  return '共 ' + total.value.toString() + ' ' + unitLabel.value
+})
+const showCurrencySymbol = computed((): boolean => {
+  if (isVisitMode.value || amount.value.length == 0 || amount.value == '—') return false
+  return true
+})
+const displayAmount = computed((): string => {
+  if (amount.value.length == 0) return loading.value ? '—' : '—'
+  if (amount.value == '—') return kind.value == 'performance' ? '待核定' : '—'
+  return amount.value
+})
+const amountTextClass = computed((): string => {
+  if (amount.value == '—' && kind.value == 'performance') return 'wd-amount-val wd-amount-pending'
+  if (amount.value.length == 0 || amount.value == '—') return 'wd-amount-val wd-amount-muted'
+  return 'wd-amount-val'
+})
+const hasMore = computed((): boolean => loaded.value && !exhausted.value && !stalePage.value && rows.value.length < total.value)
+const emptyTitle = computed((): string => {
+  if (isVisitMode.value) {
+    if (kind.value == 'effective') return '当前区间暂无有效拜访'
+    if (kind.value == 'first') return '当前区间暂无首次拜访'
+    return '当前区间暂无拜访记录'
   }
-    if (!hasPermission((kind.value == 'receipts' || kind.value == 'performance') ? 'order:payment:read' : 'order:read')) { fail('当前账号没有此明细读取权限'); return }
-    if (customerKey.value.length > 0) { requestWorkbench('customer-orders', from.value, to.value, '&customerKey=' + encodeURIComponent(customerKey.value) + '&begin=' + rows.value.length.toString() + '&step=20', success, fail); return }
-    requestWorkbench('details', from.value, to.value, '&kind=' + kind.value + '&begin=' + rows.value.length.toString() + '&step=20', success, fail)
+  if (kind.value == 'unpaid') return '暂无待回款订单'
+  if (kind.value == 'outbound') return '暂无待出库订单'
+  if (kind.value == 'receipts') return '当前区间暂无实际到账记录'
+  if (kind.value == 'performance') return '当前区间暂无结清回款贡献'
+  if (isCustomerMode.value) return '该客户暂无有效成交记录'
+  return '当前区间暂无交易记录'
+})
+const emptyDesc = computed((): string => isCumulativeMode.value ? '后续产生业务记录后将自动汇总展示' : '可返回工作台切换其他统计日期查看')
+const endLabel = computed((): string => '已展示全部 ' + rows.value.length.toString() + ' ' + unitLabel.value)
+
+function canRowOpen(row: DetailRow): boolean {
+  return canOpenOrder.value && row.target.length > 0
 }
-function more(): void { if (loaded.value && rows.value.length < total.value) load(true) }
+function resetData(): void {
+  version++
+  rows.value = [] as DetailRow[]
+  total.value = 0
+  amount.value = ''
+  loading.value = false
+  loadingMore.value = false
+  loaded.value = false
+  exhausted.value = false
+  stalePage.value = false
+  error.value = ''
+  loadMoreError.value = ''
+  nextBegin = 0
+  lastScrollMoreAt = 0
+}
+function markStale(): void {
+  stalePage.value = true
+  loadMoreError.value = '明细已变化，请刷新'
+}
+function load(append: boolean): void {
+  if (!requireSession()) {
+    visible = false
+    resetData()
+    return
+  }
+  if (!isValidCustomer.value) {
+    resetData()
+    error.value = '客户标识无效，请返回重新进入'
+    return
+  }
+  if (!isValidKind.value) {
+    resetData()
+    error.value = '明细类型不支持，请返回工作台重新进入'
+    return
+  }
+  if (!isValidDate.value) {
+    resetData()
+    error.value = workbenchHistoryError
+    return
+  }
+  if (!hasReadPermission.value) {
+    resetData()
+    error.value = '当前账号没有此明细读取权限'
+    return
+  }
+  if (append && (!visible || loading.value || loadingMore.value || !loaded.value || exhausted.value || stalePage.value || nextBegin >= total.value)) return
+
+  const request = ++version
+  const owner = visitReadKey()
+  const reqKind = kind.value
+  const reqCustomer = customerKey.value
+  const reqFrom = from.value
+  const reqTo = to.value
+  const begin = append ? nextBegin : 0
+  const isSameRequest = (): boolean => request == version && owner == visitReadKey()
+    && reqKind == kind.value && reqCustomer == customerKey.value && reqFrom == from.value && reqTo == to.value
+
+  if (append) {
+    loadingMore.value = true
+    loadMoreError.value = ''
+    stalePage.value = false
+  } else {
+    rows.value = [] as DetailRow[]
+    total.value = 0
+    amount.value = ''
+    loaded.value = false
+    exhausted.value = false
+    stalePage.value = false
+    loading.value = true
+    loadingMore.value = false
+    error.value = ''
+    loadMoreError.value = ''
+    nextBegin = 0
+    lastScrollMoreAt = 0
+  }
+
+  const fail = (message: string): void => {
+    if (!isSameRequest()) return
+    if (append) {
+      loadingMore.value = false
+      const text = message.length > 0 ? message : '加载更多失败，请重试'
+      loadMoreError.value = text
+      if (text.includes('已变化')) stalePage.value = true
+    } else {
+      loading.value = false
+      error.value = message.length > 0 ? message : '明细加载失败，请重试'
+    }
+  }
+
+  if (isVisitMode.value) {
+    requestWorkbenchVisits(reqKind, reqFrom, reqTo, begin, (items: WorkbenchVisitRow[], count: number) => {
+      if (!isSameRequest()) return
+      if (append) loadingMore.value = false
+      else loading.value = false
+      const next: DetailRow[] = items.map((item: WorkbenchVisitRow): DetailRow => ({
+        id: item.id,
+        target: '',
+        name: item.name,
+        time: item.time,
+        number: '',
+        amount: '',
+        status: item.status,
+        address: item.address
+      } as DetailRow))
+      if (append) {
+        if (count != total.value || hasDuplicateId(rows.value, next)) {
+          markStale()
+          return
+        }
+      }
+      const merged = append ? rows.value.concat(next) : mergeUniqueRows([] as DetailRow[], next)
+      nextBegin = begin + items.length
+      rows.value = merged
+      total.value = count
+      amount.value = ''
+      loaded.value = true
+      if (items.length < 20 || nextBegin >= count) {
+        exhausted.value = true
+      }
+    }, fail)
+    return
+  }
+
+  const success = (data: UTSJSONObject): void => {
+    if (!isSameRequest()) return
+    const allowPending = reqCustomer.length == 0 && reqKind == 'performance'
+    const pageError = workbenchOrderPageError(data, begin, allowPending)
+    if (pageError.length > 0) {
+      fail(pageError)
+      return
+    }
+    if (append) loadingMore.value = false
+    else loading.value = false
+    const items = data.getArray<UTSJSONObject>('items')
+    const count = data.getNumber('total')
+    if (items == null || count == null || !Number.isFinite(count!) || count! < 0) {
+      fail(append ? '续页明细格式异常，请重试' : '明细数据格式异常')
+      return
+    }
+    const next: DetailRow[] = []
+    let invalidItem = false
+    items!.forEach((item: UTSJSONObject) => {
+      const order = parseWorkbenchRow(item)
+      if (order.id.trim().length == 0) { invalidItem = true; return }
+      next.push({
+        id: order.id,
+        target: order.orderId,
+        name: order.customerName,
+        time: order.time,
+        number: order.number,
+        amount: order.amount,
+        status: order.status,
+        address: ''
+      } as DetailRow)
+    })
+    if (invalidItem) {
+      fail(append ? '续页明细缺少记录标识，请重试' : '明细数据缺少记录标识')
+      return
+    }
+    const nextAmount = workbenchMoney(data.getNumber('amount'))
+    if (append) {
+      if (count! != total.value || nextAmount != amount.value || hasDuplicateId(rows.value, next)) {
+        markStale()
+        return
+      }
+    }
+    const merged = append ? rows.value.concat(next) : mergeUniqueRows([] as DetailRow[], next)
+    nextBegin = begin + next.length
+    rows.value = merged
+    total.value = count!
+    loaded.value = true
+    amount.value = nextAmount
+    if (next.length == 0 || nextBegin >= count! || merged.length >= count!) {
+      exhausted.value = true
+    }
+  }
+
+  if (reqCustomer.length > 0) {
+    requestWorkbench('customer-orders', reqFrom, reqTo, '&customerKey=' + encodeURIComponent(reqCustomer) + '&begin=' + begin.toString() + '&step=20', success, fail)
+    return
+  }
+  requestWorkbench('details', reqFrom, reqTo, '&kind=' + reqKind + '&begin=' + begin.toString() + '&step=20', success, fail)
+}
+function refresh(): void {
+  load(false)
+}
+function retryInitial(): void {
+  load(false)
+}
+function more(): void {
+  if (!visible || !loaded.value || loading.value || loadingMore.value || exhausted.value || stalePage.value || nextBegin >= total.value) return
+  if (error.value.length > 0 || loadMoreError.value.length > 0) return
+  load(true)
+}
+function retryMore(): void {
+  if (!visible || !loaded.value || loading.value || loadingMore.value || exhausted.value || stalePage.value || nextBegin >= total.value) return
+  loadMoreError.value = ''
+  lastScrollMoreAt = Date.now()
+  load(true)
+}
+function onScrollToLower(): void {
+  if (!visible || !hasMore.value || loading.value || loadingMore.value || error.value.length > 0 || loadMoreError.value.length > 0) return
+  const now = Date.now()
+  if (now - lastScrollMoreAt < 250) return
+  lastScrollMoreAt = now
+  more()
+}
 function open(row: DetailRow): void {
-  if (hasPermission('order:read')) { commerce.selectedOrderId = row.target; uni.navigateTo({ url: '/pages/commerce/commerce?view=order-detail&id=' + encodeURIComponent(row.target) }) }
+  if (!visible || !requireSession() || !hasReadPermission.value || !canOpenOrder.value || row.target.length == 0) return
+  const current = rows.value.find((item: DetailRow): boolean => item.id == row.id && item.target == row.target)
+  if (current == null) return
+  commerce.selectedOrderId = current!.target
+  uni.navigateTo({ url: '/pages/commerce/commerce?view=order-detail&id=' + encodeURIComponent(current!.target) })
 }
+
 onLoad((options) => {
-  customerKey.value = options['customerKey'] ?? ''
-  kind.value = options['kind'] ?? 'orders'; from.value = options['from'] ?? visitToday(); to.value = options['to'] ?? visitToday()
-  const titles = { orders: '交易订单', unpaid: '待回款', outbound: '待出库', receipts: '回款记录', performance: '结清回款贡献明细' } as UTSJSONObject
-  title.value = customerKey.value.length > 0 ? (options['name'] ?? '客户交易') : titles.getString(kind.value) ?? '我的业绩'
+  customerKey.value = cleanText(options['customerKey'] ?? '')
+  customerName.value = cleanText(options['name'] ?? '')
+  const rawKind = cleanText(options['kind'] ?? '')
+  kind.value = rawKind.length > 0 ? rawKind : 'orders'
+  const rawFrom = cleanText(options['from'] ?? '')
+  const rawTo = cleanText(options['to'] ?? '')
+  const today = visitToday()
+  from.value = rawFrom.length > 0 ? rawFrom : today
+  to.value = rawTo.length > 0 ? rawTo : today
+
+  const titles = {
+    orders: '交易额明细',
+    receipts: '实际到账明细',
+    unpaid: '累计待回款',
+    outbound: '待出库订单',
+    performance: '结清回款贡献',
+    all: '全部拜访记录',
+    effective: '有效拜访记录',
+    first: '首次拜访记录'
+  } as UTSJSONObject
+  if (customerKey.value.length > 0) {
+    title.value = customerName.value.length > 0 ? customerName.value : '客户交易'
+  } else {
+    title.value = titles.getString(kind.value) ?? '工作台明细'
+  }
   uni.setNavigationBarTitle({ title: title.value })
 })
-onShow(() => { visible = true; load(false) })
-onHide(() => { visible = false })
-onUnload(() => { visible = false; version++ })
-watch((): string => visitReadKey(), () => { version++; rows.value = []; total.value = 0; amount.value = ''; loaded.value = false; loading.value = false; if (visible) load(false) })
+onShow(() => {
+  visible = true
+  const currentOwner = visitReadKey()
+  if (lastOwner.length > 0 && lastOwner != currentOwner) {
+    lastOwner = currentOwner
+    resetData()
+    load(false)
+    return
+  }
+  lastOwner = currentOwner
+  // 从订单详情返回且账号/权限未变化时保留已有列表与滚动位置；未加载完成或异常时正常发起加载
+  if (!loaded.value && !loading.value) {
+    load(false)
+  }
+})
+onHide(() => {
+  visible = false
+  // 离开页面回收在途请求，防止迟到响应写入；已加载列表保持不变，方便从订单详情返回保持位置
+  version++
+  loading.value = false
+  loadingMore.value = false
+})
+onUnload(() => {
+  visible = false
+  version++
+  loading.value = false
+  loadingMore.value = false
+})
+watch((): string => visitReadKey(), (nextOwner: string) => {
+  lastOwner = nextOwner
+  resetData()
+  if (visible && nextOwner.length > 0) load(false)
+})
 </script>
 <style>
 @import "../../styles/workbench-ui.css";
-.detail-summary { margin-top: 12px; margin-bottom: 20px; }
-.detail-total { color: var(--sw-ink); font-size: 30px; font-weight: bold; margin-bottom: 12px; }
-.detail-row { flex-direction: row; align-items: center; padding: 20px 0; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: var(--sw-border); }
-.detail-name { font-weight: bold; }
-.detail-meta { margin-top: 6px; }
-.detail-right { align-items: flex-end; margin-left: 12px; }
-.detail-money { font-size: 18px; color: var(--sw-ink); font-weight: bold; line-height: 28px; }
-.detail-chevron { width: 16px; height: 20px; margin-left: 8px; }
-.detail-feedback { margin-top: 24px; }
+.wd-root { flex: 1; background-color: var(--sw-bg); }
+.wd-scroll { flex: 1; }
+
+/* 顶部紧凑白底汇总栏 */
+.wd-header { background-color: var(--sw-canvas); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eceef1; padding: 10px 14px 11px; flex-shrink: 0; }
+.wd-scope-row { flex-direction: row; align-items: center; justify-content: space-between; min-height: 24px; }
+.wd-scope-left { flex: 1; min-width: 0; align-items: center; margin-right: 8px; }
+.wd-scope-tag { padding: 2px 7px; border-radius: 6px; background-color: var(--sw-accent-soft); color: var(--sw-accent); font-size: 11px; line-height: 15px; font-weight: 600; margin-right: 7px; flex-shrink: 0; }
+.wd-scope-text { flex: 1; min-width: 0; color: #7a838e; font-size: 12px; line-height: 17px; lines: 1; text-overflow: ellipsis; }
+.wd-refresh-hit { min-height: 26px; padding: 0 4px; justify-content: center; align-items: flex-end; flex-shrink: 0; }
+.wd-refresh-text { color: #54606e; font-size: 12px; line-height: 17px; font-weight: 500; }
+
+.wd-metric-row { flex-direction: row; align-items: flex-end; justify-content: space-between; margin-top: 8px; }
+.wd-amount-wrap { flex: 1; min-width: 0; align-items: flex-end; margin-right: 10px; }
+.wd-currency { color: #161b22; font-size: 16px; line-height: 22px; font-weight: bold; margin-right: 2px; margin-bottom: 2px; flex-shrink: 0; }
+.wd-amount-val { flex: 1; min-width: 0; color: #161b22; font-size: 25px; line-height: 30px; font-weight: bold; lines: 1; text-overflow: ellipsis; }
+.wd-amount-pending { color: var(--sw-warning); font-size: 20px; line-height: 28px; }
+.wd-amount-muted { color: #adb5bf; font-weight: 500; }
+.wd-count-text { color: #54606e; font-size: 13px; line-height: 20px; font-weight: 500; margin-bottom: 2px; flex-shrink: 0; }
+.wd-visit-total { color: #161b22; font-size: 22px; line-height: 28px; font-weight: bold; }
+.wd-visit-note { color: #8c95a0; font-size: 12px; line-height: 18px; margin-bottom: 2px; }
+
+/* 连续白底明细列表（无大卡片，细分隔线） */
+.wd-list-shell { padding-bottom: 28px; }
+.wd-list { background-color: var(--sw-canvas); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eceef1; }
+.wd-row-wrap { background-color: var(--sw-canvas); }
+.wd-row { padding: 10px 14px; }
+.wd-row-pressed { opacity: 0.72; }
+.wd-divider { height: 1px; background-color: #f0f2f5; margin-left: 14px; margin-right: 14px; }
+
+.wd-row-top { flex-direction: row; align-items: flex-start; justify-content: space-between; }
+.wd-row-name { flex: 1; min-width: 0; color: #161b22; font-size: 15px; line-height: 21px; font-weight: 600; margin-right: 12px; }
+.wd-amount-side { flex-direction: row; align-items: center; flex-shrink: 0; }
+.wd-row-money { color: #161b22; font-size: 16px; line-height: 21px; font-weight: bold; }
+.wd-chevron { width: 14px; height: 14px; margin-left: 5px; opacity: 0.42; flex-shrink: 0; }
+
+.wd-row-bottom { flex-direction: row; align-items: flex-start; justify-content: space-between; margin-top: 5px; }
+.wd-meta-col { flex: 1; min-width: 0; margin-right: 10px; }
+.wd-row-number { color: #6d7682; font-size: 12px; line-height: 17px; }
+.wd-row-time { color: #949da8; font-size: 12px; line-height: 17px; margin-top: 2px; }
+.wd-row-time-flat { margin-top: 0; }
+
+.wd-visit-time { color: #7a838e; font-size: 12px; line-height: 17px; margin-top: 5px; }
+.wd-visit-addr { color: #8c95a0; font-size: 12px; line-height: 18px; margin-top: 3px; }
+
+.wd-status { padding: 2px 7px; border-radius: 6px; background-color: #f3f4f6; color: #5b6470; font-size: 11px; line-height: 15px; font-weight: 500; flex-shrink: 0; }
+.wd-status-ok { background-color: #eef6f1; color: var(--sw-success); }
+.wd-status-warn { background-color: #fff5ec; color: var(--sw-warning); }
+.wd-status-err { background-color: var(--sw-error-soft); color: var(--sw-error); }
+
+/* 空态与独立首屏/续页错误态 */
+.wd-state-block { padding: 52px 24px; align-items: center; }
+.wd-state-title { color: #161b22; font-size: 15px; line-height: 21px; font-weight: 600; }
+.wd-state-desc { color: #7a838e; font-size: 13px; line-height: 19px; text-align: center; margin-top: 6px; }
+
+.wd-error-box { margin: 16px 14px 0; padding: 14px; border-radius: 12px; background-color: var(--sw-error-soft); border-width: 1px; border-style: solid; border-color: var(--sw-error-border); align-items: center; }
+.wd-error-text { color: var(--sw-error); font-size: 13px; line-height: 19px; text-align: center; }
+.wd-retry-btn { margin-top: 10px; min-height: 36px; padding: 0 16px; border-radius: 9px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-error-border); justify-content: center; align-items: center; }
+.wd-retry-text { color: var(--sw-error); font-size: 13px; line-height: 18px; font-weight: 600; }
+
+.wd-more-error { padding: 12px 14px; flex-direction: row; align-items: center; justify-content: center; }
+.wd-more-error-text { color: var(--sw-error); font-size: 12px; line-height: 17px; margin-right: 8px; }
+.wd-more-retry-hit { min-height: 28px; padding: 0 8px; justify-content: center; align-items: center; }
+.wd-more-retry-text { color: var(--sw-accent); font-size: 12px; line-height: 17px; font-weight: 600; }
+.wd-loading-more { margin-top: 14px; text-align: center; color: #8c95a0; font-size: 12px; line-height: 18px; }
+.wd-list-end { margin-top: 14px; text-align: center; color: var(--sw-placeholder); font-size: 12px; line-height: 18px; }
 
 /* #ifdef APP-ANDROID */
-.detail-total,
-.detail-name,
-.detail-money { font-family: sans-serif; }
+.wd-scope-tag,
+.wd-currency,
+.wd-amount-val,
+.wd-visit-total,
+.wd-row-name,
+.wd-row-money,
+.wd-state-title,
+.wd-retry-text,
+.wd-more-retry-text { font-family: sans-serif; }
 /* #endif */
 </style>

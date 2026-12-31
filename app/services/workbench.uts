@@ -112,9 +112,34 @@ export function workbenchStatus(code: string): string {
 }
 export function parseWorkbenchRow(value: UTSJSONObject): WorkbenchRow {
   const time = value.getString('occurredAt') ?? ''
+  const name = (value.getString('customerName') ?? '').trim()
   return { id: value.getString('id') ?? '', orderId: value.getString('orderId') ?? '', number: value.getString('number') ?? '',
-    customerName: value.getString('customerName') ?? '未提供客户名称', time: time.length > 0 ? apiVisitTime(time) : '时间待确认',
+    customerName: name.length > 0 ? name : '未提供客户名称', time: time.length > 0 ? apiVisitTime(time) : '时间待确认',
     amount: workbenchMoney(value.getNumber('amount')), status: workbenchStatus(value.getString('status') ?? '') } as WorkbenchRow
+}
+
+// 同一订单可能对应多笔实收。分页以流水 id 判断重复，orderId 只用于跳转。
+export function workbenchOrderPageError(data: UTSJSONObject, begin: number, allowPending: boolean): string {
+  const changed = '明细已变化，请刷新'
+  const count = data.getNumber('total')
+  const amount = data.getNumber('amount')
+  const items = data.getArray<UTSJSONObject>('items')
+  if (count == null || items == null || !Number.isFinite(count!) || count! < 0 || Math.floor(count!) != count!
+    || !Number.isFinite(begin) || begin < 0 || begin % 20 != 0 || begin > count!
+    || items!.length != Math.min(20, count! - begin)) return changed
+  // 工作台结清贡献中存在待核定项时，服务端会暂缓给出合计，仍可查看各行。
+  if (amount == null) {
+    if (!allowPending || data['amount'] != null) return '明细合计不完整，请刷新'
+  } else if (!Number.isFinite(amount!)) return '明细合计不完整，请刷新'
+  const seen: string[] = []
+  for (const item of items!) {
+    const id = (item?.getString('id') ?? '').trim()
+    if (id.length == 0 || seen.includes(id)) return changed
+    const value = item.getNumber('amount')
+    if (value == null || !Number.isFinite(value!)) return '明细金额不完整，请刷新'
+    seen.push(id)
+  }
+  return ''
 }
 
 // 只有 Sales 本人拜访权限的账号使用同一套本人活动汇总与明细，不能把拜访类型送给订单接口。
@@ -124,6 +149,8 @@ export function isWorkbenchVisitKind(kind: string): boolean {
 }
 function activityStatus(item: UTSJSONObject): string {
   const status = item.getString('reviewStatus') ?? ''
+  const reason = item.getString('endReason') ?? ''
+  if (reason == 'PERMISSION_LOST' || reason == 'WORK_DAY_CUTOFF') return '异常结束'
   if (status == 'EFFECTIVE') return '有效'
   if (status == 'INEFFECTIVE') return '无效'
   if (status == 'PENDING_REVIEW') return '待核查'
@@ -147,9 +174,15 @@ export function requestWorkbenchVisits(kind: string, from: string, to: string, b
       fail('拜访明细已变化，请刷新重试'); return
     }
     const rows: WorkbenchVisitRow[] = []
+    const seen: string[] = []
     for (const item of items!) {
       const id = item?.getString('id') ?? ''
-      if (id.length == 0) { fail('拜访明细不完整，请刷新重试'); return }
+      if (id.trim().length == 0 || seen.includes(id) ||
+          (kind == 'effective' && item.getString('reviewStatus') != 'EFFECTIVE') ||
+          (kind == 'first' && item.getString('visitType') != 'FIRST_VISIT')) {
+        fail('拜访明细已变化，请刷新重试'); return
+      }
+      seen.push(id)
       const snapshot = item.getJSON('targetSnapshot')
       const store = (snapshot?.getString('storeName') ?? '').trim()
       const customer = (snapshot?.getString('customerName') ?? '').trim()

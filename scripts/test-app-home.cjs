@@ -388,21 +388,35 @@ test('impossible visit subtotals and fractional counts are errors and never ente
   }
 })
 
+const detailWbSource=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../app/services/workbench.uts'),'utf8'),
+  {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
 function detailFixture(options = {}) {
-  const session=reactive({owner:'one'}), hooks={}, requests=[], navigations=[];
+  const session=reactive({owner:'one',permissions:options.permissions??['sales:visit:own:read','order:payment:read','order:read']})
+  const hooks={}, requests=[], navigations=[], titles=[], messages=[]
   const source=fs.readFileSync(path.join(__dirname,'../app/pages/workbench-details/workbench-details.uvue'),'utf8').split('<script setup lang="uts">')[1].split('</script>')[0];
   const modules={
-    '../../services/session.uts':{requireSession:()=>true,hasPermission:permission=>options.permissions == null || options.permissions.includes(permission)},
+    '../../services/session.uts':{requireSession:()=>!!session.owner,hasPermission:permission=>session.permissions.includes(permission),session},
     '../../services/sales-profile.uts':{requestSalesApi:(url,success,fail)=>requests.push({url,success,fail})},
-    '../../services/visits.uts':{visitToday:()=> '2026-11-11',visitReadKey:()=>session.owner,parseVisitItem:v=>v,visitReview:v=>v},
-    '../../services/workbench.uts':{requestWorkbench:(endpoint,from,to,suffix,success,fail)=>requests.push({endpoint,from,to,suffix,success,fail}),parseWorkbenchRow:v=>v,workbenchMoney:v=>v==null?'—':v.toString()},
+    '../../services/visits.uts':{visitToday:()=>options.today??'2026-11-11',visitReadKey:()=>session.owner?session.owner+':'+session.permissions.join(','):'',apiVisitTime:v=>v.slice(0,16).replace('T',' ')},
     '../../services/commerce.uts':{commerce:{selectedOrderId:''}}
   };
-  const context={exports:{},require:n=>modules[n],ref,computed,watch,onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,uni:{setNavigationBarTitle:()=>{},navigateTo:o=>navigations.push(o.url)}};
-  vm.runInNewContext("Object.defineProperty(Object.prototype, 'getString', {value: function(key) { return this[key] ?? null }})",context);
-  vm.runInNewContext(ts.transpileModule(source+'\nexports.view={rows,total,amount,error};exports.actions={load,more,open};',{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,context);
-  const respond=(index,start,count,total=21)=>requests[index].success({getArray:()=>Array.from({length:count},(_,i)=>({id:String(start+i),orderId:'order-'+(start+i),customerName:'门店',time:'2026-11-11',number:'SO',amount:'10',status:'待回款'})),getNumber:field=>field==='total'?total:210});
-  return {session,hooks,requests,navigations,respond,...context.exports};
+  const wb={exports:{},require:name=>modules['../../services/'+name.slice(2)]??{}};
+  vm.runInNewContext(detailWbSource,wb)
+  modules['../../services/workbench.uts']={...wb.exports,
+    requestWorkbench:(endpoint,from,to,suffix,success,fail)=>requests.push({endpoint,from,to,suffix,success,fail})}
+  const context={exports:{},require:n=>modules[n],ref,computed,watch,nextTick,setTimeout,clearTimeout,
+    onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,
+    uni:{setNavigationBarTitle:o=>titles.push(o.title),navigateTo:o=>navigations.push(o.url),showToast:o=>messages.push(o.title)}};
+  vm.createContext(context);vm.runInContext(jsonGetters,context)
+  const asJson=obj=>vm.runInContext('JSON.parse('+JSON.stringify(JSON.stringify(obj))+')',context)
+  vm.runInContext(ts.transpileModule(source+'\nexports.view={rows,total,amount,error,displayAmount,showCurrencySymbol,hasMore,loadMoreError,loadingMore,canOpenOrder,isVisitMode,totalLabel,periodLabel,stalePage};exports.actions={load,more,open,retryMore,onScrollToLower,refresh};',{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,context);
+  const order=i=>({id:String(i),orderId:'order-'+i,customerName:'门店',occurredAt:'2026-11-11T09:40:00Z',number:'SO'+i,amount:10,status:'UNPAID'})
+  const reply=(index,data)=>requests[index].success(asJson(data))
+  const respond=(index,start,count,total=21)=>reply(index,{items:Array.from({length:count},(_,i)=>order(start+i)),total,amount:total*10})
+  const visit=i=>({id:'v-'+i,targetSnapshot:{storeName:'门店'+i,storeAddress:'门牌'+i,customerName:'旧名称'},
+    checkedInAt:'2026-11-11T09:40:00Z',reviewStatus:'EFFECTIVE',visitType:'FIRST_VISIT'})
+  const respondVisits=(index,items,page=1,total=items.length)=>reply(index,{data:{items,total,page,pageSize:20}})
+  return {session,hooks,requests,navigations,titles,messages,respond,respondVisits,order,visit,reply,asJson,wb:wb.exports,...context.exports};
 }
 test('drilldown pagination keeps server total and navigates with the exact order id', () => {
   const f=detailFixture(); f.hooks.load({kind:'unpaid',from:'2026-10-01',to:'2026-10-31'}); f.hooks.show(); f.respond(0,0,20);
@@ -582,4 +596,170 @@ test('WeCom card drills into the same period, counts additions independently and
   f.wecom[2].resolve({active:'8',added:'0',newly:'1',linked:'2',pending:'6'})
   await new Promise(setImmediate)
   assert.equal(f.view.wecomAdded.value,'0')
+})
+
+test('本人拜访权限走访销服务，三种筛选不查订单、不显示金额或跳转订单',()=>{
+  for(const kind of ['all','first','effective']){
+    const f=detailFixture({permissions:['sales:visit:own:read']})
+    f.hooks.load({kind,from:'2026-01-01',to:'2026-11-11'}); f.hooks.show()
+    assert.equal(f.requests.length,1)
+    assert.match(f.requests[0].url,new RegExp('^/sales/me/activity-visits[?]from=2026-01-01&to=2026-11-11&kind='+kind+'&page=1&pageSize=20$'))
+    const items=Array.from({length:20},(_,i)=>f.visit(i+1))
+    f.respondVisits(0,items,1,21)
+    assert.equal(f.view.rows.value[0].name,'门店1')
+    assert.equal(f.view.rows.value[0].address,'门牌1')
+    assert.equal(f.view.rows.value[0].status,'有效')
+    assert.equal(f.view.showCurrencySymbol.value,false)
+    assert.equal(f.view.amount.value,'')
+    assert.equal(f.view.canOpenOrder.value,false)
+    f.actions.open(f.view.rows.value[0]);assert.equal(f.navigations.length,0)
+    f.actions.onScrollToLower();f.actions.onScrollToLower()
+    assert.equal(f.requests.length,2)
+    assert.match(f.requests[1].url,/page=2&pageSize=20$/)
+    f.respondVisits(1,[f.visit(21)],2,21)
+    assert.equal(f.view.rows.value.length,21)
+    assert.equal(f.view.hasMore.value,false)
+    assert.match(f.view.totalLabel.value,/21\s*次/)
+    f.actions.more();assert.equal(f.requests.length,2)
+  }
+})
+test('拜访快照优先门店，异常结束有标识，缺页或错误筛选不当空数据展示',()=>{
+  const f=detailFixture()
+  f.hooks.load({kind:'all'});f.hooks.show()
+  f.respondVisits(0,[
+    {...f.visit(1),targetSnapshot:{storeName:' ',customerName:'历史名称'},reviewStatus:'PENDING_REVIEW',endReason:'PERMISSION_LOST'},
+    {...f.visit(2),targetSnapshot:null,reviewStatus:'PENDING_REVIEW',endReason:'WORK_DAY_CUTOFF'},
+    {...f.visit(3),reviewStatus:'PENDING_REVIEW'}])
+  assert.deepEqual(Array.from(f.view.rows.value,v=>v.status),['异常结束','异常结束','待核查'])
+  assert.equal(f.view.rows.value[0].name,'历史名称')
+  assert.equal(f.view.rows.value[1].name,'未提供门店名称')
+  for(const [kind,items,page,total] of [
+    ['all',[f.visit(1),f.visit(1)],1,2],['first',[{...f.visit(2),visitType:'REVISIT'}],1,1],
+    ['effective',[{...f.visit(2),reviewStatus:'INEFFECTIVE'}],1,1],['all',[f.visit(1)],2,1],['all',[],1,50]
+  ]){
+    const g=detailFixture()
+    g.hooks.load({kind});g.hooks.show();g.respondVisits(0,items,page,total)
+    assert.equal(g.view.rows.value.length,0)
+    assert.match(g.view.error.value,/变化|异常|刷新/)
+  }
+})
+test('实际到账流水按记录去重，分次到账保留原订单，仅回款权限不跳转订单',()=>{
+  for(const permissions of [['order:payment:read'],['order:payment:read','order:read']]){
+    const f=detailFixture({permissions})
+    f.hooks.load({kind:'receipts'});f.hooks.show()
+    const one={...f.order(1),id:'2138600542514458625',status:'CHECKED',orderId:'2138600542514458623'}
+    const two={...one,id:'2138600542514458626',number:'two'}
+    f.reply(0,{total:2,amount:20,items:[one,two]})
+    assert.deepEqual(Array.from(f.view.rows.value,row=>row.id),[one.id,two.id])
+    assert.equal(f.view.canOpenOrder.value,permissions.includes('order:read'))
+    f.actions.open(f.view.rows.value[1])
+    if(permissions.length===1)assert.equal(f.navigations.length,0)
+    else assert.match(f.navigations[0],/id=2138600542514458623$/)
+  }
+})
+test('业绩待核定仍展示行，无金额与确认为零有区别',()=>{
+  const f=detailFixture({permissions:['order:payment:read']})
+  f.hooks.load({kind:'performance'});f.hooks.show()
+  f.reply(0,{total:1,amount:null,items:[{...f.order(1),status:'PENDING_REVIEW'}]})
+  assert.equal(f.view.displayAmount.value,'待核定')
+  assert.equal(f.view.showCurrencySymbol.value,false)
+  assert.equal(f.view.rows.value[0].status,'待核定')
+  f.actions.load(false);f.respond(1,0,0,0)
+  assert.equal(f.view.displayAmount.value,'0')
+  assert.equal(f.view.showCurrencySymbol.value,true)
+})
+test('明细自动翻页失败仍保留前页，显式重试后末页停止，下钻返回同账号不重载',()=>{
+  const f=detailFixture()
+  f.hooks.load({kind:'orders'});f.hooks.show();f.respond(0,1,20)
+  f.actions.onScrollToLower();f.actions.onScrollToLower()
+  assert.equal(f.requests.length,2)
+  f.requests[1].fail('断网')
+  f.actions.more()
+  assert.equal(f.requests.length,2)
+  assert.equal(f.view.rows.value.length,20)
+  assert.equal(f.view.amount.value,'210')
+  assert.equal(f.view.loadMoreError.value,'断网')
+  f.actions.retryMore();f.actions.retryMore()
+  assert.equal(f.requests.length,3)
+  assert.equal(f.requests[1].suffix,f.requests[2].suffix)
+  f.respond(2,21,1)
+  f.actions.more()
+  f.actions.open(f.view.rows.value[20])
+  f.hooks.hide();f.hooks.show()
+  assert.equal(f.requests.length,3)
+  assert.equal(f.view.rows.value.length,21)
+  assert.equal(f.view.loadMoreError.value,'')
+})
+test('明细禁止无权限、非法日期和未知类型，离开页面和撤销权限后过期响应失效',async()=>{
+  for(const [route,permissions] of [
+    [{kind:'orders'},['order:payment:read']],[{kind:'performance'},['order:read']],[{kind:'all'},['order:read']],
+    [{kind:'sideways'},undefined],[{kind:'orders',from:'2025-12-31'},undefined],
+    [{kind:'first',to:'2026-11-12'},undefined],[{kind:'unpaid',from:'2026-02-29'},undefined]
+  ]){
+    const f=detailFixture({permissions});f.hooks.load(route);f.hooks.show()
+    assert.equal(f.requests.length,0);assert.ok(f.view.error.value)
+  }
+  const f=detailFixture();f.hooks.load({kind:'unpaid'});f.hooks.show();f.hooks.hide()
+  f.respond(0,1,20)
+  assert.equal(f.view.rows.value.length,0)
+  f.hooks.show();f.respond(1,1,20);f.actions.more()
+  f.session.permissions=[];await nextTick()
+  f.respond(2,21,1)
+  assert.equal(f.view.rows.value.length,0);assert.equal(f.view.amount.value,'')
+  assert.equal(f.requests.length,3)
+})
+
+test('订单页校验行数、汇总和流水标识，留空业绩合计只能用于待核定',()=>{
+  const f=detailFixture(),one=f.order(1),two=f.order(2)
+  const good={items:[one,two],total:2,amount:20}
+  const validate=(payload,begin=0,pending=false)=>f.wb.workbenchOrderPageError(f.asJson(payload),begin,pending)
+  assert.equal(validate(good),'')
+  assert.equal(validate({...good,total:22},20),'')
+  assert.equal(validate({items:[],total:0,amount:0}),'')
+  assert.equal(validate({...good,amount:null},0,true),'')
+  assert.equal(validate({...good,items:[one,{...two,orderId:one.orderId}]}),'')
+  for(const payload of [{...good,total:1.5},{...good,total:-1},{...good,total:3},{...good,items:[one,one]},
+    {...good,items:[one,{...two,id:''}]},{...good,items:[one,null]},{...good,items:[one,{...two,amount:null}]},
+    {...good,amount:null},{...good,amount:'0'},{total:2,amount:0,items:[]}]){
+    assert.match(validate(payload),/刷新/)
+  }
+  assert.match(validate({...good,amount:'待核定'},0,true),/刷新/)
+  assert.match(validate(good,3),/刷新/)
+})
+test('首页拜访服务不放行越界时间和异常分页偏移',()=>{
+  const f=detailFixture(),failures=[]
+  const load=(kind,from,to,begin)=>f.wb.requestWorkbenchVisits(kind,from,to,begin,()=>assert.fail(),v=>failures.push(v))
+  const today='2026-11-11'
+  for(const begin of [-1,0.1,1,19,21,NaN,Infinity])load('all',today,today,begin)
+  load('orders',today,today,0);load('first','2025-12-31',today,0);load('effective',today,'2026-11-12',0)
+  assert.equal(f.requests.length,0);assert.equal(failures.length,10)
+})
+
+test('订单与拜访续页发现重复行、数量或金额变化，保留首屏并提示从头刷新',()=>{
+  for(const drift of ['duplicate','count','amount','visit']){
+    const f=detailFixture();f.hooks.load({kind:drift==='visit'?'first':'orders'});f.hooks.show()
+    if(drift==='visit')f.respondVisits(0,Array.from({length:20},(_,i)=>f.visit(i)),1,21)
+    else f.respond(0,1,20)
+    f.actions.more()
+    if(drift==='visit')f.respondVisits(1,[f.visit(1)],2,21)
+    else if(drift==='duplicate')f.respond(1,19,1)
+    else if(drift==='count')f.respond(1,21,2,22)
+    else f.reply(1,{total:21,amount:220,items:[f.order(21)]})
+    assert.equal(f.view.rows.value.length,20)
+    assert.equal(f.view.stalePage.value,true)
+    assert.match(f.view.loadMoreError.value,/刷新/)
+    f.actions.more();f.actions.retryMore();assert.equal(f.requests.length,2)
+    f.actions.refresh();assert.equal(f.requests.length,3)
+    assert.equal(f.view.stalePage.value,false)
+    assert.equal(f.view.rows.value.length,0)
+  }
+})
+test('客户订单只接受业务编号，隐藏时不再续页',()=>{
+  const f=detailFixture();f.hooks.load({customerKey:'C2138600542514458625',name:'客户'});f.hooks.show()
+  assert.equal(f.requests[0].endpoint,'customer-orders')
+  assert.match(f.requests[0].suffix,/customerKey=C2138600542514458625/)
+  f.respond(0,1,20);f.hooks.hide();f.actions.more();assert.equal(f.requests.length,1)
+  for(const customerKey of ['C001','bad','S1&size=10']){
+    const g=detailFixture();g.hooks.load({customerKey});g.hooks.show();assert.equal(g.requests.length,0)
+  }
 })
