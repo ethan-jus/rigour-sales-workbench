@@ -1,0 +1,1750 @@
+<template>
+  <view class="wsl-root">
+    <!-- 无第二排自定义返回栏，统一使用页面原生导航栏与 onBackPress 分层返回 -->
+
+    <!-- 选店模式的固定筛选头 -->
+    <view v-if="mode == 'link' && step == 'stores'" class="wsl-store-header">
+      <view class="wsl-target-strip">
+        <text class="wsl-target-name" :lines="1">关联对象：{{ displayPersonTitle }}</text>
+        <text class="wsl-target-hint" :lines="1">不改归属</text>
+      </view>
+      <view class="wsl-search-bar">
+        <work-image class="wsl-search-icon" src="/static/customers/search.svg" mode="aspectFit" />
+        <input
+          v-model="storeKeyword"
+          class="wsl-search-input"
+          placeholder="搜索门店名称或地址"
+          placeholder-class="wsl-placeholder"
+          confirm-type="search"
+          :maxlength="64"
+          @confirm="submitStoreSearch"
+        />
+        <view v-if="storeKeyword.length > 0 || appliedStoreKeyword.length > 0" class="wsl-clear-btn" hover-class="c-pressed" aria-role="button" @click="clearStoreSearch">
+          <text class="wsl-clear-text">清空</text>
+        </view>
+        <view class="wsl-search-btn" hover-class="c-pressed" aria-role="button" @click="submitStoreSearch">
+          <text class="wsl-search-btn-text">搜索</text>
+        </view>
+      </view>
+      <view class="wsl-area-row">
+        <view
+          :class="provinceCode.length > 0 ? 'wsl-area-chip wsl-area-chip-active' : 'wsl-area-chip'"
+          hover-class="c-pressed"
+          aria-role="button"
+          @click="openAreaSheet(0)"
+        >
+          <text :class="provinceCode.length > 0 ? 'wsl-area-chip-text wsl-area-chip-text-active' : 'wsl-area-chip-text'" :lines="1">{{ provinceLabel }}</text>
+        </view>
+        <view
+          v-if="showCitySelector"
+          :class="cityCode.length > 0 ? 'wsl-area-chip wsl-area-chip-gap wsl-area-chip-active' : 'wsl-area-chip wsl-area-chip-gap'"
+          hover-class="c-pressed"
+          aria-role="button"
+          @click="openAreaSheet(1)"
+        >
+          <text :class="cityCode.length > 0 ? 'wsl-area-chip-text wsl-area-chip-text-active' : 'wsl-area-chip-text'" :lines="1">{{ cityLabel }}</text>
+        </view>
+        <view
+          v-if="showCountySelector"
+          :class="countyCode.length > 0 ? 'wsl-area-chip wsl-area-chip-gap wsl-area-chip-active' : 'wsl-area-chip wsl-area-chip-gap'"
+          hover-class="c-pressed"
+          aria-role="button"
+          @click="openAreaSheet(2)"
+        >
+          <text :class="countyCode.length > 0 ? 'wsl-area-chip-text wsl-area-chip-text-active' : 'wsl-area-chip-text'" :lines="1">{{ countyLabel }}</text>
+        </view>
+        <view
+          v-if="hasAreaFilter"
+          class="wsl-area-reset"
+          hover-class="c-pressed"
+          aria-role="button"
+          @click="clearAreaFilter"
+        >
+          <text class="wsl-area-reset-text">清空地区</text>
+        </view>
+      </view>
+      <view v-if="areaError.length > 0" class="wsl-inline-warn">
+        <text class="wsl-inline-warn-text">地区暂不可用：{{ areaError }}</text>
+        <view class="wsl-inline-retry" hover-class="c-pressed" aria-role="button" @click="loadAreas">
+          <text class="wsl-inline-retry-text">重试</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 我的申请 / 待我审核列表轻巧刷新工具条（按人查看时展示该联系人轻提示） -->
+    <view v-if="mode == 'mine' || (mode == 'review' && reviewTarget == null)" class="wsl-req-toolbar">
+      <text class="wsl-req-toolbar-note" :lines="1">{{ reqToolbarNote }}</text>
+      <view class="wsl-refresh-hit" hover-class="c-pressed" aria-role="button" @click="refreshRequests">
+        <text class="wsl-refresh-text">{{ reqLoading ? '刷新中' : '刷新' }}</text>
+      </view>
+    </view>
+
+    <!-- 主内容滚动区：触底提前 160px 自动翻页，无常驻“加载更多”按钮 -->
+    <scroll-view
+      class="sw-grow wsl-scroll"
+      direction="vertical"
+      :lower-threshold="160"
+      @scrolltolower="onPanelScrollToLower"
+    >
+      <!-- ==================== 模式 A1：连续白底门店选择列表 ==================== -->
+      <view v-if="mode == 'link' && step == 'stores'" class="wsl-list-shell">
+        <view v-if="storeError.length > 0" class="wsl-strip wsl-strip-err">
+          <text class="wsl-strip-err-text">{{ storeError }}</text>
+          <view class="wsl-strip-hit" hover-class="c-pressed" aria-role="button" @click="retryStores">
+            <text class="wsl-strip-err-btn">{{ storeLoading ? '重试中' : '重试' }}</text>
+          </view>
+        </view>
+
+        <view v-if="storeLoading && stores.length == 0" class="wsl-empty-block">
+          <text class="wsl-empty-desc">正在加载可选门店…</text>
+        </view>
+
+        <view v-else-if="!storeLoading && storeError.length == 0 && stores.length == 0" class="wsl-empty-block">
+          <text class="wsl-empty-title">暂无匹配门店</text>
+          <text class="wsl-empty-desc">{{ hasStoreQuery ? '请调整关键词或省市区后重试' : '当前账号暂无有权查看的门店' }}</text>
+          <view v-if="hasStoreQuery" class="wsl-empty-btn" hover-class="c-pressed" aria-role="button" @click="clearAllStoreFilters">
+            <text class="wsl-empty-btn-text">清空全部筛选</text>
+          </view>
+        </view>
+
+        <view v-if="stores.length > 0" class="wsl-plain-list">
+          <view
+            v-for="(store, sIdx) in stores"
+            :key="store.id"
+            :class="sIdx < stores.length - 1 ? 'wsl-store-row wsl-store-row-sep' : 'wsl-store-row'"
+            hover-class="c-pressed"
+            aria-role="button"
+            @click="pickStore(store)"
+          >
+            <view class="wsl-store-head">
+              <text class="wsl-store-name">{{ store.name }}</text>
+              <view class="wsl-store-tags">
+                <text v-if="storePoolLabel(store).length > 0" :class="store.pool == 'PRIVATE' ? 'wsl-tag wsl-tag-private' : 'wsl-tag'">{{ storePoolLabel(store) }}</text>
+                <text v-if="store.businessStatus == 'CLOSED'" class="wsl-tag wsl-tag-ended">停业</text>
+              </view>
+            </view>
+            <text class="wsl-store-address">{{ storeDisplayAddress(store) }}</text>
+          </view>
+        </view>
+
+        <view v-if="storeMoreError.length > 0" class="wsl-more-error">
+          <text class="wsl-more-error-text">{{ storeMoreError }}</text>
+          <view class="wsl-strip-hit" hover-class="c-pressed" aria-role="button" @click="retryMoreStores">
+            <text class="wsl-strip-err-btn">{{ storeLoadingMore ? '加载中' : '重试' }}</text>
+          </view>
+        </view>
+
+        <text v-else-if="storeLoadingMore" class="wsl-loading-more">正在加载更多门店…</text>
+
+        <text v-else-if="storeLoaded && storeCursor.length == 0 && stores.length > 0 && storeError.length == 0" class="wsl-list-end">共 {{ storeTotal }} 家可选门店</text>
+      </view>
+
+      <!-- ==================== 其他表单与申请/审核视图 ==================== -->
+      <view v-else class="c-content wsl-content">
+        <!-- 步骤 A2：预览核实与提交 -->
+        <template v-if="mode == 'link'">
+          <view v-if="previewLoading" class="wsl-empty-block">
+            <text class="wsl-empty-title">正在核验门店关联条件…</text>
+            <text class="wsl-empty-desc">{{ pickedStore?.name ?? '' }}</text>
+          </view>
+
+          <view v-else-if="previewError.length > 0" class="wsl-section">
+            <view class="wsl-inline-err">
+              <text class="wsl-inline-err-text">{{ previewError }}</text>
+              <view class="wsl-strip-hit" hover-class="c-pressed" aria-role="button" @click="retryPreview">
+                <text class="wsl-strip-err-btn">重试</text>
+              </view>
+            </view>
+            <view class="wsl-action-row">
+              <view class="wsl-btn wsl-btn-secondary" hover-class="c-pressed" aria-role="button" @click="backToStores">
+                <text class="wsl-btn-secondary-text">重新选择门店</text>
+              </view>
+            </view>
+          </view>
+
+          <template v-else-if="preview != null">
+            <view class="wsl-section">
+              <view class="sw-between wsl-sec-head">
+                <text class="wsl-sec-title">核对对象</text>
+                <text :class="previewModeBadgeClass">{{ previewModeLabel }}</text>
+              </view>
+              <view class="wsl-kv-row">
+                <text class="wsl-kv-key">企微昵称</text>
+                <text class="wsl-kv-val">{{ preview!.nickname }}</text>
+              </view>
+              <view class="wsl-kv-row">
+                <text class="wsl-kv-key">目标门店</text>
+                <text class="wsl-kv-val wsl-kv-bold">{{ preview!.storeName }}</text>
+              </view>
+              <view class="wsl-kv-row">
+                <text class="wsl-kv-key">门店地址</text>
+                <text class="wsl-kv-val">{{ preview!.address.length > 0 ? preview!.address : '暂无详细地址' }}</text>
+              </view>
+            </view>
+
+            <!-- 只读态：LINKED / PENDING -->
+            <view v-if="preview!.mode == 'LINKED' || preview!.mode == 'PENDING'" class="wsl-section">
+              <text :class="preview!.mode == 'LINKED' ? 'wsl-readonly-title wsl-readonly-ok' : 'wsl-readonly-title wsl-readonly-warn'">
+                {{ preview!.mode == 'LINKED' ? '该企微联系人已关联此门店' : '该门店已有待审核关联申请' }}
+              </text>
+              <text class="wsl-readonly-desc">
+                {{ preview!.mode == 'LINKED' ? '无需重复关联，可返回选择其他门店。' : '请等待审核处理，或在「我的申请」中查看进度。' }}
+              </text>
+              <view class="wsl-action-row">
+                <view class="wsl-btn wsl-btn-secondary" hover-class="c-pressed" aria-role="button" @click="backToStores">
+                  <text class="wsl-btn-secondary-text">换一家门店</text>
+                </view>
+                <view class="wsl-btn wsl-btn-primary wsl-btn-gap" hover-class="c-pressed" aria-role="button" @click="emitClose">
+                  <text class="wsl-btn-primary-text">返回列表</text>
+                </view>
+              </view>
+            </view>
+
+            <!-- 可提交态：DIRECT / REVIEW -->
+            <template v-else>
+              <view v-if="preview!.mode == 'REVIEW'" class="wsl-hint-bar wsl-hint-warn">
+                <text class="wsl-hint-warn-text">非本人负责门店，提交后等待审核通过生效，不改变门店归属。</text>
+              </view>
+              <view v-if="preview!.knownPerson" class="wsl-hint-bar wsl-hint-blue">
+                <text class="wsl-hint-blue-text">该企微联系人已有已确认人员档案，本次将复用已有本人，不会新建联系人。</text>
+              </view>
+
+              <!-- DIRECT 且非 knownPerson 且店内存在已有联系人：选择复用或明确新建 -->
+              <view v-if="preview!.mode == 'DIRECT' && !preview!.knownPerson && preview!.contacts.length > 0" class="wsl-section">
+                <text class="wsl-sec-title">选择关联方式</text>
+                <text class="wsl-sec-sub">可复用本店已有联系人，或明确新建联系人</text>
+                <view
+                  v-for="opt in preview!.contacts"
+                  :key="opt.id"
+                  :class="directChoice == 'REUSE' && pickedOption?.id == opt.id ? 'wsl-opt-row wsl-opt-row-active' : 'wsl-opt-row'"
+                  hover-class="c-pressed"
+                  aria-role="button"
+                  @click="selectDirectOption(opt)"
+                >
+                  <view class="wsl-opt-copy">
+                    <text :class="directChoice == 'REUSE' && pickedOption?.id == opt.id ? 'wsl-opt-name wsl-opt-name-active' : 'wsl-opt-name'">
+                      {{ opt.name.length > 0 ? opt.name : '未命名联系人' }}
+                    </text>
+                    <text class="wsl-opt-role">{{ opt.role.length > 0 ? opt.role : '未填写角色' }}</text>
+                  </view>
+                  <text :class="directChoice == 'REUSE' && pickedOption?.id == opt.id ? 'wsl-opt-mark wsl-opt-mark-active' : 'wsl-opt-mark'">
+                    {{ directChoice == 'REUSE' && pickedOption?.id == opt.id ? '已选复用' : '复用' }}
+                  </text>
+                </view>
+                <view
+                  :class="directChoice == 'CREATE' ? 'wsl-opt-row wsl-opt-row-active' : 'wsl-opt-row'"
+                  hover-class="c-pressed"
+                  aria-role="button"
+                  @click="selectDirectCreate"
+                >
+                  <view class="wsl-opt-copy">
+                    <text :class="directChoice == 'CREATE' ? 'wsl-opt-name wsl-opt-name-active' : 'wsl-opt-name'">新建本店联系人</text>
+                    <text class="wsl-opt-role">手工填写核实后的姓名、角色与依据</text>
+                  </view>
+                  <text :class="directChoice == 'CREATE' ? 'wsl-opt-mark wsl-opt-mark-active' : 'wsl-opt-mark'">
+                    {{ directChoice == 'CREATE' ? '已选新建' : '新建' }}
+                  </text>
+                </view>
+              </view>
+
+              <view class="wsl-section">
+                <text class="wsl-sec-title">手工核实信息</text>
+                <text class="wsl-sec-sub">{{ preview!.knownPerson ? '将复用已有本人，请核实本店姓名、角色与依据' : '请按实际核实填写，不按企微昵称自动绑定' }}</text>
+
+                <view v-if="preview!.mode == 'DIRECT' && directChoice == 'REUSE' && pickedOption != null" class="wsl-reuse-box">
+                  <text class="wsl-reuse-line">复用联系人：{{ pickedOption!.name }}{{ pickedOption!.role.length > 0 ? ' · ' + pickedOption!.role : '' }}</text>
+                </view>
+
+                <view v-if="needNameInput" class="wsl-field-group">
+                  <view class="sw-between">
+                    <text class="wsl-field-label">联系人姓名 *</text>
+                    <text class="wsl-counter">{{ formName.trim().length }}/100</text>
+                  </view>
+                  <input
+                    v-model="formName"
+                    class="wsl-input"
+                    placeholder="请手工输入核实后的姓名或称呼"
+                    placeholder-class="wsl-placeholder"
+                    :maxlength="100"
+                    :disabled="submitting"
+                  />
+                </view>
+
+                <view v-if="needRoleInput" class="wsl-field-group">
+                  <view class="sw-between">
+                    <text class="wsl-field-label">本店角色 *</text>
+                    <text class="wsl-counter">{{ formRole.trim().length }}/50</text>
+                  </view>
+                  <input
+                    v-model="formRole"
+                    class="wsl-input"
+                    placeholder="如：老板、店长、采购"
+                    placeholder-class="wsl-placeholder"
+                    :maxlength="50"
+                    :disabled="submitting"
+                  />
+                </view>
+
+                <view class="wsl-field-group">
+                  <view class="sw-between">
+                    <text class="wsl-field-label">核实依据 *</text>
+                    <text class="wsl-counter">{{ formReason.trim().length }}/500</text>
+                  </view>
+                  <textarea
+                    v-model="formReason"
+                    class="wsl-textarea"
+                    placeholder="请填写核实依据，如到店确认、名片、订货记录等"
+                    placeholder-class="wsl-placeholder"
+                    :maxlength="500"
+                    :disabled="submitting"
+                  />
+                </view>
+
+                <view v-if="submitError.length > 0" class="wsl-inline-err wsl-err-gap">
+                  <text class="wsl-inline-err-text">{{ submitError }}</text>
+                </view>
+
+                <view class="wsl-action-row">
+                  <view class="wsl-btn wsl-btn-secondary" hover-class="c-pressed" aria-role="button" @click="backToStores">
+                    <text class="wsl-btn-secondary-text">换门店</text>
+                  </view>
+                  <view
+                    :class="submitting || confirming ? 'wsl-btn wsl-btn-primary wsl-btn-gap wsl-btn-disabled' : 'wsl-btn wsl-btn-primary wsl-btn-gap'"
+                    hover-class="c-pressed"
+                    aria-role="button"
+                    @click="submitLink"
+                  >
+                    <text class="wsl-btn-primary-text">{{ submitting ? '提交中…' : (preview!.mode == 'DIRECT' ? '确认直接关联' : '确认提交审核') }}</text>
+                  </view>
+                </view>
+              </view>
+            </template>
+          </template>
+        </template>
+
+        <!-- ==================== 模式 B：我的申请 / 模式 C1：待我审核列表 ==================== -->
+        <template v-else-if="mode == 'mine' || (mode == 'review' && reviewTarget == null)">
+          <view v-if="mode == 'review' && !fresh" class="wsl-hint-bar wsl-hint-warn wsl-hint-top">
+            <text class="wsl-hint-warn-text">企微同步已过期，当前仅支持查看或驳回，暂不可通过；刷新企微同步后可通过。</text>
+          </view>
+
+          <view v-if="reqError.length > 0" class="wsl-inline-err wsl-err-top">
+            <text class="wsl-inline-err-text">{{ reqError }}</text>
+            <view class="wsl-strip-hit" hover-class="c-pressed" aria-role="button" @click="refreshRequests">
+              <text class="wsl-strip-err-btn">{{ reqLoading ? '重试中' : '重试' }}</text>
+            </view>
+          </view>
+
+          <view v-if="reqLoading && reqItems.length == 0" class="wsl-empty-block">
+            <text class="wsl-empty-desc">{{ mode == 'review' ? '正在加载待审核申请…' : '正在加载我的申请…' }}</text>
+          </view>
+
+          <view v-else-if="!reqLoading && reqError.length == 0 && reqItems.length == 0" class="wsl-empty-block">
+            <text class="wsl-empty-title">{{ reqEmptyTitle }}</text>
+            <text class="wsl-empty-desc">{{ reqEmptyDesc }}</text>
+          </view>
+
+          <view v-for="item in reqItems" :key="item.id" class="wsl-section">
+            <view class="wsl-req-head">
+              <text class="wsl-req-nick" :lines="1">{{ item.nickname.length > 0 ? item.nickname : '—' }}</text>
+              <text :class="requestStateClass(item.state)">{{ requestStateLabel(item.state) }}</text>
+            </view>
+            <view class="wsl-req-store">
+              <text class="wsl-req-store-name">{{ item.storeName }}</text>
+              <text class="wsl-req-store-addr">{{ item.address.length > 0 ? item.address : '暂无详细地址' }}</text>
+            </view>
+            <view class="wsl-kv-row">
+              <text class="wsl-kv-key">联系人</text>
+              <text class="wsl-kv-val">{{ item.name }}{{ item.role.length > 0 ? ' · ' + item.role : '' }}</text>
+            </view>
+            <view v-if="item.reason.length > 0" class="wsl-kv-row">
+              <text class="wsl-kv-key">核实依据</text>
+              <text class="wsl-kv-val">{{ item.reason }}</text>
+            </view>
+            <view v-if="item.submittedAt.length > 0" class="wsl-kv-row">
+              <text class="wsl-kv-key">提交时间</text>
+              <text class="wsl-kv-val">{{ formatBeijingTime(item.submittedAt) }}</text>
+            </view>
+            <view v-if="item.decisionReason.length > 0" :class="item.state == 'REJECTED' ? 'wsl-decision-box wsl-decision-box-err' : 'wsl-decision-box'">
+              <text :class="item.state == 'REJECTED' ? 'wsl-decision-text wsl-decision-text-err' : 'wsl-decision-text'">审核说明：{{ item.decisionReason }}</text>
+            </view>
+
+            <view v-if="mode == 'mine' && item.state == 'PENDING' && canSubmit" class="wsl-req-actions">
+              <view
+                :class="cancellingId.length > 0 || confirming ? 'wsl-mini-btn wsl-mini-danger wsl-btn-disabled' : 'wsl-mini-btn wsl-mini-danger'"
+                hover-class="c-pressed"
+                aria-role="button"
+                @click="cancelRequest(item)"
+              >
+                <text class="wsl-mini-danger-text">{{ cancellingId == item.id ? '撤回中…' : '撤回申请' }}</text>
+              </view>
+            </view>
+
+            <view v-if="mode == 'review' && item.state == 'PENDING' && canReview" class="wsl-req-actions">
+              <view
+                class="wsl-mini-btn wsl-mini-primary"
+                hover-class="c-pressed"
+                aria-role="button"
+                @click="openReviewDetail(item)"
+              >
+                <text class="wsl-mini-primary-text">审核</text>
+              </view>
+            </view>
+          </view>
+
+          <view v-if="reqMoreError.length > 0" class="wsl-more-error">
+            <text class="wsl-more-error-text">{{ reqMoreError }}</text>
+            <view class="wsl-strip-hit" hover-class="c-pressed" aria-role="button" @click="retryMoreRequests">
+              <text class="wsl-strip-err-btn">{{ reqLoadingMore ? '加载中' : '重试' }}</text>
+            </view>
+          </view>
+
+          <text v-else-if="reqLoadingMore" class="wsl-loading-more">正在加载更多…</text>
+
+          <text v-else-if="reqLoaded && reqCursor.length == 0 && reqItems.length > 0 && reqError.length == 0" class="wsl-list-end">共 {{ reqItems.length }} 条记录</text>
+        </template>
+
+        <!-- ==================== 模式 C2：独立审核页内态 ==================== -->
+        <template v-else-if="mode == 'review' && reviewTarget != null">
+          <view v-if="!fresh" class="wsl-hint-bar wsl-hint-warn wsl-hint-top">
+            <text class="wsl-hint-warn-text">企微同步已过期，暂不可通过；可填写理由驳回，或返回刷新后再通过。</text>
+          </view>
+
+          <view class="wsl-section">
+            <view class="sw-between wsl-sec-head">
+              <text class="wsl-sec-title">申请核对</text>
+              <text :class="requestStateClass(reviewTarget!.state)">{{ requestStateLabel(reviewTarget!.state) }}</text>
+            </view>
+            <view class="wsl-kv-row">
+              <text class="wsl-kv-key">企微昵称</text>
+              <text class="wsl-kv-val">{{ reviewDisplayNickname }}</text>
+            </view>
+            <view class="wsl-kv-row">
+              <text class="wsl-kv-key">目标门店</text>
+              <text class="wsl-kv-val wsl-kv-bold">{{ reviewDisplayStoreName }}</text>
+            </view>
+            <view class="wsl-kv-row">
+              <text class="wsl-kv-key">门店地址</text>
+              <text class="wsl-kv-val">{{ reviewDisplayAddress }}</text>
+            </view>
+            <view class="wsl-kv-row">
+              <text class="wsl-kv-key">联系人</text>
+              <text class="wsl-kv-val">{{ reviewTarget!.name }}{{ reviewTarget!.role.length > 0 ? ' · ' + reviewTarget!.role : '' }}</text>
+            </view>
+            <view v-if="reviewTarget!.reason.length > 0" class="wsl-kv-row">
+              <text class="wsl-kv-key">核实依据</text>
+              <text class="wsl-kv-val">{{ reviewTarget!.reason }}</text>
+            </view>
+            <view v-if="reviewTarget!.submittedAt.length > 0" class="wsl-kv-row">
+              <text class="wsl-kv-key">提交时间</text>
+              <text class="wsl-kv-val">{{ formatBeijingTime(reviewTarget!.submittedAt) }}</text>
+            </view>
+            <text class="wsl-sec-sub wsl-sub-gap">通过仅建立企微联系人与门店关联，不改变门店归属。</text>
+          </view>
+
+          <view v-if="reviewPreviewLoading" class="wsl-section">
+            <text class="wsl-empty-desc">正在读取最新核验快照…</text>
+          </view>
+
+          <view v-else-if="reviewPreviewError.length > 0" class="wsl-section">
+            <view class="wsl-inline-err">
+              <text class="wsl-inline-err-text">{{ reviewPreviewError }}</text>
+              <view class="wsl-strip-hit" hover-class="c-pressed" aria-role="button" @click="retryReviewPreview">
+                <text class="wsl-strip-err-btn">重试</text>
+              </view>
+            </view>
+            <text class="wsl-sec-sub wsl-sub-gap">未拿到核验快照时不可点「通过」，但可直接填写审核理由后「驳回」。</text>
+          </view>
+
+          <template v-else-if="reviewPreview != null">
+            <view v-if="reviewPreview!.knownPerson" class="wsl-hint-bar wsl-hint-blue">
+              <text class="wsl-hint-blue-text">该企微联系人已有已确认人员档案，审核通过将复用已有本人，不会新建联系人。</text>
+            </view>
+            <view v-if="reviewPreview!.mode == 'LINKED'" class="wsl-hint-bar wsl-hint-warn">
+              <text class="wsl-hint-warn-text">该企微联系人目前已关联此门店，不可重复通过；如需关闭申请请填写理由后驳回。</text>
+            </view>
+
+            <view v-if="!reviewPreview!.knownPerson && reviewPreview!.mode != 'LINKED' && reviewPreview!.contacts.length > 0" class="wsl-section">
+              <text class="wsl-sec-title">关联到本店已有联系人（可选）</text>
+              <text class="wsl-sec-sub">不选则按申请资料新建联系人，选中则复用对应已有联系人</text>
+              <view
+                :class="reviewChoice == null ? 'wsl-opt-row wsl-opt-row-active' : 'wsl-opt-row'"
+                hover-class="c-pressed"
+                aria-role="button"
+                @click="pickReviewOption(null)"
+              >
+                <view class="wsl-opt-copy">
+                  <text :class="reviewChoice == null ? 'wsl-opt-name wsl-opt-name-active' : 'wsl-opt-name'">按申请资料新建联系人</text>
+                  <text class="wsl-opt-role">{{ reviewTarget!.name }}{{ reviewTarget!.role.length > 0 ? ' · ' + reviewTarget!.role : '' }}</text>
+                </view>
+                <text :class="reviewChoice == null ? 'wsl-opt-mark wsl-opt-mark-active' : 'wsl-opt-mark'">
+                  {{ reviewChoice == null ? '当前' : '选择' }}
+                </text>
+              </view>
+              <view
+                v-for="opt in reviewPreview!.contacts"
+                :key="opt.id"
+                :class="reviewChoice?.id == opt.id ? 'wsl-opt-row wsl-opt-row-active' : 'wsl-opt-row'"
+                hover-class="c-pressed"
+                aria-role="button"
+                @click="pickReviewOption(opt)"
+              >
+                <view class="wsl-opt-copy">
+                  <text :class="reviewChoice?.id == opt.id ? 'wsl-opt-name wsl-opt-name-active' : 'wsl-opt-name'">
+                    {{ opt.name.length > 0 ? opt.name : '未命名联系人' }}
+                  </text>
+                  <text class="wsl-opt-role">{{ opt.role.length > 0 ? opt.role : '未填写角色' }}</text>
+                </view>
+                <text :class="reviewChoice?.id == opt.id ? 'wsl-opt-mark wsl-opt-mark-active' : 'wsl-opt-mark'">
+                  {{ reviewChoice?.id == opt.id ? '已选复用' : '复用' }}
+                </text>
+              </view>
+            </view>
+          </template>
+
+          <view class="wsl-section">
+            <view class="sw-between">
+              <text class="wsl-field-label">审核理由（通过 / 驳回均必填）*</text>
+              <text class="wsl-counter">{{ decisionReason.trim().length }}/500</text>
+            </view>
+            <textarea
+              v-model="decisionReason"
+              class="wsl-textarea"
+              placeholder="请填写本次审核通过或驳回的理由"
+              placeholder-class="wsl-placeholder"
+              :maxlength="500"
+              :disabled="deciding"
+            />
+
+            <view v-if="decisionError.length > 0" class="wsl-inline-err wsl-err-gap">
+              <text class="wsl-inline-err-text">{{ decisionError }}</text>
+            </view>
+
+            <view class="wsl-action-row">
+              <view
+                :class="deciding || confirming ? 'wsl-btn wsl-btn-danger wsl-btn-disabled' : 'wsl-btn wsl-btn-danger'"
+                hover-class="c-pressed"
+                aria-role="button"
+                @click="submitDecision(false)"
+              >
+                <text class="wsl-btn-danger-text">{{ deciding ? '处理中…' : '驳回申请' }}</text>
+              </view>
+              <view
+                :class="canApproveNow && !deciding && !confirming ? 'wsl-btn wsl-btn-primary wsl-btn-gap' : 'wsl-btn wsl-btn-primary wsl-btn-gap wsl-btn-disabled'"
+                hover-class="c-pressed"
+                aria-role="button"
+                @click="submitDecision(true)"
+              >
+                <text class="wsl-btn-primary-text">{{ deciding ? '处理中…' : '通过关联' }}</text>
+              </view>
+            </view>
+          </view>
+        </template>
+      </view>
+    </scroll-view>
+
+    <!-- 省市区级联底部抽屉 -->
+    <view v-if="areaSheetOpen" class="c-area-overlay">
+      <view class="c-area-scrim" @click="closeAreaSheet" />
+      <view class="c-area-sheet">
+        <view class="c-area-header">
+          <text class="c-heading">{{ areaSheetTitle }}</text>
+          <view class="wsl-sheet-close" hover-class="c-pressed" aria-role="button" @click="closeAreaSheet">
+            <text class="wsl-sheet-close-text">关闭</text>
+          </view>
+        </view>
+        <view class="c-tabs">
+          <view class="c-tab" @click="areaSheetStep = 0">
+            <text :class="areaSheetStep == 0 ? 'c-tab-text c-tab-active' : 'c-tab-text'">省份</text>
+            <view v-if="areaSheetStep == 0" class="c-tab-line" />
+          </view>
+          <view v-if="showCitySelector" class="c-tab" @click="areaSheetStep = 1">
+            <text :class="areaSheetStep == 1 ? 'c-tab-text c-tab-active' : 'c-tab-text'">城市</text>
+            <view v-if="areaSheetStep == 1" class="c-tab-line" />
+          </view>
+          <view v-if="showCountySelector" class="c-tab" @click="areaSheetStep = 2">
+            <text :class="areaSheetStep == 2 ? 'c-tab-text c-tab-active' : 'c-tab-text'">区县</text>
+            <view v-if="areaSheetStep == 2" class="c-tab-line" />
+          </view>
+        </view>
+
+        <text v-if="areaLoading" class="c-muted c-section">正在加载地区列表…</text>
+        <view v-else-if="areaError.length > 0" class="wsl-inline-err wsl-err-gap">
+          <text class="wsl-inline-err-text">{{ areaError }}</text>
+          <view class="wsl-strip-hit" hover-class="c-pressed" aria-role="button" @click="loadAreas">
+            <text class="wsl-strip-err-btn">重试</text>
+          </view>
+        </view>
+        <scroll-view v-else :key="areaSheetStep" class="sw-grow" direction="vertical">
+          <view class="c-area-option" hover-class="c-pressed" @click="clearCurrentAreaStep">
+            <text class="c-text c-orange">{{ clearCurrentAreaLabel }}</text>
+          </view>
+          <view v-for="area in areaSheetOptions" :key="area.code" class="c-area-option" hover-class="c-pressed" @click="selectAreaOption(area)">
+            <text class="c-text sw-grow">{{ area.name }}</text>
+            <text v-if="isAreaSelected(area)" class="c-orange">✓</text>
+          </view>
+          <text v-if="areaSheetOptions.length == 0" class="c-muted c-section">当前层级暂无可选下级地区</text>
+        </scroll-view>
+      </view>
+    </view>
+  </view>
+</template>
+<script setup lang="uts">
+import { trackSync } from '../../services/field-track-queue.uts'
+import { crmOwner, crmMessage, crmAreaChildren, CrmArea, CrmPage, CrmStore } from '../../services/crm.uts'
+import {
+  linkAreas,
+  linkStores,
+  linkPreview,
+  linkSubmit,
+  linkRequests,
+  linkCancel,
+  linkReview,
+  linkDecision,
+  LinkOption,
+  LinkPreview,
+  LinkReceipt,
+  LinkItem,
+  LinkPage
+} from '../../services/wecom-store-link.uts'
+
+const props = defineProps<{
+  mode: string,
+  personId: string,
+  personName: string,
+  personRemark: string,
+  canSubmit: boolean,
+  canReview: boolean,
+  fresh: boolean,
+  backToken: number
+}>()
+const emit = defineEmits<{
+  (event: 'close'): void,
+  (event: 'saved'): void,
+  (event: 'updated'): void,
+  (event: 'title', value: string): void,
+  (event: 'busy', value: boolean): void
+}>()
+
+type AreasAttempt = { data: CrmArea[] | null, error: string }
+type StoresAttempt = { data: CrmPage | null, error: string }
+
+function cleanText(value: string): string {
+  return value.trim()
+}
+function formatBeijingTime(raw: string): string {
+  const text = cleanText(raw)
+  if (text.length == 0) return ''
+  try {
+    const ms = Date.parse(text)
+    if (!Number.isFinite(ms)) return text
+    const d = new Date(ms + 8 * 3600000)
+    const yyyy = d.getUTCFullYear().toString()
+    const mm = (d.getUTCMonth() + 1).toString().padStart(2, '0')
+    const dd = d.getUTCDate().toString().padStart(2, '0')
+    const hh = d.getUTCHours().toString().padStart(2, '0')
+    const mi = d.getUTCMinutes().toString().padStart(2, '0')
+    return yyyy + '-' + mm + '-' + dd + ' ' + hh + ':' + mi
+  } catch (_) {
+    return text
+  }
+}
+function requestStateLabel(state: string): string {
+  if (state == 'PENDING') return '待审核'
+  if (state == 'CONFIRMED') return '已通过'
+  if (state == 'REJECTED') return '已驳回'
+  if (state == 'CANCELLED') return '已撤回'
+  return state
+}
+function requestStateClass(state: string): string {
+  if (state == 'PENDING') return 'wsl-state wsl-state-pending'
+  if (state == 'CONFIRMED') return 'wsl-state wsl-state-confirmed'
+  if (state == 'REJECTED') return 'wsl-state wsl-state-rejected'
+  return 'wsl-state wsl-state-cancelled'
+}
+function storePoolLabel(store: CrmStore): string {
+  if (store.pool == 'PRIVATE') return '私海'
+  if (store.pool == 'PUBLIC') return '公海'
+  return ''
+}
+function storeDisplayAddress(store: CrmStore): string {
+  const disp = cleanText(store.displayAddress)
+  if (disp.length > 0) return disp
+  const raw = cleanText(store.address)
+  return raw.length > 0 ? raw : '暂无详细地址'
+}
+function mergeUniqueStores(existing: CrmStore[], incoming: CrmStore[]): CrmStore[] {
+  const seen: string[] = []
+  const merged: CrmStore[] = []
+  for (const item of existing) {
+    if (!seen.includes(item.id)) { seen.push(item.id); merged.push(item) }
+  }
+  for (const item of incoming) {
+    if (!seen.includes(item.id)) { seen.push(item.id); merged.push(item) }
+  }
+  return merged
+}
+function mergeUniqueItems(existing: LinkItem[], incoming: LinkItem[]): LinkItem[] {
+  const seen: string[] = []
+  const merged: LinkItem[] = []
+  for (const item of existing) {
+    if (!seen.includes(item.id)) { seen.push(item.id); merged.push(item) }
+  }
+  for (const item of incoming) {
+    if (!seen.includes(item.id)) { seen.push(item.id); merged.push(item) }
+  }
+  return merged
+}
+function confirmDialog(title: string, content: string, confirmText: string): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    uni.showModal({
+      title: title,
+      content: content,
+      confirmText: confirmText,
+      cancelText: '返回检查',
+      success: (res) => resolve(res.confirm),
+      fail: (_) => resolve(false)
+    })
+  })
+}
+
+const step = ref('stores')
+const areas = ref<CrmArea[]>([])
+const areaLoading = ref(false)
+const areaError = ref('')
+const areaSheetOpen = ref(false)
+const areaSheetStep = ref(0)
+const provinceCode = ref('')
+const cityCode = ref('')
+const countyCode = ref('')
+
+const storeKeyword = ref('')
+const appliedStoreKeyword = ref('')
+const stores = ref<CrmStore[]>([])
+const storeTotal = ref(0)
+const storeCursor = ref('')
+const storeLoaded = ref(false)
+const storeLoading = ref(false)
+const storeLoadingMore = ref(false)
+const storeError = ref('')
+const storeMoreError = ref('')
+
+const pickedStore = ref<CrmStore | null>(null)
+const preview = ref<LinkPreview | null>(null)
+const previewLoading = ref(false)
+const previewError = ref('')
+const directChoice = ref('')
+const pickedOption = ref<LinkOption | null>(null)
+const formName = ref('')
+const formRole = ref('')
+const formReason = ref('')
+const submitError = ref('')
+const submitting = ref(false)
+
+const reqItems = ref<LinkItem[]>([])
+const reqCursor = ref('')
+const reqLoaded = ref(false)
+const reqLoading = ref(false)
+const reqLoadingMore = ref(false)
+const reqError = ref('')
+const reqMoreError = ref('')
+const cancellingId = ref('')
+
+const reviewTarget = ref<LinkItem | null>(null)
+const reviewPreview = ref<LinkPreview | null>(null)
+const reviewPreviewLoading = ref(false)
+const reviewPreviewError = ref('')
+const reviewChoice = ref<LinkOption | null>(null)
+const decisionReason = ref('')
+const decisionError = ref('')
+const deciding = ref(false)
+const confirming = ref(false)
+
+let activeOwner = crmOwner()
+let mounted = false
+let sessionEpoch = 0
+let areaGen = 0
+let storeGen = 0
+let previewGen = 0
+let submitGen = 0
+let reqGen = 0
+let reviewGen = 0
+let lastStoreMoreAt = 0
+let lastReqMoreAt = 0
+
+const displayPersonTitle = computed((): string => {
+  const r = cleanText(props.personRemark)
+  const n = cleanText(props.personName)
+  if (r.length > 0 && n.length > 0 && r != n) return r + '（' + n + '）'
+  if (r.length > 0) return r
+  return n
+})
+const scopedMineIdentity = computed((): string => props.mode == 'mine' ? cleanText(props.personId) : '')
+const reqToolbarNote = computed((): string => {
+  if (props.mode == 'review') return '跨店关联待审列表'
+  if (scopedMineIdentity.value.length > 0 && displayPersonTitle.value.length > 0) return '联系人：' + displayPersonTitle.value
+  return '本人提交的关联记录'
+})
+const reqEmptyTitle = computed((): string => {
+  if (props.mode == 'review') return '暂无待我审核的申请'
+  return scopedMineIdentity.value.length > 0 ? '该联系人暂无关联申请' : '暂无关联申请'
+})
+const reqEmptyDesc = computed((): string => {
+  if (props.mode == 'review') return '需要你审核的跨店关联申请会在这里展示。'
+  return scopedMineIdentity.value.length > 0 ? '可返回重新关联门店，或在顶部「我的申请」查看全部记录。' : '提交跨店门店关联审核后，可在这里查看进度或撤回。'
+})
+
+const provinces = computed((): CrmArea[] => crmAreaChildren(areas.value, 'PROVINCE', ''))
+const cities = computed((): CrmArea[] => provinceCode.value.length > 0 ? crmAreaChildren(areas.value, 'PREFECTURE', provinceCode.value) : [] as CrmArea[])
+const directCounties = computed((): CrmArea[] => provinceCode.value.length > 0 && cities.value.length == 0 ? crmAreaChildren(areas.value, 'COUNTY', provinceCode.value) : [] as CrmArea[])
+const counties = computed((): CrmArea[] => {
+  if (cityCode.value.length > 0) return crmAreaChildren(areas.value, 'COUNTY', cityCode.value)
+  if (provinceCode.value.length > 0 && cities.value.length == 0) return directCounties.value
+  return [] as CrmArea[]
+})
+const showCitySelector = computed((): boolean => provinceCode.value.length > 0 && cities.value.length > 0)
+const showCountySelector = computed((): boolean => (cityCode.value.length > 0 && counties.value.length > 0) || (provinceCode.value.length > 0 && cities.value.length == 0 && directCounties.value.length > 0))
+const provinceLabel = computed((): string => {
+  if (provinceCode.value.length == 0) return '省份'
+  return areas.value.find((a: CrmArea): boolean => a.code == provinceCode.value)?.name ?? '省份'
+})
+const cityLabel = computed((): string => {
+  if (cityCode.value.length == 0) return '城市'
+  return areas.value.find((a: CrmArea): boolean => a.code == cityCode.value)?.name ?? '城市'
+})
+const countyLabel = computed((): string => {
+  if (countyCode.value.length == 0) return '区县'
+  return areas.value.find((a: CrmArea): boolean => a.code == countyCode.value)?.name ?? '区县'
+})
+const hasAreaFilter = computed((): boolean => provinceCode.value.length > 0 || cityCode.value.length > 0 || countyCode.value.length > 0)
+const hasStoreQuery = computed((): boolean => appliedStoreKeyword.value.length > 0 || hasAreaFilter.value)
+const areaSheetTitle = computed((): string => areaSheetStep.value == 0 ? '选择省份' : areaSheetStep.value == 1 ? '选择城市' : '选择区县')
+const clearCurrentAreaLabel = computed((): string => {
+  if (areaSheetStep.value == 0) return '不限地区（全部门店）'
+  if (areaSheetStep.value == 1) return provinceLabel.value + ' · 全省'
+  return (cityCode.value.length > 0 ? cityLabel.value : provinceLabel.value) + ' · 全域'
+})
+const areaSheetOptions = computed((): CrmArea[] => {
+  if (areaSheetStep.value == 0) return provinces.value
+  if (areaSheetStep.value == 1) return cities.value
+  return counties.value
+})
+const currentNavTitle = computed((): string => {
+  if (areaSheetOpen.value) return areaSheetTitle.value
+  if (props.mode == 'link') return step.value == 'form' ? '核实关联信息' : '选择门店'
+  if (props.mode == 'mine') return '我的申请'
+  return reviewTarget.value != null ? '审核申请' : '待我审核'
+})
+const isPanelBusy = computed((): boolean => submitting.value || deciding.value || cancellingId.value.length > 0 || confirming.value)
+const previewModeLabel = computed((): string => {
+  const m = preview.value?.mode ?? ''
+  if (m == 'DIRECT') return '本人门店 · 直接关联'
+  if (m == 'REVIEW') return '跨店 · 提交审核'
+  if (m == 'LINKED') return '已关联'
+  if (m == 'PENDING') return '已有待审'
+  return m
+})
+const previewModeBadgeClass = computed((): string => {
+  const m = preview.value?.mode ?? ''
+  if (m == 'DIRECT' || m == 'LINKED') return 'wsl-state wsl-state-confirmed'
+  return 'wsl-state wsl-state-pending'
+})
+const needNameInput = computed((): boolean => {
+  const p = preview.value
+  if (p == null) return false
+  if (p.mode == 'DIRECT' && !p.knownPerson && directChoice.value == 'REUSE' && pickedOption.value != null) {
+    return cleanText(pickedOption.value!.name).length == 0
+  }
+  return true
+})
+const needRoleInput = computed((): boolean => {
+  const p = preview.value
+  if (p == null) return false
+  if (p.mode == 'DIRECT' && !p.knownPerson && directChoice.value == 'REUSE' && pickedOption.value != null) {
+    return cleanText(pickedOption.value!.role).length == 0
+  }
+  return true
+})
+const reviewDisplayNickname = computed((): string => {
+  const fromPreview = cleanText(reviewPreview.value?.nickname ?? '')
+  if (fromPreview.length > 0) return fromPreview
+  const fromItem = cleanText(reviewTarget.value?.nickname ?? '')
+  return fromItem.length > 0 ? fromItem : '—'
+})
+const reviewDisplayStoreName = computed((): string => {
+  const fromPreview = cleanText(reviewPreview.value?.storeName ?? '')
+  if (fromPreview.length > 0) return fromPreview
+  return cleanText(reviewTarget.value?.storeName ?? '')
+})
+const reviewDisplayAddress = computed((): string => {
+  const fromPreview = cleanText(reviewPreview.value?.address ?? '')
+  if (fromPreview.length > 0) return fromPreview
+  const fromItem = cleanText(reviewTarget.value?.address ?? '')
+  return fromItem.length > 0 ? fromItem : '暂无详细地址'
+})
+const canApproveNow = computed((): boolean => {
+  if (!props.canReview || !props.fresh || reviewTarget.value == null || reviewPreviewLoading.value) return false
+  const p = reviewPreview.value
+  if (p == null || p.mode == 'LINKED') return false
+  return true
+})
+
+function isAreaSelected(area: CrmArea): boolean {
+  if (areaSheetStep.value == 0) return area.code == provinceCode.value
+  if (areaSheetStep.value == 1) return area.code == cityCode.value
+  return area.code == countyCode.value
+}
+function resetFormState(): void {
+  previewGen++
+  submitGen++
+  preview.value = null
+  previewLoading.value = false
+  previewError.value = ''
+  directChoice.value = ''
+  pickedOption.value = null
+  formName.value = ''
+  formRole.value = ''
+  formReason.value = ''
+  submitError.value = ''
+  submitting.value = false
+}
+function resetReviewDetailState(): void {
+  reviewGen++
+  reviewTarget.value = null
+  reviewPreview.value = null
+  reviewPreviewLoading.value = false
+  reviewPreviewError.value = ''
+  reviewChoice.value = null
+  decisionReason.value = ''
+  decisionError.value = ''
+  deciding.value = false
+}
+function resetAllInternal(): void {
+  sessionEpoch++
+  areaGen++
+  storeGen++
+  reqGen++
+  confirming.value = false
+  lastStoreMoreAt = 0
+  lastReqMoreAt = 0
+  step.value = 'stores'
+  areaSheetOpen.value = false
+  areaSheetStep.value = 0
+  areaLoading.value = false
+  areaError.value = ''
+  provinceCode.value = ''
+  cityCode.value = ''
+  countyCode.value = ''
+  storeKeyword.value = ''
+  appliedStoreKeyword.value = ''
+  stores.value = [] as CrmStore[]
+  storeTotal.value = 0
+  storeCursor.value = ''
+  storeLoaded.value = false
+  storeLoading.value = false
+  storeLoadingMore.value = false
+  storeError.value = ''
+  storeMoreError.value = ''
+  pickedStore.value = null
+  resetFormState()
+  reqItems.value = [] as LinkItem[]
+  reqCursor.value = ''
+  reqLoaded.value = false
+  reqLoading.value = false
+  reqLoadingMore.value = false
+  reqError.value = ''
+  reqMoreError.value = ''
+  cancellingId.value = ''
+  resetReviewDetailState()
+}
+
+async function fetchAreasAttempt(): Promise<AreasAttempt> {
+  try {
+    const data: CrmArea[] = await linkAreas()
+    return { data: data, error: '' } as AreasAttempt
+  } catch (e) {
+    return { data: null, error: crmMessage(e) } as AreasAttempt
+  }
+}
+async function fetchStoresAttempt(kw: string, prov: string, cty: string, cnty: string, cur: string): Promise<StoresAttempt> {
+  try {
+    const data: CrmPage = await linkStores(kw, prov, cty, cnty, cur)
+    return { data: data, error: '' } as StoresAttempt
+  } catch (e) {
+    return { data: null, error: crmMessage(e) } as StoresAttempt
+  }
+}
+async function loadAreas(): Promise<void> {
+  const request = ++areaGen
+  const currentOwner = crmOwner()
+  areaLoading.value = true
+  areaError.value = ''
+  const attempt: AreasAttempt = await fetchAreasAttempt()
+  if (request != areaGen || currentOwner != crmOwner()) return
+  areaLoading.value = false
+  if (attempt.data != null) areas.value = attempt.data!
+  else areaError.value = attempt.error.length > 0 ? attempt.error : '地区数据加载失败'
+}
+async function loadStores(append: boolean): Promise<void> {
+  if (append && (storeLoading.value || storeLoadingMore.value || storeCursor.value.length == 0)) return
+  const request = ++storeGen
+  const currentOwner = crmOwner()
+  const reqKeyword = appliedStoreKeyword.value
+  const reqProvince = provinceCode.value
+  const reqCity = cityCode.value
+  const reqCounty = countyCode.value
+  const reqCursor = append ? storeCursor.value : ''
+  const isSameStoreQuery = (): boolean => request == storeGen && currentOwner == crmOwner()
+    && reqKeyword == appliedStoreKeyword.value && reqProvince == provinceCode.value
+    && reqCity == cityCode.value && reqCounty == countyCode.value
+  if (append) {
+    storeLoadingMore.value = true
+    storeMoreError.value = ''
+  } else {
+    storeLoading.value = true
+    storeLoadingMore.value = false
+    storeError.value = ''
+    storeMoreError.value = ''
+    stores.value = [] as CrmStore[]
+    storeTotal.value = 0
+    storeCursor.value = ''
+    storeLoaded.value = false
+    lastStoreMoreAt = 0
+  }
+  const attempt: StoresAttempt = await fetchStoresAttempt(reqKeyword, reqProvince, reqCity, reqCounty, reqCursor)
+  if (!isSameStoreQuery()) {
+    if (request == storeGen) {
+      if (append) storeLoadingMore.value = false
+      else storeLoading.value = false
+    }
+    return
+  }
+  if (append) storeLoadingMore.value = false
+  else storeLoading.value = false
+  if (attempt.data != null) {
+    const incoming = attempt.data!.items
+    stores.value = append ? mergeUniqueStores(stores.value, incoming) : mergeUniqueStores([] as CrmStore[], incoming)
+    storeTotal.value = attempt.data!.total
+    const nextCursor = attempt.data!.cursor
+    storeCursor.value = append && (nextCursor == reqCursor || incoming.length == 0) ? '' : nextCursor
+    storeLoaded.value = true
+  } else {
+    const msg = attempt.error.length > 0 ? attempt.error : '门店加载失败，请重试'
+    if (append) storeMoreError.value = msg
+    else storeError.value = msg
+  }
+}
+async function loadLinkInitial(): Promise<void> {
+  const areaReq = ++areaGen
+  const storeReq = ++storeGen
+  const currentOwner = crmOwner()
+  const reqKeyword = appliedStoreKeyword.value
+  const reqProvince = provinceCode.value
+  const reqCity = cityCode.value
+  const reqCounty = countyCode.value
+  areaLoading.value = true
+  areaError.value = ''
+  storeLoading.value = true
+  storeLoadingMore.value = false
+  storeError.value = ''
+  storeMoreError.value = ''
+  stores.value = [] as CrmStore[]
+  storeTotal.value = 0
+  storeCursor.value = ''
+  storeLoaded.value = false
+  lastStoreMoreAt = 0
+
+  const areasTask: Promise<AreasAttempt> = fetchAreasAttempt()
+  const storesTask: Promise<StoresAttempt> = fetchStoresAttempt(reqKeyword, reqProvince, reqCity, reqCounty, '')
+  const storesAttempt: StoresAttempt = await storesTask
+  if (storeReq == storeGen && currentOwner == crmOwner()
+    && reqKeyword == appliedStoreKeyword.value && reqProvince == provinceCode.value
+    && reqCity == cityCode.value && reqCounty == countyCode.value) {
+    storeLoading.value = false
+    if (storesAttempt.data != null) {
+      stores.value = mergeUniqueStores([] as CrmStore[], storesAttempt.data!.items)
+      storeTotal.value = storesAttempt.data!.total
+      storeCursor.value = storesAttempt.data!.cursor
+      storeLoaded.value = true
+    } else {
+      storeError.value = storesAttempt.error.length > 0 ? storesAttempt.error : '门店加载失败，请重试'
+    }
+  } else if (storeReq == storeGen) {
+    storeLoading.value = false
+  }
+  const areasAttempt: AreasAttempt = await areasTask
+  if (areaReq == areaGen && currentOwner == crmOwner()) {
+    areaLoading.value = false
+    if (areasAttempt.data != null) areas.value = areasAttempt.data!
+    else areaError.value = areasAttempt.error.length > 0 ? areasAttempt.error : '地区数据加载失败'
+  }
+}
+async function loadPreview(store: CrmStore): Promise<void> {
+  resetFormState()
+  const request = ++previewGen
+  const currentOwner = crmOwner()
+  const reqPersonId = props.personId
+  const reqStoreId = store.id
+  previewLoading.value = true
+  previewError.value = ''
+  try {
+    const data: LinkPreview = await linkPreview(reqPersonId, store)
+    if (request != previewGen || currentOwner != crmOwner() || reqPersonId != props.personId || pickedStore.value?.id != reqStoreId) return
+    preview.value = data
+    if (data.mode == 'DIRECT' && !data.knownPerson && data.contacts.length == 0) {
+      directChoice.value = 'CREATE'
+    }
+  } catch (e) {
+    if (request == previewGen && currentOwner == crmOwner() && pickedStore.value?.id == reqStoreId) {
+      previewError.value = crmMessage(e)
+    }
+  } finally {
+    if (request == previewGen) previewLoading.value = false
+  }
+}
+async function loadRequests(append: boolean): Promise<void> {
+  const isReview = props.mode == 'review'
+  if (append && (reqLoading.value || reqLoadingMore.value || reqCursor.value.length == 0)) return
+  const request = ++reqGen
+  const epoch = sessionEpoch
+  const currentOwner = crmOwner()
+  const reqCursorVal = append ? reqCursor.value : ''
+  const reqIdentity = !isReview ? cleanText(props.personId) : ''
+  if (append) {
+    reqLoadingMore.value = true
+    reqMoreError.value = ''
+  } else {
+    reqLoading.value = true
+    reqLoadingMore.value = false
+    reqError.value = ''
+    reqMoreError.value = ''
+    reqItems.value = [] as LinkItem[]
+    reqCursor.value = ''
+    reqLoaded.value = false
+    lastReqMoreAt = 0
+  }
+  try {
+    const page: LinkPage = await linkRequests(isReview, reqCursorVal, reqIdentity)
+    const currentIdentity = props.mode == 'mine' ? cleanText(props.personId) : ''
+    if (!mounted || epoch != sessionEpoch || request != reqGen || currentOwner != crmOwner()
+      || (props.mode == 'review') != isReview || currentIdentity != reqIdentity) return
+    reqItems.value = append ? mergeUniqueItems(reqItems.value, page.items) : mergeUniqueItems([] as LinkItem[], page.items)
+    reqCursor.value = append && (page.cursor == reqCursorVal || page.items.length == 0) ? '' : page.cursor
+    reqLoaded.value = true
+  } catch (e) {
+    if (mounted && epoch == sessionEpoch && request == reqGen && currentOwner == crmOwner()) {
+      const msg = crmMessage(e)
+      if (append) reqMoreError.value = msg
+      else reqError.value = msg
+    }
+  } finally {
+    if (request == reqGen) {
+      if (append) reqLoadingMore.value = false
+      else reqLoading.value = false
+    }
+  }
+}
+async function loadReviewPreview(item: LinkItem): Promise<void> {
+  const request = ++reviewGen
+  const currentOwner = crmOwner()
+  const targetId = item.id
+  reviewPreview.value = null
+  reviewPreviewLoading.value = true
+  reviewPreviewError.value = ''
+  reviewChoice.value = null
+  try {
+    const data: LinkPreview = await linkReview(item)
+    if (request != reviewGen || currentOwner != crmOwner() || reviewTarget.value?.id != targetId) return
+    reviewPreview.value = data
+  } catch (e) {
+    if (request == reviewGen && currentOwner == crmOwner() && reviewTarget.value?.id == targetId) {
+      reviewPreviewError.value = crmMessage(e)
+    }
+  } finally {
+    if (request == reviewGen) reviewPreviewLoading.value = false
+  }
+}
+
+function emitClose(): void {
+  resetAllInternal()
+  emit('close')
+}
+function openAreaSheet(initialStep: number): void {
+  if (initialStep == 1 && !showCitySelector.value) return
+  if (initialStep == 2 && !showCountySelector.value) return
+  areaSheetStep.value = initialStep
+  areaSheetOpen.value = true
+  if (areas.value.length == 0 && !areaLoading.value) loadAreas()
+}
+function closeAreaSheet(): void {
+  areaSheetOpen.value = false
+}
+function selectAreaOption(area: CrmArea): void {
+  if (areaSheetStep.value == 0) {
+    provinceCode.value = area.code
+    cityCode.value = ''
+    countyCode.value = ''
+    const nextCities = crmAreaChildren(areas.value, 'PREFECTURE', area.code)
+    const nextDirectCounties = nextCities.length == 0 ? crmAreaChildren(areas.value, 'COUNTY', area.code) : [] as CrmArea[]
+    if (nextCities.length > 0) areaSheetStep.value = 1
+    else if (nextDirectCounties.length > 0) areaSheetStep.value = 2
+    else areaSheetOpen.value = false
+    loadStores(false)
+    return
+  }
+  if (areaSheetStep.value == 1) {
+    cityCode.value = area.code
+    countyCode.value = ''
+    const nextCounties = crmAreaChildren(areas.value, 'COUNTY', area.code)
+    if (nextCounties.length > 0) areaSheetStep.value = 2
+    else areaSheetOpen.value = false
+    loadStores(false)
+    return
+  }
+  countyCode.value = area.code
+  areaSheetOpen.value = false
+  loadStores(false)
+}
+function clearCurrentAreaStep(): void {
+  if (areaSheetStep.value == 0) {
+    provinceCode.value = ''
+    cityCode.value = ''
+    countyCode.value = ''
+  } else if (areaSheetStep.value == 1) {
+    cityCode.value = ''
+    countyCode.value = ''
+  } else {
+    countyCode.value = ''
+  }
+  areaSheetOpen.value = false
+  loadStores(false)
+}
+function clearAreaFilter(): void {
+  if (!hasAreaFilter.value) return
+  provinceCode.value = ''
+  cityCode.value = ''
+  countyCode.value = ''
+  areaSheetOpen.value = false
+  loadStores(false)
+}
+function submitStoreSearch(): void {
+  const next = cleanText(storeKeyword.value)
+  if (next.length > 64) { uni.showToast({ title: '搜索关键词最多64字', icon: 'none' }); return }
+  storeKeyword.value = next
+  appliedStoreKeyword.value = next
+  loadStores(false)
+}
+function clearStoreSearch(): void {
+  const hadApplied = appliedStoreKeyword.value.length > 0
+  storeKeyword.value = ''
+  appliedStoreKeyword.value = ''
+  if (hadApplied) loadStores(false)
+}
+function clearAllStoreFilters(): void {
+  storeKeyword.value = ''
+  appliedStoreKeyword.value = ''
+  provinceCode.value = ''
+  cityCode.value = ''
+  countyCode.value = ''
+  loadStores(false)
+}
+function retryStores(): void { loadStores(false) }
+function retryMoreStores(): void {
+  if (storeLoading.value || storeLoadingMore.value || storeCursor.value.length == 0) return
+  lastStoreMoreAt = Date.now()
+  loadStores(true)
+}
+function retryMoreRequests(): void {
+  if (reqLoading.value || reqLoadingMore.value || reqCursor.value.length == 0) return
+  lastReqMoreAt = Date.now()
+  loadRequests(true)
+}
+function onPanelScrollToLower(): void {
+  const now = Date.now()
+  if (props.mode == 'link' && step.value == 'stores') {
+    if (!storeLoaded.value || storeLoading.value || storeLoadingMore.value) return
+    if (storeCursor.value.length == 0 || storeError.value.length > 0 || storeMoreError.value.length > 0) return
+    if (now - lastStoreMoreAt < 250) return
+    lastStoreMoreAt = now
+    loadStores(true)
+    return
+  }
+  if (props.mode == 'mine' || (props.mode == 'review' && reviewTarget.value == null)) {
+    if (!reqLoaded.value || reqLoading.value || reqLoadingMore.value) return
+    if (reqCursor.value.length == 0 || reqError.value.length > 0 || reqMoreError.value.length > 0) return
+    if (now - lastReqMoreAt < 250) return
+    lastReqMoreAt = now
+    loadRequests(true)
+  }
+}
+
+function pickStore(store: CrmStore): void {
+  if (!trackSync.online) { uni.showToast({ title: '当前离线，无法校验门店关联', icon: 'none' }); return }
+  areaSheetOpen.value = false
+  pickedStore.value = store
+  step.value = 'form'
+  loadPreview(store)
+}
+function backToStores(): void {
+  resetFormState()
+  pickedStore.value = null
+  step.value = 'stores'
+}
+function retryPreview(): void {
+  const store = pickedStore.value
+  if (store != null) loadPreview(store)
+}
+function selectDirectOption(opt: LinkOption): void {
+  if (submitting.value) return
+  directChoice.value = 'REUSE'
+  pickedOption.value = opt
+  formName.value = opt.name
+  formRole.value = opt.role
+  submitError.value = ''
+}
+function selectDirectCreate(): void {
+  if (submitting.value) return
+  directChoice.value = 'CREATE'
+  pickedOption.value = null
+  formName.value = ''
+  formRole.value = ''
+  submitError.value = ''
+}
+async function submitLink(): Promise<void> {
+  const p = preview.value
+  if (p == null || submitting.value || confirming.value) return
+  if (p.mode != 'DIRECT' && p.mode != 'REVIEW') return
+  if (!props.canSubmit) { submitError.value = '当前账号暂无提交关联权限'; return }
+  if (!trackSync.online) { submitError.value = '当前处于离线状态，请联网后重试'; return }
+  if (!props.fresh) { submitError.value = '企微同步已过期，请返回刷新后再发起关联'; return }
+  if (p.mode == 'DIRECT' && !p.knownPerson && p.contacts.length > 0 && directChoice.value.length == 0) {
+    submitError.value = '请先选择复用本店已有联系人，或选择新建联系人'
+    return
+  }
+  const choice: LinkOption | null = p.mode == 'DIRECT' && !p.knownPerson && directChoice.value == 'REUSE' ? pickedOption.value : null
+  const finalName = choice != null && cleanText(choice.name).length > 0 ? cleanText(choice.name) : cleanText(formName.value)
+  const finalRole = choice != null && cleanText(choice.role).length > 0 ? cleanText(choice.role) : cleanText(formRole.value)
+  const finalReason = cleanText(formReason.value)
+  if (finalName.length == 0) { submitError.value = '请手工填写联系人姓名'; return }
+  if (finalName.length > 100) { submitError.value = '联系人姓名最多100字'; return }
+  if (finalRole.length == 0) { submitError.value = '请填写本店角色'; return }
+  if (finalRole.length > 50) { submitError.value = '本店角色最多50字'; return }
+  if (finalReason.length == 0) { submitError.value = '请填写核实依据'; return }
+  if (finalReason.length > 500) { submitError.value = '核实依据最多500字'; return }
+
+  submitError.value = ''
+  let actionLabel = ''
+  if (p.knownPerson) {
+    actionLabel = p.mode == 'DIRECT'
+      ? '直接关联至本人门店（复用已有本人，不改变归属）'
+      : '提交关联审核（复用已有本人，不改变门店归属）'
+  } else if (p.mode == 'DIRECT') {
+    actionLabel = choice != null
+      ? '直接关联至本人门店（复用已有联系人，不改变归属）'
+      : '直接关联至本人门店（新建联系人，不改变归属）'
+  } else {
+    actionLabel = '提交关联审核（待审核通过生效，不改变门店归属）'
+  }
+  const addr = p.address.length > 0 ? p.address : '暂无详细地址'
+  const summaryLines = '企微昵称：' + p.nickname
+    + '\n目标门店：' + p.storeName
+    + '\n门店地址：' + addr
+    + '\n执行动作：' + actionLabel
+    + '\n联系人：' + finalName + '（' + finalRole + '）'
+  const epoch = sessionEpoch
+  const currentOwner = crmOwner()
+  const reqPersonId = props.personId
+  const reqStoreId = p.storeId
+  const reqVersion = p.version
+  confirming.value = true
+  const ok = await confirmDialog(p.mode == 'DIRECT' ? '确认直接关联门店' : '确认提交关联审核', summaryLines, p.mode == 'DIRECT' ? '确认关联' : '确认提交')
+  confirming.value = false
+  if (!ok || !mounted || epoch != sessionEpoch || currentOwner != crmOwner()
+    || props.mode != 'link' || step.value != 'form' || props.personId != reqPersonId
+    || !props.canSubmit || !props.fresh || !trackSync.online || submitting.value
+    || preview.value == null || preview.value!.version != reqVersion
+    || preview.value!.storeId != reqStoreId || preview.value!.identityId != p.identityId) return
+
+  const request = ++submitGen
+  submitting.value = true
+  submitError.value = ''
+  try {
+    const receipt: LinkReceipt = await linkSubmit(p, finalName, finalRole, finalReason, choice)
+    if (!mounted || epoch != sessionEpoch || request != submitGen || currentOwner != crmOwner()) return
+    const title = receipt.state == 'PENDING' ? '已提交关联审核' : '已完成门店关联'
+    uni.showToast({ title: title, icon: 'success' })
+    resetAllInternal()
+    emit('saved')
+  } catch (e) {
+    if (mounted && epoch == sessionEpoch && request == submitGen && currentOwner == crmOwner()) {
+      submitError.value = crmMessage(e)
+    }
+  } finally {
+    if (request == submitGen) submitting.value = false
+  }
+}
+
+function refreshRequests(): void { loadRequests(false) }
+async function cancelRequest(item: LinkItem): Promise<void> {
+  if (cancellingId.value.length > 0 || confirming.value || !props.canSubmit) return
+  if (!trackSync.online) { uni.showToast({ title: '当前离线，无法撤回申请', icon: 'none' }); return }
+  const addr = item.address.length > 0 ? item.address : '暂无详细地址'
+  const content = '企微昵称：' + (item.nickname.length > 0 ? item.nickname : '—')
+    + '\n目标门店：' + item.storeName
+    + '\n门店地址：' + addr
+    + '\n执行动作：撤回本次门店关联审核申请'
+  // 确认框打开时不递增 reqGen，避免取消弹窗后中断正在进行的分页加载
+  const epoch = sessionEpoch
+  const currentOwner = crmOwner()
+  const reqIdentity = cleanText(props.personId)
+  confirming.value = true
+  const ok = await confirmDialog('确认撤回申请', content, '确认撤回')
+  confirming.value = false
+  if (!ok || !mounted || epoch != sessionEpoch || currentOwner != crmOwner()
+    || props.mode != 'mine' || cleanText(props.personId) != reqIdentity
+    || !props.canSubmit || !trackSync.online || cancellingId.value.length > 0) return
+
+  cancellingId.value = item.id
+  reqError.value = ''
+  try {
+    await linkCancel(item.id)
+    if (!mounted || epoch != sessionEpoch || currentOwner != crmOwner()) return
+    uni.showToast({ title: '已撤回申请', icon: 'success' })
+    emit('updated')
+    loadRequests(false)
+  } catch (e) {
+    if (mounted && epoch == sessionEpoch && currentOwner == crmOwner()) reqError.value = crmMessage(e)
+  } finally {
+    if (cancellingId.value == item.id) cancellingId.value = ''
+  }
+}
+
+function openReviewDetail(item: LinkItem): void {
+  if (!props.canReview || deciding.value || confirming.value) return
+  resetReviewDetailState()
+  reviewTarget.value = item
+  loadReviewPreview(item)
+}
+function backToReviewList(): void {
+  resetReviewDetailState()
+}
+function retryReviewPreview(): void {
+  const item = reviewTarget.value
+  if (item != null) loadReviewPreview(item)
+}
+function pickReviewOption(opt: LinkOption | null): void {
+  if (deciding.value || confirming.value) return
+  reviewChoice.value = opt
+  decisionError.value = ''
+}
+async function submitDecision(approve: boolean): Promise<void> {
+  const item = reviewTarget.value
+  if (item == null || deciding.value || confirming.value || !props.canReview) return
+  if (!trackSync.online) { decisionError.value = '当前离线，请联网后处理审核'; return }
+  if (approve && !props.fresh) {
+    decisionError.value = '企微同步已过期，暂不可通过；请返回刷新后再通过，或填写理由驳回'
+    return
+  }
+  if (approve && !canApproveNow.value) {
+    decisionError.value = reviewPreviewError.value.length > 0 ? '请先重试加载核验快照后再通过，或直接填写理由驳回' : '当前状态不可通过'
+    return
+  }
+  const reason = cleanText(decisionReason.value)
+  if (reason.length == 0) { decisionError.value = '请填写审核理由'; return }
+  if (reason.length > 500) { decisionError.value = '审核理由最多500字'; return }
+
+  decisionError.value = ''
+  const currentPreview: LinkPreview | null = reviewPreview.value
+  const choice: LinkOption | null = approve && currentPreview != null && !currentPreview!.knownPerson ? reviewChoice.value : null
+  let actionLabel = '驳回本次门店关联申请'
+  if (approve) {
+    if (currentPreview != null && currentPreview!.knownPerson) {
+      actionLabel = '通过审核并复用已有本人（不改变门店归属）'
+    } else if (choice != null) {
+      actionLabel = '通过审核并复用已有联系人「' + choice.name + '」（不改变门店归属）'
+    } else {
+      actionLabel = '通过审核并按申请资料新建联系人（不改变门店归属）'
+    }
+  }
+  const content = '企微昵称：' + reviewDisplayNickname.value
+    + '\n目标门店：' + reviewDisplayStoreName.value
+    + '\n门店地址：' + reviewDisplayAddress.value
+    + '\n执行动作：' + actionLabel
+    + '\n审核理由：' + reason
+  const epoch = sessionEpoch
+  const currentOwner = crmOwner()
+  const targetId = item.id
+  const previewVersion = currentPreview?.version ?? ''
+  confirming.value = true
+  const ok = await confirmDialog(approve ? '确认通过关联审核' : '确认驳回关联申请', content, approve ? '确认通过' : '确认驳回')
+  confirming.value = false
+  if (!ok || !mounted || epoch != sessionEpoch || currentOwner != crmOwner()
+    || props.mode != 'review' || !props.canReview || !trackSync.online
+    || deciding.value || reviewTarget.value?.id != targetId) return
+  if (approve && (!props.fresh || !canApproveNow.value || reviewPreview.value == null || reviewPreview.value!.version != previewVersion)) return
+
+  const request = ++reviewGen
+  deciding.value = true
+  decisionError.value = ''
+  try {
+    await linkDecision(item.id, currentPreview, approve, reason, choice)
+    if (!mounted || epoch != sessionEpoch || request != reviewGen || currentOwner != crmOwner()) return
+    uni.showToast({ title: approve ? '已通过关联申请' : '已驳回关联申请', icon: 'success' })
+    resetReviewDetailState()
+    emit('updated')
+    loadRequests(false)
+  } catch (e) {
+    if (mounted && epoch == sessionEpoch && request == reviewGen && currentOwner == crmOwner()) {
+      decisionError.value = crmMessage(e)
+    }
+  } finally {
+    if (request == reviewGen) deciding.value = false
+  }
+}
+
+function handleLayeredBack(): void {
+  if (isPanelBusy.value) return
+  if (areaSheetOpen.value) {
+    areaSheetOpen.value = false
+    return
+  }
+  if (props.mode == 'link' && step.value == 'form') {
+    backToStores()
+    return
+  }
+  if (props.mode == 'review' && reviewTarget.value != null) {
+    backToReviewList()
+    return
+  }
+  emitClose()
+}
+function bootstrapMode(): void {
+  resetAllInternal()
+  activeOwner = crmOwner()
+  emit('title', currentNavTitle.value)
+  emit('busy', false)
+  if (props.mode == 'link') {
+    loadLinkInitial()
+  } else if (props.mode == 'mine' || props.mode == 'review') {
+    loadRequests(false)
+  }
+}
+
+onMounted(() => {
+  mounted = true
+  bootstrapMode()
+})
+onUnmounted(() => {
+  mounted = false
+  resetAllInternal()
+  emit('busy', false)
+})
+watch((): string => currentNavTitle.value, (title: string) => {
+  emit('title', title)
+})
+watch((): boolean => isPanelBusy.value, (val: boolean) => {
+  emit('busy', val)
+})
+watch((): number => props.backToken, () => {
+  handleLayeredBack()
+})
+watch((): string => formName.value, () => {
+  if (submitError.value.length > 0) submitError.value = ''
+})
+watch((): string => formRole.value, () => {
+  if (submitError.value.length > 0) submitError.value = ''
+})
+watch((): string => formReason.value, () => {
+  if (submitError.value.length > 0) submitError.value = ''
+})
+watch((): string => decisionReason.value, () => {
+  if (decisionError.value.length > 0) decisionError.value = ''
+})
+watch((): string => props.mode + ':' + props.personId, () => {
+  bootstrapMode()
+})
+watch((): string => crmOwner(), (nextOwner: string) => {
+  if (nextOwner != activeOwner) {
+    activeOwner = nextOwner
+    resetAllInternal()
+    emit('close')
+  }
+})
+</script>
+<style>
+@import '../../styles/customers.css';
+
+.wsl-root { flex: 1; background-color: var(--sw-bg); position: relative; }
+.wsl-scroll { flex: 1; }
+.wsl-content { padding: 10px 14px 32px; }
+
+/* 选店顶部紧凑固定区 */
+.wsl-store-header { background-color: var(--sw-canvas); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eceef1; padding: 7px 14px 8px; flex-shrink: 0; }
+.wsl-target-strip { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.wsl-target-name { flex: 1; min-width: 0; color: var(--sw-ink); font-size: 13px; line-height: 18px; font-weight: 600; margin-right: 8px; lines: 1; text-overflow: ellipsis; }
+.wsl-target-hint { color: #8c95a0; font-size: 12px; line-height: 16px; flex-shrink: 0; }
+
+.wsl-search-bar { flex-direction: row; align-items: center; height: 34px; border-radius: 9px; background-color: #f3f4f6; padding-left: 10px; padding-right: 4px; }
+.wsl-search-icon { width: 15px; height: 15px; margin-right: 6px; opacity: 0.55; flex-shrink: 0; }
+.wsl-search-input { flex: 1; min-width: 0; height: 32px; font-size: 13px; color: var(--sw-ink); }
+.wsl-placeholder { color: var(--sw-placeholder); }
+.wsl-clear-btn { height: 32px; padding: 0 7px; justify-content: center; align-items: center; flex-shrink: 0; }
+.wsl-clear-text { color: var(--sw-muted); font-size: 12px; line-height: 17px; }
+.wsl-search-btn { height: 30px; padding: 0 9px; justify-content: center; align-items: center; flex-shrink: 0; }
+.wsl-search-btn-text { color: var(--sw-accent); font-size: 13px; line-height: 18px; font-weight: 600; }
+
+.wsl-area-row { flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.wsl-area-chip { min-height: 30px; padding: 0 10px; border-radius: 8px; background-color: #f4f5f7; justify-content: center; align-items: center; margin-top: 4px; }
+.wsl-area-chip-gap { margin-left: 6px; }
+.wsl-area-chip-active { background-color: var(--sw-accent-soft); }
+.wsl-area-chip-text { color: var(--sw-ink-secondary); font-size: 12px; line-height: 17px; lines: 1; text-overflow: ellipsis; }
+.wsl-area-chip-text-active { color: var(--sw-accent); font-weight: 600; }
+.wsl-area-reset { min-height: 30px; padding: 0 8px; margin-left: 4px; margin-top: 4px; justify-content: center; align-items: center; }
+.wsl-area-reset-text { color: var(--sw-muted); font-size: 12px; line-height: 17px; }
+
+.wsl-inline-warn { margin-top: 6px; padding: 6px 8px; border-radius: 8px; background-color: #fff9f2; flex-direction: row; align-items: center; }
+.wsl-inline-warn-text { flex: 1; min-width: 0; color: var(--sw-warning); font-size: 11px; line-height: 16px; margin-right: 8px; }
+.wsl-inline-retry { padding: 2px 6px; flex-shrink: 0; }
+.wsl-inline-retry-text { color: var(--sw-accent); font-size: 11px; line-height: 16px; font-weight: 600; }
+
+/* 申请/审核轻巧刷新条（无返回按钮） */
+.wsl-req-toolbar { min-height: 34px; padding: 4px 14px; background-color: var(--sw-canvas); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eceef1; flex-direction: row; align-items: center; justify-content: space-between; flex-shrink: 0; }
+.wsl-req-toolbar-note { flex: 1; min-width: 0; color: #8c95a0; font-size: 12px; line-height: 17px; margin-right: 8px; lines: 1; text-overflow: ellipsis; }
+.wsl-refresh-hit { min-height: 28px; padding: 0 6px; justify-content: center; align-items: flex-end; }
+.wsl-refresh-text { color: var(--sw-accent); font-size: 12px; line-height: 17px; font-weight: 600; }
+
+/* 连续白底选店列表 */
+.wsl-list-shell { padding-bottom: 28px; }
+.wsl-plain-list { background-color: var(--sw-canvas); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eceef1; }
+.wsl-store-row { padding: 12px 14px; background-color: var(--sw-canvas); }
+.wsl-store-row-sep { border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #f0f2f5; }
+.wsl-store-head { flex-direction: row; align-items: flex-start; justify-content: space-between; }
+.wsl-store-name { flex: 1; min-width: 0; color: var(--sw-ink); font-size: 15px; line-height: 21px; font-weight: 600; margin-right: 8px; }
+.wsl-store-tags { flex-direction: row; align-items: center; flex-shrink: 0; }
+.wsl-tag { padding: 1px 6px; border-radius: 6px; background-color: #f3f4f6; color: var(--sw-muted); font-size: 11px; line-height: 15px; margin-left: 5px; }
+.wsl-tag-private { background-color: var(--sw-accent-soft); color: var(--sw-accent); font-weight: 500; }
+.wsl-tag-ended { background-color: var(--sw-error-soft); color: var(--sw-error); }
+.wsl-store-address { margin-top: 4px; color: var(--sw-muted); font-size: 13px; line-height: 19px; }
+
+/* 顶部细条与表单分组 */
+.wsl-strip { padding: 8px 14px; flex-direction: row; align-items: center; border-bottom-width: 1px; border-bottom-style: solid; }
+.wsl-strip-err { background-color: #fff4f3; border-bottom-color: #f8d4d1; }
+.wsl-strip-err-text { flex: 1; min-width: 0; color: var(--sw-error); font-size: 12px; line-height: 17px; margin-right: 8px; }
+.wsl-strip-hit { min-height: 28px; padding: 0 6px; justify-content: center; align-items: center; flex-shrink: 0; }
+.wsl-strip-err-btn { color: var(--sw-error); font-size: 12px; line-height: 17px; font-weight: 600; }
+
+.wsl-section { margin-top: 10px; padding: 12px 14px; border-radius: 12px; background-color: var(--sw-canvas); }
+.wsl-sec-head { margin-bottom: 6px; }
+.wsl-sec-title { color: var(--sw-ink); font-size: 14px; line-height: 20px; font-weight: 600; }
+.wsl-sec-sub { margin-top: 3px; color: var(--sw-muted); font-size: 12px; line-height: 17px; }
+.wsl-sub-gap { margin-top: 8px; }
+
+.wsl-kv-row { flex-direction: row; align-items: flex-start; margin-top: 6px; }
+.wsl-kv-key { width: 64px; color: var(--sw-muted); font-size: 12px; line-height: 18px; flex-shrink: 0; }
+.wsl-kv-val { flex: 1; min-width: 0; color: var(--sw-ink); font-size: 13px; line-height: 19px; }
+.wsl-kv-bold { font-weight: 600; }
+
+.wsl-state { padding: 2px 7px; border-radius: 7px; font-size: 11px; line-height: 15px; font-weight: 600; flex-shrink: 0; }
+.wsl-state-pending { background-color: var(--sw-accent-soft); color: var(--sw-accent); }
+.wsl-state-confirmed { background-color: #eef5f1; color: var(--sw-success); }
+.wsl-state-rejected { background-color: var(--sw-error-soft); color: var(--sw-error); }
+.wsl-state-cancelled { background-color: #f0f2f5; color: var(--sw-muted); }
+
+.wsl-readonly-title { font-size: 15px; line-height: 21px; font-weight: 600; }
+.wsl-readonly-ok { color: var(--sw-success); }
+.wsl-readonly-warn { color: var(--sw-warning); }
+.wsl-readonly-desc { margin-top: 5px; color: var(--sw-muted); font-size: 13px; line-height: 19px; }
+
+.wsl-hint-bar { margin-top: 9px; padding: 8px 11px; border-radius: 10px; }
+.wsl-hint-top { margin-top: 0; }
+.wsl-hint-warn { background-color: #fff9f2; }
+.wsl-hint-warn-text { color: var(--sw-warning); font-size: 12px; line-height: 18px; }
+.wsl-hint-blue { background-color: #f0f6fc; }
+.wsl-hint-blue-text { color: #2f5475; font-size: 12px; line-height: 18px; }
+
+.wsl-opt-row { margin-top: 8px; padding: 10px 11px; border-radius: 10px; background-color: #f6f7f9; border-width: 1px; border-style: solid; border-color: #eceef1; flex-direction: row; align-items: center; }
+.wsl-opt-row-active { background-color: #fff6f0; border-color: var(--sw-accent); }
+.wsl-opt-copy { flex: 1; min-width: 0; margin-right: 8px; }
+.wsl-opt-name { color: var(--sw-ink); font-size: 14px; line-height: 20px; font-weight: 600; }
+.wsl-opt-name-active { color: var(--sw-accent); }
+.wsl-opt-role { margin-top: 2px; color: var(--sw-muted); font-size: 12px; line-height: 17px; }
+.wsl-opt-mark { color: var(--sw-muted); font-size: 12px; line-height: 17px; font-weight: 600; flex-shrink: 0; }
+.wsl-opt-mark-active { color: var(--sw-accent); }
+
+.wsl-reuse-box { margin-top: 9px; padding: 8px 10px; border-radius: 9px; background-color: #f6f7f9; }
+.wsl-reuse-line { color: var(--sw-ink); font-size: 13px; line-height: 19px; font-weight: 500; }
+
+.wsl-field-group { margin-top: 11px; }
+.wsl-field-label { color: var(--sw-ink); font-size: 13px; line-height: 19px; font-weight: 600; }
+.wsl-counter { color: var(--sw-placeholder); font-size: 11px; line-height: 18px; }
+.wsl-input { margin-top: 6px; height: 42px; padding: 0 11px; border-radius: 9px; background-color: #f4f5f7; font-size: 14px; color: var(--sw-ink); }
+.wsl-textarea { margin-top: 6px; width: 100%; height: 92px; padding: 10px 11px; border-radius: 9px; background-color: #f4f5f7; font-size: 14px; line-height: 20px; color: var(--sw-ink); }
+
+.wsl-inline-err { padding: 8px 10px; border-radius: 9px; background-color: #fff4f3; flex-direction: row; align-items: center; }
+.wsl-err-top { margin-bottom: 4px; }
+.wsl-err-gap { margin-top: 10px; }
+.wsl-inline-err-text { flex: 1; min-width: 0; color: var(--sw-error); font-size: 12px; line-height: 18px; margin-right: 8px; }
+
+.wsl-action-row { flex-direction: row; align-items: center; margin-top: 14px; }
+.wsl-btn { flex: 1; min-height: 44px; padding: 0 12px; border-radius: 10px; justify-content: center; align-items: center; }
+.wsl-btn-gap { margin-left: 10px; }
+.wsl-btn-primary { background-color: var(--sw-accent); }
+.wsl-btn-primary-text { color: var(--sw-canvas); font-size: 14px; line-height: 20px; font-weight: 600; }
+.wsl-btn-secondary { background-color: #f3f4f6; }
+.wsl-btn-secondary-text { color: var(--sw-ink); font-size: 14px; line-height: 20px; font-weight: 600; }
+.wsl-btn-danger { background-color: #fff2f1; border-width: 1px; border-style: solid; border-color: #f5cbc7; }
+.wsl-btn-danger-text { color: var(--sw-error); font-size: 14px; line-height: 20px; font-weight: 600; }
+.wsl-btn-disabled { opacity: 0.42; }
+
+.wsl-req-head { flex-direction: row; align-items: center; justify-content: space-between; }
+.wsl-req-nick { flex: 1; min-width: 0; color: var(--sw-ink); font-size: 15px; line-height: 21px; font-weight: 600; margin-right: 8px; lines: 1; text-overflow: ellipsis; }
+.wsl-req-store { margin-top: 7px; padding-bottom: 7px; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #f2f4f7; }
+.wsl-req-store-name { color: var(--sw-ink); font-size: 14px; line-height: 20px; font-weight: 600; }
+.wsl-req-store-addr { margin-top: 2px; color: var(--sw-muted); font-size: 12px; line-height: 18px; }
+.wsl-decision-box { margin-top: 8px; padding: 7px 10px; border-radius: 8px; background-color: #f5f6f8; }
+.wsl-decision-box-err { background-color: #fff4f3; }
+.wsl-decision-text { color: var(--sw-ink-secondary); font-size: 12px; line-height: 18px; }
+.wsl-decision-text-err { color: var(--sw-error); }
+.wsl-req-actions { flex-direction: row; justify-content: flex-end; margin-top: 10px; }
+.wsl-mini-btn { min-height: 36px; padding: 0 14px; border-radius: 9px; justify-content: center; align-items: center; }
+.wsl-mini-primary { background-color: var(--sw-accent); }
+.wsl-mini-primary-text { color: var(--sw-canvas); font-size: 13px; line-height: 18px; font-weight: 600; }
+.wsl-mini-danger { background-color: #fff2f1; border-width: 1px; border-style: solid; border-color: #f5cbc7; }
+.wsl-mini-danger-text { color: var(--sw-error); font-size: 13px; line-height: 18px; font-weight: 600; }
+
+.wsl-empty-block { padding: 48px 24px; align-items: center; }
+.wsl-empty-title { color: var(--sw-ink); font-size: 15px; line-height: 21px; font-weight: 600; }
+.wsl-empty-desc { color: var(--sw-muted); font-size: 13px; line-height: 19px; text-align: center; margin-top: 5px; }
+.wsl-empty-btn { margin-top: 12px; min-height: 36px; padding: 0 14px; border-radius: 9px; background-color: var(--sw-accent-soft); justify-content: center; align-items: center; }
+.wsl-empty-btn-text { color: var(--sw-accent); font-size: 13px; line-height: 18px; font-weight: 600; }
+
+.wsl-more-error { padding: 10px 14px; flex-direction: row; align-items: center; justify-content: center; }
+.wsl-more-error-text { color: var(--sw-error); font-size: 12px; line-height: 17px; margin-right: 6px; }
+.wsl-loading-more { margin-top: 14px; text-align: center; color: #8c95a0; font-size: 12px; line-height: 18px; }
+.wsl-list-end { margin-top: 14px; text-align: center; color: var(--sw-placeholder); font-size: 12px; line-height: 18px; }
+
+.wsl-sheet-close { min-height: 34px; padding: 0 8px; justify-content: center; align-items: center; }
+.wsl-sheet-close-text { color: var(--sw-ink-secondary); font-size: 13px; line-height: 18px; font-weight: 600; }
+
+/* #ifdef APP-ANDROID */
+.wsl-target-name,
+.wsl-search-btn-text,
+.wsl-area-chip-text-active,
+.wsl-refresh-text,
+.wsl-store-name,
+.wsl-sec-title,
+.wsl-kv-bold,
+.wsl-state,
+.wsl-readonly-title,
+.wsl-opt-name,
+.wsl-field-label,
+.wsl-btn-primary-text,
+.wsl-btn-secondary-text,
+.wsl-btn-danger-text,
+.wsl-req-nick,
+.wsl-req-store-name,
+.wsl-mini-primary-text,
+.wsl-mini-danger-text,
+.wsl-empty-title { font-family: sans-serif; }
+/* #endif */
+</style>

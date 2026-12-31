@@ -19,11 +19,16 @@ export function selectDevice(output, requested = '') {
   return devices[0];
 }
 
-export async function repairDevelopmentPorts(run, deviceId) {
+// The phone always uses localhost:26880. Only its PC-side loopback gateway
+// may vary when the developer runs an isolated, authenticated service locally.
+export async function repairDevelopmentPorts(run, deviceId, gateway = '26880') {
+  if (!/^[1-9]\d{3,4}$/.test(gateway) || Number(gateway) < 1024 || Number(gateway) > 65535 ||
+      [26881, 8000, 8001].includes(Number(gateway))) throw new Error('DEV 网关本机端口无效或冲突。');
+  const target = port => port === 26880 ? `tcp:${gateway}` : `tcp:${port}`;
   const output = await run(['-s', deviceId, 'reverse', '--list']);
   const mappings = output.split(/\r?\n/).map(line => line.trim().split(/\s+/));
-  const missing = ports.filter(port => !mappings.some(parts => parts[1] === `tcp:${port}` && parts[2] === `tcp:${port}`));
-  for (const port of missing) await run(['-s', deviceId, 'reverse', `tcp:${port}`, `tcp:${port}`]);
+  const missing = ports.filter(port => !mappings.some(parts => parts[1] === `tcp:${port}` && parts[2] === target(port)));
+  for (const port of missing) await run(['-s', deviceId, 'reverse', `tcp:${port}`, target(port)]);
   return missing;
 }
 
@@ -33,14 +38,15 @@ export async function startDevelopmentBridge(requested = '') {
     throw new Error('当前 App 不是本地 localhost 开发配置，不启用 ADB 业务转发。');
   }
   const deviceId = selectDevice(await runAdb(['devices']), requested);
-  await repairDevelopmentPorts(runAdb, deviceId);
-  console.log(`[DEV 通道] ${deviceId} 已连接 Gateway 26880 / IAM 26881；调试期间每 2 秒检查并恢复丢失转发。`);
+  const gateway = process.env.RIGOUR_DEV_GATEWAY_HOST_PORT ?? '26880';
+  await repairDevelopmentPorts(runAdb, deviceId, gateway);
+  console.log(`[DEV 通道] ${deviceId} 已连接 Gateway 26880 → 本机 ${gateway} / IAM 26881，调试期间每 2 秒检查并恢复丢失转发。`);
   let stopped = false;
   let unavailable = false;
   let timer;
   async function check() {
     try {
-      const repaired = await repairDevelopmentPorts(runAdb, deviceId);
+      const repaired = await repairDevelopmentPorts(runAdb, deviceId, gateway);
       if (!stopped && (unavailable || repaired.length)) console.log(`[DEV 通道] 已恢复手机连接${repaired.length ? '及端口 ' + repaired.join(' / ') : ''}。`);
       unavailable = false;
     } catch {

@@ -14,13 +14,14 @@ function fixture(options = {}, cacheOptions = {}) {
   const commerce = reactive({ drafts: [], draftOwner: 'tenant:one', selectedCustomerId: '' })
   const local = reactive({ count: 0, recording: false })
   const requests = [], planRequests = [], finances = [], days = [], checkins = [], navigations = [], toasts = [], hooks = {}
+  const wecom = [], boards = [], cashReads = []
   const key = () => session.authenticated ? session.tenantId + ':' + session.userId + ':' + session.revision + ':' + session.permissions.join(',') : ''
   const deferred = queue => new Promise((resolve, reject) => queue.push({ resolve, reject }))
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/home/home.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
   const code = ts.transpileModule(source + '\nexports.view = { snapshotHint, completedAmount, salesTargetAmount, targetAmount, performanceRange, progressLabel, progressStyle, errorText, visitsTotal, effectiveTotal, summaryError, firstTotal, range, period, tradeAmount, pendingAmount, planCount, financeError, workDayStatus, workDayError, workDayLoading, attendanceLabel, attendanceImage, attendanceLabelClass, canStartVisit, canReadPlan, canReadProducts, canReadWorkDay, draftCount, draftName }; exports.actions = { retry, loadHome, loadSummary, loadWorkDay, startVisit, openPlan, products, openDraft, selectPeriod, loadFinance, openMetric, openPendingPlans, loadPlanCount, chooseMonth };', { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
   const modules = {
-    '../../services/wecom.uts': { wecomSummary: async () => ({active: '—'}) },
-    '../../services/visit-workbench.uts': { visitRefresh:reactive({revision:0}), showVisitPlans: date => navigations.push('/pages/visits/visits?tab=plans&date='+date), showVisitRecords: (from,to,kind)=>navigations.push('/pages/visits/visits?kind='+kind), loadVisitBoard: () => Promise.reject(new Error('not mocked')) },
+    '../../services/wecom.uts': { wecomSummary: (from,to) => new Promise((resolve,reject)=>wecom.push({from,to,resolve,reject})) },
+    '../../services/visit-workbench.uts': { visitRefresh:reactive({revision:0}), showVisitPlans: date => navigations.push('/pages/visits/visits?tab=plans&date='+date), showVisitRecords: (from,to,kind)=>navigations.push('/pages/visits/visits?kind='+kind), loadHomeVisitSummary: (from, to) => new Promise((resolve, reject) => boards.push({from, to, resolve, reject})) },
     '../../services/home-cache.uts': cache,
     '../../services/mobile-release.uts': { checkMobileRelease: () => {} },
     '../../services/config.uts': {appEnvironment: {environment: 'test'}},
@@ -30,14 +31,16 @@ function fixture(options = {}, cacheOptions = {}) {
     '../../services/crm-media.uts': {crmRecording:()=>local.recording,crmUploadState:reactive({pending:0})},
     '../../services/attendance.uts': { attendance: reactive({phase: '', pending:false, day:null}), attendanceStatus: () => deferred(days), checkInAttendance: () => deferred(checkins), resetAttendance: () => {}, attendanceClock: () => '09:00' },
     '../../services/commerce.uts': { commerce, loadDrafts: () => {}, preloadCommerceLists: () => {} },
-    '../../services/visits.uts': { visitToday: () => '2026-11-11', visitReadKey: key,  },
+    '../../services/visits.uts': { visitToday: () => options.businessDate ?? '2026-11-11', visitReadKey: key,  },
   }
-  const wb = { exports: {}, require: name => name === './visits.uts' ? {apiVisitTime: value => value} : {} }; vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../app/services/workbench.uts'), 'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, wb);
-  modules['../../services/workbench.uts'] = {...wb.exports, requestWorkbench: (endpoint, from, to, suffix, success, fail) => finances.push({endpoint, from, to, suffix, success, fail})};
+  const wb = { exports: {}, require: name => name === './visits.uts' ? {apiVisitTime: value => value} : modules['../../services/' + name.slice(2)] ?? {} }
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../app/services/workbench.uts'), 'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, wb)
+  modules['../../services/workbench.uts'] = {...wb.exports, requestWorkbench: (endpoint, from, to, suffix, success, fail) => (endpoint === 'details' ? cashReads : finances).push({endpoint, from, to, suffix, success, fail})};
   const context = { exports: {}, require: name => modules[name], ref, computed, watch, onShow: callback => { hooks.show = callback }, onHide: callback => { hooks.hide = callback }, onUnload: callback => { hooks.unload = callback }, uni: { navigateTo: value => navigations.push(value.url), switchTab: value => navigations.push(value.url), showToast: value => toasts.push(value.title) } }
-  vm.createContext(context); vm.runInContext(jsonGetters, context); vm.runInContext(code, context)
+  vm.createContext(context); vm.runInContext(jsonGetters, context)
+  vm.runInContext(code + '\nObject.assign(exports.view, {receivedAmount, receivedCount, receivedError, receivedLoading, todoItems, planError, wecomCount, wecomLinked, wecomPending, wecomAdded, hasStatsSection, openWecom, wecomError, wecomLoading, wecomSubLabel, canReadWecom});', context)
   const respond = (index, total, effective, first = 1) => requests[index].success({ getJSON: () => ({ getNumber: field => field === 'totalVisitCount' ? total : field === 'effectiveVisitCount' ? effective : first }) })
-  return { cache, session, commerce, local, requests, planRequests, finances, days, checkins, navigations, toasts, hooks, attendance: modules['../../services/attendance.uts'].attendance, ...context.exports, respond }
+  return { cache, session, commerce, local, requests, planRequests, finances, cashReads, days, checkins, navigations, toasts, hooks, wecom, boards, visitRefresh: modules['../../services/visit-workbench.uts'].visitRefresh, attendance: modules['../../services/attendance.uts'].attendance, ...context.exports, respond }
 }
 
 test('homepage reads today without creating a check-in or requesting device permissions', async () => {
@@ -56,7 +59,7 @@ test('summary failures and missing fields never masquerade as zero visits', () =
   assert.equal(f.view.visitsTotal.value, '—'); assert.equal(f.view.summaryError.value, '网络连接失败')
   f.actions.loadSummary(); f.respond(1, 5, null)
   assert.equal(f.view.effectiveTotal.value, '—'); assert.match(f.view.summaryError.value, /暂不可用/)
-  f.actions.loadSummary(); f.respond(2, 0, 0)
+  f.actions.loadSummary(); f.respond(2, 0, 0, 0)
   assert.equal(f.view.visitsTotal.value, '0'); assert.equal(f.view.effectiveTotal.value, '0'); assert.equal(f.view.summaryError.value, '')
 })
 
@@ -98,6 +101,15 @@ test('home status follows the server and uses the matching designed asset and wo
   assert.equal(f.checkins.length,0)
 })
 
+test('the home attendance indicator displays the status artwork without opening the punch flow', () => {
+  const source=fs.readFileSync(path.join(__dirname,'../app/pages/home/home.uvue'),'utf8')
+  const markup=source.split('<script setup')[0]
+  const header=markup.slice(markup.indexOf('class="sw-between home-header"'),markup.indexOf('v-if="hasQuickActions"'))
+  assert.match(header,/:src="attendanceImage"/)
+  assert.doesNotMatch(header,/@(?:click|tap)=/)
+  assert.match(source,/\.home-attendance-working\s*\{[^}]*color:\s*(?:var\(--sw-accent\)|#c64c1c)/)
+})
+
 test('failed or pending status is not presented as a confirmed work state', async () => {
   const f=fixture();const task=f.actions.loadWorkDay();f.days[0].reject(new Error('状态无法确认'));await task
   assert.equal(f.view.attendanceLabel.value,'状态待确认');assert.equal(f.view.attendanceImage.value,'')
@@ -120,6 +132,13 @@ test('direct unauthenticated entry returns to login and makes no business reques
   const f = fixture({ authenticated: false }); f.hooks.show()
   assert.deepEqual(f.navigations, ['/pages/login/login']); assert.equal(f.requests.length, 0); assert.equal(f.days.length, 0)
 })
+test('a home page already leaving for login cannot send duplicate requests when the account restores', async () => {
+  const f=fixture({authenticated:false,permissions:[...permissions,'order:read','order:payment:read','crm:store:history-read']});
+  f.hooks.show(); f.session.authenticated=true; f.session.revision++; await nextTick();
+  assert.equal(f.boards.length+f.finances.length+f.cashReads.length+f.planRequests.length+f.wecom.length,0);
+  f.hooks.show();
+  assert.equal(f.boards.length,1);assert.equal(f.finances.length,2);assert.equal(f.cashReads.length,1);assert.equal(f.planRequests.length,1);assert.equal(f.wecom.length,1);
+});
 
 
 test('identical read failures share one message and retry both failed reads', async () => {
@@ -139,6 +158,49 @@ test('period changes use one interval for visits and money but preserve today pl
   assert.equal(f.planRequests.length, 1); assert.match(f.planRequests[0].url, /date=2026-11-11/);
   f.actions.selectPeriod('year'); assert.equal(f.view.range.value.from, '2026-01-01');
 });
+test('cash uses selected days and payment rights, with independent retry, revision guards and no persisted rows',async()=>{
+  const f=fixture({permissions:['order:payment:read']})
+  f.hooks.show();f.hooks.show()
+  assert.equal(f.finances.length,1);assert.equal(f.finances[0].endpoint,'performance')
+  assert.equal(f.cashReads.length,1)
+  const first=f.cashReads[0]
+  assert.equal(first.from,'2026-11-11');assert.equal(first.to,'2026-11-11')
+  assert.equal(first.suffix,'&kind=receipts&begin=0&step=1&summaryOnly=true')
+  f.finances[0].success(performanceData(1000,20000))
+  first.fail('到账暂不可用')
+  assert.equal(f.view.receivedAmount.value,'—');assert.equal(f.view.progressLabel.value,'5%')
+  f.actions.retry()
+  assert.equal(f.cashReads.length,2);assert.equal(f.finances.length,1)
+  f.cashReads[1].success(f.cache.data({amount:123.45,total:3,items:[{customerName:'forbidden-cash-row'}]}))
+  assert.equal(f.view.receivedAmount.value,'123.45');assert.equal(f.view.receivedCount.value,'3')
+  assert.equal(f.view.receivedError.value,'');assert.equal(f.view.receivedLoading.value,false)
+  assert.doesNotMatch(JSON.stringify([...f.cache.storage.values()]),/forbidden-cash-row/)
+  f.actions.openMetric('receipts');f.actions.openMetric('performance')
+  assert.match(f.navigations[0],/kind=receipts.*from=2026-11-11.*to=2026-11-11/)
+  assert.match(f.navigations[1],/kind=performance.*from=2026-11-01.*to=2026-11-11/)
+  f.actions.selectPeriod('lastMonth')
+  f.cashReads[1].success(f.cache.data({amount:999,total:12}))
+  assert.equal(f.view.receivedAmount.value,'—')
+  const last=f.cashReads.at(-1)
+  assert.equal(last.from,'2026-10-01');assert.equal(last.to,'2026-10-31')
+  last.success(f.cache.data({amount:0,total:0}))
+  assert.equal(f.view.receivedAmount.value,'0');assert.equal(f.view.receivedCount.value,'0')
+  f.session.permissions=['order:read'];await nextTick()
+  last.success(f.cache.data({amount:61,total:9}))
+  assert.equal(f.view.receivedAmount.value,'—');assert.equal(f.view.receivedCount.value,'—')
+  f.actions.openMetric('receipts');assert.equal(f.navigations.length,2)
+})
+test('invalid cash responses cannot leave a stale or made-up zero after account changes',async()=>{
+  const f=fixture({permissions:['order:payment:read']})
+  for (const value of [{},{total:-1,amount:0},{total:1.5,amount:1},{total:0,amount:null}]) {
+    f.hooks.show();f.cashReads.at(-1).success(f.cache.data(value))
+    assert.equal(f.view.receivedAmount.value,'—');assert.match(f.view.receivedError.value,/到账/)
+  }
+  f.hooks.show();const prior=f.cashReads.at(-1)
+  f.session.userId='another'; await nextTick()
+  prior.success(f.cache.data({amount:14241.99,total:9}))
+  assert.equal(f.view.receivedAmount.value,'—');assert.equal(f.view.receivedCount.value,'—')
+})
 test('late finance results cannot replace selected period or another account', async () => {
   const f = fixture({permissions: [...permissions, 'order:read']}); f.actions.loadFinance();
   f.actions.selectPeriod('month');
@@ -166,26 +228,165 @@ test('negative adjustments and refunds keep the sign outside the thousands group
   assert.equal(money(0), '0');
   assert.equal(money(null), '—');
 });
-test('previous month spans the prior year and leap February correctly', () => {
+test('history starts on 2026-01-01 and covers completed months, year changes and leap February', () => {
   const context = {exports:{},require:()=>({})};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../app/services/workbench.uts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, context);
   const period = context.exports.workbenchPeriod;
-  assert.equal(period('lastMonth','2026-01-02').from,'2025-12-01');
-  assert.equal(period('lastMonth','2026-01-02').to,'2025-12-31');
-  assert.equal(period('lastMonth','2024-03-01').to,'2024-02-29');
+  assert.equal(period('lastMonth','2026-01-02').from,'2026-01-01');
+  assert.equal(period('lastMonth','2026-01-02').to,'2026-01-02');
+  assert.equal(period('lastMonth','2027-01-02').from,'2026-12-01');
+  assert.equal(period('lastMonth','2027-01-02').to,'2026-12-31');
+  assert.equal(period('lastMonth','2028-03-01').to,'2028-02-29');
   assert.equal(period('custom','2026-11-11','2026-11').to,'2026-11-11');
+  assert.equal(period('custom','2026-11-11','2025-12').from,'2026-11-01');
+  assert.equal(period('custom','2026-11-11','2026-01-01').to,'2026-01-31');
+  const {workbenchHistoryStart,workbenchHistoryMonth,workbenchHistoryDay,workbenchHasPreviousMonth}=context.exports;
+  assert.equal(workbenchHistoryStart,'2026-01-01');
+  assert.equal(workbenchHasPreviousMonth('2026-01-31'),false);
+  assert.equal(workbenchHasPreviousMonth('2026-02-01'),true);
+  assert.equal(workbenchHistoryDay('2026-01-01','2026-01-01'),true);
+  assert.equal(workbenchHistoryDay('2026-01-02','2026-01-01'),false);
+  assert.equal(workbenchHistoryMonth('2028-02-29','2028-02-29'),'2028-02');
+  assert.equal(workbenchHistoryMonth('2026-01','2026-01-01'),'2026-01');
+  for (const s of ['','2026-00','2026-13','2026-1','2026-01-00','2026-02-29','2026-04-31','2026-11-12','2025-12-31','2025-12','2026-12','2027-01','2026-01-01x']) {
+    assert.equal(workbenchHistoryMonth(s,'2026-11-11'),'',s);
+  }
 });
-test('future month selection does not send invalid requests', () => {
-  const f=fixture(); f.actions.chooseMonth({detail:{value:'2027-01'}});
-  assert.equal(f.requests.length,0); assert.equal(f.view.period.value,'today');
-  assert.deepEqual(f.toasts,['请选择当前或历史月份']);
+test('workbench deep links fail early before profile or network requests', () => {
+  const errors=[], calls=[];
+  const context={exports:{},require:name=>name==='./visits.uts'?{visitToday:()=> '2026-11-11'}:
+    name==='./sales-profile.uts'?{withSalesProfile:()=>calls.push('profile')}:{requestApi:()=>calls.push('api')}};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../app/services/workbench.uts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,context);
+  const send=(from,to)=>context.exports.requestWorkbench('details',from,to,'',()=>{},e=>errors.push(e));
+  send('2025-12-31','2026-01-01');send('2026-11-10','2026-11-12');send('2026-01-02','2026-01-01');
+  assert.equal(errors.length,3); assert.deepEqual(calls,[]);
+  send('2026-01-01','2026-11-11'); assert.deepEqual(calls,['profile']);
 });
-test('today planned count excludes completed and cancelled plans', () => {
+test('home picker and shortcuts cannot query pre-launch, impossible or future dates', () => {
+  const f=fixture({businessDate:'2026-01-15'});
+  f.actions.selectPeriod('lastMonth');
+  for(const value of ['2025-12','2027-01','2026-02-31',null]) f.actions.chooseMonth({detail:{value}});
+  assert.equal(f.requests.length+f.boards.length+f.finances.length,0); assert.equal(f.view.period.value,'today');
+  assert.equal(f.toasts.at(-1),'请选择2026年1月至本月');
+  const markup = fs.readFileSync(path.join(__dirname,'../app/pages/home/home.uvue'),'utf8');
+  const picker = markup.match(/<picker\b[^>]*fields="month"[^>]*>/)[0];
+  for(const prop of [':start="workbenchHistoryStart"',':end="today"',':value="monthPickerValue"']) assert.ok(picker.includes(prop),prop);
+  assert.doesNotMatch(markup,/1970-01/);
+});
+test('native full dates and month strings select the same period without a second reload', () => {
+  const f=fixture({permissions:[...permissions,'order:read','crm:store:history-read']});
+  f.actions.chooseMonth({detail:{value:'2026-01-01'}});
+  f.actions.chooseMonth({detail:{value:'2026-01'}});
+  assert.equal(f.finances.length,1); assert.equal(f.boards.length,1);
+  assert.equal(f.finances[0].from,'2026-01-01'); assert.equal(f.finances[0].to,'2026-01-31');
+  f.actions.openMetric('orders');
+  assert.match(f.navigations.at(-1),/from=2026-01-01&to=2026-01-31$/);
+});
+const planRow = f => f.view.todoItems.value.find(item => item.key === 'plans')
+test('legacy plans count pending visits and other actions separately, excluding completed or cancelled plans', () => {
   const f=fixture(); f.actions.loadPlanCount();
-  const items=['PLANNED','IN_PROGRESS','COMPLETED','CANCELLED'].map(status=>({getString:()=>status}));
-  f.planRequests[0].success({getJSON:()=>({getArray:()=>items})});
-  assert.equal(f.view.planCount.value,'2');
+  const items=[{status:'PLANNED',actionCode:'VISIT'}, {status:'IN_PROGRESS',actionCode:'PROPOSAL'},
+    {status:'PLANNED',actionCode:null}, {status:'COMPLETED'}, {status:'CANCELLED'}]
+  f.planRequests[0].success(f.cache.data({data:{date:'2026-11-11',items}}))
+  assert.equal(f.view.planCount.value,'3')
+  assert.equal(planRow(f).sublabel,'到店 2 · 其他跟进 1')
 });
+test('today uses a summary and persists just the two counts, ignoring old cached plans', () => {
+  const f=fixture()
+  f.cache.writeHomeSnapshot('plans:2026-11-11', f.cache.data({count: 99}))
+  f.actions.loadPlanCount()
+  assert.equal(f.view.planCount.value,'—')
+  assert.equal(f.planRequests[0].url,'/sales/me/visit-plans?date=2026-11-11&summaryOnly=true')
+  f.planRequests[0].success(f.cache.data({data:{date:'2026-11-11',pendingCount:4,pendingVisitCount:1,customerName:'private'}}))
+  assert.equal(planRow(f).label,'今日待办计划')
+  assert.equal(planRow(f).countText,'4')
+  assert.equal(planRow(f).sublabel,'到店 1 · 其他跟进 3')
+  assert.deepEqual(JSON.parse(JSON.stringify(f.cache.readHomeSnapshot('plans:v2:2026-11-11').data)),{pendingCount:4,pendingVisitCount:1})
+  const restored=fixture({}, {storage:f.cache.storage}); restored.hooks.show()
+  assert.equal(planRow(restored).sublabel,planRow(f).sublabel)
+  restored.planRequests[0].fail('请求超时')
+  assert.equal(restored.view.planCount.value,'—')
+  assert.equal(restored.cache.readHomeSnapshot('plans:v2:2026-11-11'),null)
+  restored.actions.retry()
+  restored.planRequests[1].success(restored.cache.data({data:{date:'2026-11-11',pendingCount:0,pendingVisitCount:0}}))
+  assert.equal(planRow(restored).countText,'0')
+  assert.equal(planRow(restored).sublabel,'')
+});
+test('plans never turn a mismatched day, a partial summary or invalid rows into a zero', () => {
+  const f=fixture()
+  for (const bad of [{date:'2026-11-10',items:[]}, {pendingCount:3}, {pendingCount:2,pendingVisitCount:3},
+    {pendingCount:1.25,pendingVisitCount:1}, {pendingCount:1,pendingVisitCount:-1}, {items:[{status:'UNKNOWN'}]}, {items:[null]}, {}]) {
+    f.actions.loadPlanCount()
+    f.planRequests.at(-1).success(f.cache.data({data:{date:'2026-11-11',...bad}}))
+    assert.equal(f.view.planCount.value,'—')
+    assert.match(f.view.planError.value,/今日计划暂不可用/)
+  }
+});
+test('WeCom is available without visit access and retries independently across tab returns', async () => {
+  const f=fixture({permissions:['crm:pool:private-read']})
+  f.hooks.show(); f.hooks.hide(); f.hooks.show()
+  assert.equal(f.wecom.length,1); assert.equal(f.requests.length+f.boards.length,0)
+  f.wecom[0].reject(new Error('企微不可用')); await new Promise(setImmediate)
+  assert.equal(f.view.wecomCount.value,'—'); assert.equal(f.view.wecomLoading.value,false)
+  assert.equal(f.view.wecomError.value,'企微不可用')
+  f.actions.retry()
+  f.wecom[1].resolve({active:'8',linked:'2',pending:'6'}); await new Promise(setImmediate)
+  assert.equal(f.view.wecomCount.value,'8'); assert.equal(f.view.wecomError.value,'')
+  assert.equal(f.view.hasStatsSection.value,true);assert.equal(f.view.wecomLinked.value,'2');assert.equal(f.view.wecomPending.value,'6')
+  f.session.permissions=['sales:visit:own:read']; await nextTick()
+  assert.equal(f.view.canReadWecom.value,false); assert.equal(f.view.wecomCount.value,'—')
+  assert.equal(f.view.wecomAdded.value,'—');assert.equal(f.view.wecomLinked.value,'—');assert.equal(f.view.wecomPending.value,'—')
+  f.view.openWecom('PENDING');f.actions.openMetric('wecom'); assert.deepEqual(f.navigations,[])
+  assert.equal(f.wecom.length,2)
+});
+test('the WeCom card distinguishes a stale, partial or unavailable sync from a verified zero', async () => {
+  const f=fixture({permissions:['crm:pool:private-read']})
+  for (const [active,status] of [['—','企业已同步，暂无本人企微同步记录'],['6','超过24小时未同步，以下为最近结果'],['4','当前为已同步范围'],['0','已同步本人企微关系']]) {
+    f.hooks.show(); f.wecom.at(-1).resolve({active,status}); await new Promise(setImmediate)
+    assert.equal(f.view.wecomCount.value,active)
+    assert.equal(f.view.wecomSubLabel.value,active==='0'?'':status)
+  }
+  f.session.permissions=[]; await nextTick()
+  assert.equal(f.view.wecomCount.value,'—'); assert.equal(f.view.wecomSubLabel.value,'')
+})
+test('a fresh revision or account change cannot inherit a pending WeCom or plan response', async () => {
+  const f=fixture(); f.hooks.show(); f.cache.invalidateHomeCache(); await nextTick()
+  assert.equal(f.wecom.length,2)
+  f.wecom[0].resolve({active:'90'}); f.wecom[1].resolve({active:'6'})
+  await new Promise(setImmediate)
+  assert.equal(f.view.wecomCount.value,'6'); assert.equal(f.view.wecomLoading.value,false)
+  f.hooks.show(); f.session.userId='two'; await nextTick()
+  f.wecom[2].resolve({active:'99'})
+  f.planRequests[1].success(f.cache.data({data:{date:'2026-11-11',pendingCount:4,pendingVisitCount:1}}))
+  await new Promise(setImmediate)
+  assert.equal(f.view.wecomCount.value,'—'); assert.equal(f.view.planCount.value,'—')
+  assert.equal(f.cache.readHomeSnapshot('plans:v2:2026-11-11'),null)
+});
+test('CRM visit summary respects the selected period and permission errors never trigger a sales fallback', async () => {
+  const f=fixture({permissions:['sales:visit:own:read','crm:store:history-read']})
+  f.hooks.show(); f.actions.selectPeriod('lastMonth')
+  assert.equal(f.wecom.length,0); assert.equal(f.requests.length,0)
+  assert.deepEqual(f.boards.map(b=>[b.from,b.to]),[['2026-11-11','2026-11-11'],['2026-10-01','2026-10-31']])
+  const summary={totalVisitCount:5,effectiveVisitCount:2,firstVisitCount:1,privateExtra:'must-not-store'}
+  f.boards[1].resolve(f.cache.data({summary}))
+  f.boards[0].resolve(f.cache.data({summary:{...summary,totalVisitCount:99}}))
+  await new Promise(setImmediate)
+  assert.equal(f.view.visitsTotal.value,'5'); assert.equal(f.view.effectiveTotal.value,'2')
+  assert.doesNotMatch([...f.cache.storage.values()].join(''),/must-not-store/)
+  f.visitRefresh.revision++; await nextTick()
+  f.boards[2].reject(new Error('权限不足')); await new Promise(setImmediate)
+  assert.equal(f.view.visitsTotal.value,'—'); assert.equal(f.view.summaryError.value,'权限不足')
+  assert.equal(f.requests.length,0); assert.equal(f.cache.readHomeSnapshot('crm-visits:2026-10-01:2026-10-31'),null)
+});
+test('impossible visit subtotals and fractional counts are errors and never enter the home snapshot', () => {
+  const f=fixture()
+  for (const counts of [[1,2,0],[3,0,4],[0,0.2,0],[1.3,0,0],[1,0,-1]]) {
+    f.actions.loadSummary(); f.respond(f.requests.length-1,...counts)
+    assert.equal(f.view.visitsTotal.value,'—')
+    assert.match(f.view.summaryError.value,/暂不可用/)
+    assert.equal(f.cache.readHomeSnapshot('visits:2026-11-11:2026-11-11'),null)
+  }
+})
 
 function detailFixture(options = {}) {
   const session=reactive({owner:'one'}), hooks={}, requests=[], navigations=[];
@@ -280,7 +481,7 @@ test('a cold homepage restores the verified account snapshot before any response
 })
 test('in-flight identical homepage requests coalesce while a different date reads separately', () => {
   const f = fixture({permissions: [...permissions, 'order:read', 'order:payment:read']}); f.hooks.show(); f.hooks.show()
-  assert.equal(f.requests.length, 1); assert.equal(f.planRequests.length, 1); assert.equal(f.finances.length, 2); assert.equal(f.days.length, 1)
+  assert.equal(f.requests.length, 1); assert.equal(f.planRequests.length, 1); assert.equal(f.finances.length, 2); assert.equal(f.cashReads.length, 1); assert.equal(f.days.length, 1)
   f.respond(0, 4, 3); f.actions.selectPeriod('lastMonth')
   assert.equal(f.view.visitsTotal.value, '—'); assert.equal(f.requests.length, 2)
   f.respond(1, 7, 6); f.actions.selectPeriod('today')
@@ -298,7 +499,7 @@ test('order/performance/plan aggregates restore together without persisting raw 
   const previous = fixture(options); previous.hooks.show()
   previous.finances[0].success(previous.cache.data({tradeAmount: 120, salesTargetAmount: 40000, orderCount: 2, pendingAmount: 30, pendingCount: 1, outboundCount: 3, privateCustomerName: 'must-not-store'}))
   previous.finances[1].success(previous.cache.data({completedAmount: null, targetAmount: 500, orderCount: 0}))
-  previous.planRequests[0].success(previous.cache.data({data: {items: [{status: 'PLANNED', customerName: 'must-not-store'}]}}))
+  previous.planRequests[0].success(previous.cache.data({data: {date:'2026-11-11',items: [{status: 'PLANNED', customerName: 'must-not-store'}]}}))
   const f = fixture(options, {storage: previous.cache.storage}); f.hooks.show()
   assert.equal(f.view.tradeAmount.value, '120'); assert.equal(f.view.pendingAmount.value, '30'); assert.equal(f.view.planCount.value, '1')
   assert.equal(f.view.completedAmount.value, null); assert.equal(f.view.targetAmount.value, 500); assert.equal(f.view.progressLabel.value, '待核定')
@@ -306,11 +507,11 @@ test('order/performance/plan aggregates restore together without persisting raw 
 })
 
 
-test('three rapid tab returns reuse all five pending reads when no business data changed', () => {
+test('three rapid tab returns reuse the pending reads including actual receipts when no business data changed', () => {
   const f = fixture({permissions: [...permissions, 'order:read', 'order:payment:read']}); f.hooks.show()
   for (let i=0;i<3;i++) { f.hooks.hide(); f.hooks.show() }
   assert.equal(f.requests.length,1); assert.equal(f.days.length,1)
-  assert.equal(f.planRequests.length,1); assert.equal(f.finances.length,2)
+  assert.equal(f.planRequests.length,1); assert.equal(f.finances.length,2); assert.equal(f.cashReads.length,1)
   f.respond(0,5,4); assert.equal(f.view.visitsTotal.value,'5')
 })
 
@@ -360,4 +561,25 @@ test('missing or invalid sales targets are explicit failures instead of fabricat
     assert.equal(f.view.salesTargetAmount.value, null); assert.equal(f.view.tradeAmount.value, '—')
     assert.match(f.view.financeError.value, /经营数据暂不可用/)
   }
+})
+test('WeCom card drills into the same period, counts additions independently and ignores old responses',async()=>{
+  const f=fixture({permissions:['crm:pool:private-read']})
+  f.hooks.show()
+  assert.equal(f.view.hasStatsSection.value,true)
+  f.actions.selectPeriod('month')
+  assert.deepEqual(f.wecom.map(x=>[x.from,x.to]),[['2026-11-11','2026-11-11'],['2026-11-01','2026-11-11']])
+  f.wecom[1].resolve({active:'8',added:'4',newly:'1',linked:'2',pending:'6'})
+  f.wecom[0].resolve({active:'8',added:'0',newly:'0',linked:'2',pending:'6'})
+  await new Promise(setImmediate)
+  assert.equal(f.view.wecomAdded.value,'4')
+  for(const key of ['ALL','PENDING','LINKED','ADDED']) {
+    f.view.openWecom(key)
+    assert.equal(f.navigations.at(-1),'/pages/wecom/wecom?filter='+key+'&from=2026-11-01&to=2026-11-11')
+  }
+  f.actions.selectPeriod('lastMonth')
+  assert.equal(f.view.wecomAdded.value,'—')
+  assert.equal(f.wecom[2].to,'2026-10-31')
+  f.wecom[2].resolve({active:'8',added:'0',newly:'1',linked:'2',pending:'6'})
+  await new Promise(setImmediate)
+  assert.equal(f.view.wecomAdded.value,'0')
 })

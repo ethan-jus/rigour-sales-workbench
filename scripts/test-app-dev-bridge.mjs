@@ -32,3 +32,23 @@ test('offline device fails without writing to another device', async () => {
   await assert.rejects(repairDevelopmentPorts(async args => { calls.push(args); throw new Error('device offline'); }, 'redmi'), /offline/);
   assert.deepEqual(calls, [['-s', 'redmi', 'reverse', '--list']]);
 });
+
+test('only the local DEV gateway port is configurable, reconnects stay scoped and default restores', async () => {
+  const ports = new Map([['tcp:8000', 'tcp:8000'], ['tcp:26881', 'tcp:26881']]);
+  const run = async args => {
+    assert.deepEqual(args.slice(0, 3), ['-s', 'phone', 'reverse']);
+    if (args[3] === '--list') return [...ports].map(([a,b]) => `Usb ${a} ${b}`).join('\n');
+    ports.set(args[3], args[4]);
+  };
+  for (const invalid of ['0', '00001', '1023', '65536', '-1', '8000', '8001', '26881', 'tcp:9000', 'host:9900']) {
+    await assert.rejects(repairDevelopmentPorts(run, 'phone', invalid), /端口/);
+  }
+  assert.equal(ports.size, 2);
+  assert.deepEqual(await repairDevelopmentPorts(run, 'phone', '36927'), [26880]);
+  assert.deepEqual(await repairDevelopmentPorts(run, 'phone', '36927'), []);
+  ports.delete('tcp:26880');
+  assert.deepEqual(await repairDevelopmentPorts(run, 'phone', '36927'), [26880]);
+  assert.equal(ports.get('tcp:26880'), 'tcp:36927');
+  assert.deepEqual(await repairDevelopmentPorts(run, 'phone'), [26880]);
+  for (const port of ['tcp:26880', 'tcp:26881', 'tcp:8000']) assert.equal(ports.get(port), port);
+});

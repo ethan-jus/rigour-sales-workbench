@@ -192,12 +192,34 @@ test('history entry highlights matching quick periods without changing the query
 })
 
 function receiptFixture() {
- let owner='tenant:one',payload;const timers=[]
- const ctx={exports:{},uni:{},setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout:()=>{},require:n=>n==='vue'?{reactive}:n==='./crm.uts'?{crmOwner:()=>owner,crmCall:async()=>payload,crmObject:v=>v}:n==='./visits.uts'?{apiVisitTime:s=>s}:{}}
+ let owner='tenant:one',payload;const timers=[],paths=[]
+ const wb={exports:{},require:()=>({})};vm.runInNewContext(compile(fs.readFileSync(root+'/services/workbench.uts','utf8')),wb)
+ const ctx={exports:{},uni:{},setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout:()=>{},require:n=>n==='vue'?{reactive}:n==='./crm.uts'?{crmOwner:()=>owner,crmCall:async url=>{paths.push(url);return payload},crmObject:v=>v}:n==='./visits.uts'?{apiVisitTime:s=>s,visitToday:()=> '2026-11-16'}:n==='./workbench.uts'?wb.exports:{}}
  vm.runInNewContext(compile(fs.readFileSync(root+'/services/visit-workbench.uts','utf8')),ctx)
- return {api:ctx.exports,timers,set:v=>payload=object(v),switchOwner:()=>owner='tenant:two',read:status=>ctx.exports.loadVisitBoard('2026-11-16','2026-11-16','all',status??'ALL','',1)}
+ return {api:ctx.exports,timers,paths,set:v=>payload=object(v),switchOwner:()=>owner='tenant:two',read:status=>ctx.exports.loadVisitBoard('2026-11-16','2026-11-16','all',status??'ALL','',1)}
 }
 const delayedBoard=status=>({items:[{id:'visit',captureId:'capture',status}],active:{id:'visit',captureId:'capture',status:'IN_PROGRESS'},total:1,summary:{totalVisitCount:1,firstVisitCount:1}})
+test('visit summary and list reject invalid deep links before calling the backend',async()=>{
+ const f=receiptFixture()
+ for(const [from,to] of [['2025-12-31','2026-01-02'],['2026-11-16','2026-11-17'],['2026-11-16','2026-11-15'],['2026-02-29','2026-03-01']]){
+   await assert.rejects(f.api.loadHomeVisitSummary(from,to),/2026年1月1日/)
+   await assert.rejects(f.api.loadVisitBoard(from,to,'all','ALL','',1),/2026年1月1日/)
+ }
+ assert.deepEqual(f.paths,[])
+})
+test('homepage requests summary only, except while reconciling the current account’s visit receipt',async()=>{
+ const f=receiptFixture(),home=()=>f.api.loadHomeVisitSummary('2026-11-01','2026-11-16')
+ f.set(delayedBoard('IN_PROGRESS'));assert.equal((await home()).summary.totalVisitCount,1)
+ assert.equal(f.paths[0],'/sales/me/visit-workbench?from=2026-11-01&to=2026-11-16&summaryOnly=true')
+ await f.read();assert.match(f.paths[1],/page=1&size=20$/)
+ f.api.rememberVisitReceipt('capture','CANCELLED','2026-11-16T09:00:00Z')
+ await home();assert.match(f.paths[2],/page=1&size=20$/);assert.equal(f.timers.length,1)
+ f.timers[0]();f.set({...delayedBoard('CANCELLED'),summary:{totalVisitCount:0}})
+ assert.equal((await home()).summary.totalVisitCount,0)
+ await home();assert.equal(f.paths.at(-1),f.paths[0])
+ f.api.rememberVisitReceipt('capture','SUBMITTED','2026-11-16T09:00:00Z')
+ f.switchOwner();await home();assert.equal(f.paths.at(-1),f.paths[0])
+})
 test('confirmed cancellation cannot be overwritten by a delayed projection and shared refresh settles on CRM acknowledgment',async()=>{
  const f=receiptFixture();f.api.rememberVisitReceipt('capture','CANCELLED','2026-11-16T09:00:00Z');f.set(delayedBoard('IN_PROGRESS'))
  const r=await f.read();assert.equal(r.items[0].status,'CANCELLED');assert.equal(r.active,null);assert.equal(r.summary.totalVisitCount,1)

@@ -1,28 +1,127 @@
 import { invalidateCustomerCache } from './customer-cache.uts'
-import { crmRoleText, crmCall, crmObject, crmValidateCount, crmValidatePage, CrmContact } from './crm.uts'
-export type WecomSummary = { active: string, linked: string, pending: string, newly: string, status: string, syncedAt: string }
-export type WecomPerson = { id: string, contactId: string, name: string, linked: boolean, storeNames: string, relationText: string }
+import { crmRoleText, crmCall, crmObject, crmValidateCount, crmValidatePage, crmToday, crmTime, CrmContact } from './crm.uts'
+import { workbenchHistoryRange, workbenchHistoryError } from './workbench.uts'
+export type WecomSummary = { active: string, linked: string, pending: string, newly: string, added: string, status: string, syncedAt: string }
+export type WecomLinkedStore = { title: string, address: string }
+export type WecomPerson = { id: string, contactId: string, name: string, avatar: string, linked: boolean, reviewPending: boolean, linkedStores: WecomLinkedStore[], storeBrief: string, storeNames: string, relationText: string, addedOn: string, employee: string, department: string, addedTime: string, channel: string, relationStatus: string, remark: string, tags: string }
 export type WecomPage = { total: number, items: WecomPerson[], cursor: string }
 function count(data: UTSJSONObject, key: string): string { if (!UTSJSONObject.keys(data).includes(key)) throw new Error('企微数量字段缺失'); crmValidateCount(data, key, true); const value = data.getNumber(key); return value == null ? '—' : value!.toString() }
-export async function wecomSummary(): Promise<WecomSummary> {
-  const data = crmObject(await crmCall('/crm/wecom/summary'))
+export async function wecomSummary(from: string = '', to: string = ''): Promise<WecomSummary> {
+  const selected = from.length > 0 || to.length > 0
+  if (selected && !workbenchHistoryRange(from, to, crmToday())) throw new Error(workbenchHistoryError)
+  const data = crmObject(await crmCall('/crm/wecom/summary' + (selected ? '?from=' + from + '&to=' + to : '')))
   const status = data.getString('dataStatus') ?? ''
   if (!['NOT_CONNECTED', 'READY', 'PARTIAL', 'STALE'].includes(status)) throw new Error('企微同步状态不完整')
-  return { active: count(data, 'activeContacts'), linked: count(data, 'linkedContacts'), pending: count(data, 'pendingContacts'), newly: count(data, 'newContacts'), status: status == 'NOT_CONNECTED' ? '尚未接入企微官方同步' : status == 'STALE' ? '超过24小时未同步，以下为最近结果' : status == 'PARTIAL' ? '当前为已同步范围' : '已同步本人企微关系', syncedAt: data.getString('syncedAt') ?? '' } as WecomSummary
+  const active = count(data, 'activeContacts')
+  const linked = count(data, 'linkedContacts')
+  const pending = count(data, 'pendingContacts')
+  const newly = count(data, 'newContacts')
+  if (status == 'NOT_CONNECTED') {
+    // Older servers only report the personal snapshot. Missing data never means zero.
+    const tenant = data.getBoolean('hasTenantSnapshot')
+    const message = tenant == null ? '暂无本人企微同步记录' : tenant! ? '企业已同步，暂无本人企微同步记录' : '暂无企微同步记录'
+    return { active: '—', linked: '—', pending: '—', newly: '—', added: '—', status: message, syncedAt: '' } as WecomSummary
+  }
+  const syncedAt = data.getString('syncedAt') ?? ''
+  if (active == '—' || linked == '—' || pending == '—' || parseFloat(active) != parseFloat(linked) + parseFloat(pending)
+    || !Number.isFinite(Date.parse(syncedAt)) || data.getBoolean('hasTenantSnapshot') == false) throw new Error('企微汇总信息不一致，请刷新重试')
+  const message = status == 'STALE' ? '企微同步已过期，以下为最近结果' : status == 'PARTIAL' ? '当前为已同步范围' : '已同步本人企微关系'
+  // 旧服务没有区间人数，严禁拿本月确认获客或默认零代替。
+  let added = '—'
+  if (selected && data.getNumber('addedContacts') != null) {
+    added = count(data, 'addedContacts')
+    if (data.getString('from') != from || data.getString('to') != to || parseFloat(added) > parseFloat(active)) throw new Error('企微统计日期或人数不一致，请刷新重试')
+  }
+  return { active, linked, pending, newly, added, status: message, syncedAt } as WecomSummary
 }
 export async function wecomPeople(pending: boolean, cursor: string = ''): Promise<WecomPage> {
-  const data = crmObject(await crmCall('/crm/wecom/contacts?pending=' + (pending ? 'true' : 'false') + '&size=20' + (cursor.length > 0 ? '&cursor=' + cursor : '')))
+  const data = crmObject(await crmCall('/crm/wecom/contacts?pending=' + (pending ? 'true' : 'false') + '&size=20' + (cursor.length > 0 ? '&cursor=' + encodeURIComponent(cursor) : '')))
+  return wecomPage(data, pending ? 'PENDING' : 'ALL', cursor, '', '')
+}
+export async function wecomContacts(filter: string, from: string, to: string, keyword: string, cursor: string = ''): Promise<WecomPage> {
+  if (!workbenchHistoryRange(from, to, crmToday())) throw new Error(workbenchHistoryError)
+  if (!['ALL', 'ADDED', 'LINKED', 'PENDING'].includes(filter) || keyword.trim().length > 64) throw new Error('请核对企微筛选条件')
+  const body = { filter, from, to, keyword: keyword.trim(), cursor, size: 20 } as UTSJSONObject
+  return wecomPage(crmObject(await crmCall('/crm/wecom/contacts/query', 'POST', body)), filter, cursor, from, to)
+}
+// Channel labels match the CRM WeCom directory. Missing permission is distinct from an unknown official channel.
+export function wecomChannel(code: number | null): string {
+  if (code == null) return ''
+  switch (code!) {
+    case 1: return '扫描二维码'
+    case 2: return '搜索手机号'
+    case 3: return '分享名片'
+    case 4: return '群聊'
+    case 5: return '手机通讯录'
+    case 6: return '微信联系人'
+    case 8: return '第三方应用客服'
+    case 9: return '搜索邮箱'
+    case 10: return '视频号'
+    case 11: return '日程参与人'
+    case 12: return '会议参与人'
+    case 13: return '微信好友的企业微信'
+    case 14: return '智慧硬件专属客服'
+    case 15: return '上门服务客服'
+    case 201: return '内部成员共享'
+    case 202: return '管理员或负责人分配'
+    default: return '其他渠道'
+  }
+}
+// Mirror the CRM avatar allow-list. Do not load arbitrary external URLs, user info or fragments.
+export function wecomAvatar(raw: string): string {
+  if (raw.length > 2048 || /[\s\\#\x00-\x1f\x7f]/.test(raw)) return ''
+  if (!/^https:\/\/(wx\.qlogo\.cn|wework\.qpic\.cn|thirdwx\.qlogo\.cn|wx\.qpic\.cn|mmhead\.c2c\.wechat\.com|mmhead\.hk\.wechat\.com)\//.test(raw.toLowerCase())) return ''
+  return raw
+}
+function wecomPage(data: UTSJSONObject, filter: string, cursor: string, from: string, to: string): WecomPage {
   crmValidatePage(data)
   const rows = data['items'] as UTSJSONObject[]
+  const total = data.getNumber('total') ?? 0
+  const next = data.getString('nextCursor') ?? ''
+  if (rows.length > 20 || rows.length > total || (next.length > 0 && (next == cursor || rows.length == 0))) throw new Error('企微分页信息不一致，请刷新重试')
+  const seen: string[] = []
   const items = rows.map((row: UTSJSONObject): WecomPerson => {
+    const key = row.getString('id') ?? ''
+    if (seen.includes(key) || row.getBoolean('linked') == null || !Array.isArray(row['stores'])) throw new Error('企微关联信息不完整，请刷新重试')
+    seen.push(key)
     const stores = (row['stores'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
     const linked = row.getBoolean('linked') ?? false
-    return { id: row.getString('id') ?? '', contactId: row.getString('contactId') ?? '', name: row.getString('name') ?? '', linked: linked, storeNames: stores.length > 0 ? stores.map((s: UTSJSONObject): string => {
+    const reviewPending = row.getBoolean('reviewPending') ?? false
+    if (reviewPending && linked) throw new Error('企微审核状态不一致，请刷新重试')
+    const addedOn = row.getString('addedOn') ?? ''
+    if ((filter == 'PENDING' && linked) || (filter == 'LINKED' && !linked) || (!linked && stores.length > 0)
+      || (filter == 'ADDED' && (addedOn < from || addedOn > to || !workbenchHistoryRange(addedOn, addedOn, to)))) throw new Error('企微关联信息不一致，请刷新重试')
+    const official = row.getJSON('official')
+    let addedTime = ''
+    let tags = ''
+    if (official != null) {
+      if (official!.getString('state') != 'ACTIVE') throw new Error('企微关系已变化，请刷新')
+      const rawTime = official!.getString('addedAt') ?? ''
+      const formatted = crmTime(rawTime)
+      if (formatted == '暂无' || addedOn.length != 10 || formatted.substring(0, 5) != addedOn.substring(5)
+        || new Date(Date.parse(rawTime) + 8 * 3600000).getUTCFullYear().toString() != addedOn.substring(0, 4)) throw new Error('企微添加时间不一致，请刷新')
+      addedTime = addedOn.substring(0, 5) + formatted
+      if (Array.isArray(official!['tags'])) tags = (official!['tags'] as string[]).join(' · ')
+    }
+    const first = stores.length > 0 ? (stores[0].getString('name') ?? '').trim() : ''
+    const storeBrief = first.length > 0 ? first + (stores.length > 1 ? ' 等' + stores.length.toString() + '家' : '') : ''
+    const avatar = wecomAvatar(official?.getString('avatarUrl') ?? '')
+    // Preserve one record per store. The Chinese list delimiter can occur in names and street addresses.
+    const linkedStores = stores.map((s: UTSJSONObject): WecomLinkedStore => {
       const text = crmRoleText(s)
-      return (s.getString('name') ?? '') + (text.length > 0 ? '（' + text + '）' : '')
-    }).join('、') : linked ? '已关联（当前无查看权限）' : '待关联门店', relationText: '' } as WecomPerson
+      const address = (s.getString('address') ?? '').trim()
+      const title = (s.getString('name') ?? '').trim() + (text.length > 0 ? '（' + text + '）' : '')
+      return { title, address } as WecomLinkedStore
+    })
+    const storeNames = linkedStores.length > 0 ? linkedStores.map((s: WecomLinkedStore): string =>
+      s.title + (s.address.length > 0 ? '\n' + s.address : '')).join('、') : linked ? '已关联（当前无查看权限）' : '待关联门店'
+    return { id: key, contactId: row.getString('contactId') ?? '', name: row.getString('name') ?? '', linked, reviewPending,
+    linkedStores, storeBrief, avatar, storeNames, relationText: '', addedOn,
+    employee: official?.getString('employeeName') ?? '', department: official?.getString('department') ?? '',
+    channel: wecomChannel(official?.getNumber('addWay') ?? null), addedTime, remark: official?.getString('remark') ?? '',
+    tags, relationStatus: official == null ? '' : '有效' } as WecomPerson
   })
-  return { total: data.getNumber('total') ?? 0, items: items, cursor: data.getString('nextCursor') ?? '' } as WecomPage
+  return { total, items, cursor: next } as WecomPage
 }
 export type PersonOption = { identity: string, selection: string, nickname: string, source: string, version: string, linked: boolean, currentContact: string, visit: string, until: number }
 export type PersonOptions = { items: PersonOption[], next: string, until: number }

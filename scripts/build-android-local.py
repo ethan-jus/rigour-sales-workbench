@@ -80,6 +80,18 @@ def build(install=False, debug_base=False):
     application = root.find('application')
     if debug_base:
         ET.SubElement(application, 'meta-data', {A + 'name': 'DCLOUD_DEBUG', A + 'value': 'true'})
+        # 开发机通过 ADB reverse 联调，仅允许本机回环。正式包保持原清单及 HTTPS 约束。
+        application.set(A + 'networkSecurityConfig', '@xml/rigour_dev_network')
+        policy = PROJECT / 'src/main/res/xml/rigour_dev_network.xml'
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text("""<network-security-config>
+    <base-config cleartextTrafficPermitted="false"/>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>
+""", encoding='utf-8')
     extension = ET.parse(APP / 'AndroidManifest.xml').getroot()
     for node in extension:
         if node.tag == 'application':
@@ -147,7 +159,10 @@ def build(install=False, debug_base=False):
     if debug_base:
         target = APP / 'unpackage/debug/android_debug.apk'
         if target.exists(): copy(target, OUT / ('android_debug.' + hashlib.sha256(target.read_bytes()).hexdigest()[:12] + '.bak.apk'))
-        copy(apk, target)
+        # 旧基座可能与历史验收产物是硬链接，替换目录项而非就地改写。
+        temporary = target.with_suffix('.tmp.apk')
+        copy(apk, temporary)
+        temporary.replace(target)
     if install:
         adb = ANDROID / 'platform-tools/adb'
         devices = [line.split()[0] for line in run([adb, 'devices'], True).splitlines()[1:] if line.endswith('\tdevice')]

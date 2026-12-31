@@ -1,0 +1,179 @@
+import { crmCall, crmMutation, crmObject, crmStore, crmValidatePage, crmTime, CrmArea, CrmStore, CrmPage } from './crm.uts'
+import { invalidateCustomerCache } from './customer-cache.uts'
+
+export type LinkCapability = { enabled: boolean, canSubmit: boolean, canReview: boolean, fresh: boolean }
+export type LinkOption = { id: string, name: string, role: string, personRevision: number, relationRevision: number }
+export type LinkPreview = { reviewId: string, identityId: string, nickname: string, storeId: string, storeName: string, address: string, mode: string, version: string, knownPerson: boolean, contacts: LinkOption[] }
+export type LinkReceipt = { id: string, state: string }
+export type LinkItem = { id: string, identityId: string, nickname: string, storeId: string, storeName: string, address: string, state: string, mode: string, name: string, role: string, reason: string, decisionReason: string, submittedAt: string }
+export type LinkPage = { items: LinkItem[], cursor: string }
+
+const linkPath = '/crm/wecom/store-links'
+const linkChanged = '企微联系人或门店资料已变化，请刷新后重新确认'
+
+function linkId(value: string): string {
+  // Keep all 64-bit identifiers as strings, including cursors and values posted back to CRM.
+  if (!/^[1-9][0-9]{0,18}$/.test(value)) throw new Error('关联标识无效，请刷新重试')
+  return value
+}
+function linkText(data: UTSJSONObject, key: string): string {
+  const value = data.getString(key) ?? ''
+  if (value.trim().length == 0) throw new Error(linkChanged)
+  return value
+}
+function linkFlag(data: UTSJSONObject, key: string): boolean {
+  const value = data.getBoolean(key)
+  if (value == null) throw new Error('企微权限资料不完整，请刷新重试')
+  return value!
+}
+function linkInput(raw: string, max: number, label: string): string {
+  if (raw.trim().length == 0 || raw.trim().length > max || /[\x00-\x1f\x7f-\x9f]/.test(raw)) throw new Error('请填写有效的' + label + '，最多' + max.toString() + '字')
+  return raw.trim()
+}
+function linkVersion(row: UTSJSONObject, key: string): number {
+  const n = row.getNumber(key) ?? 0
+  if (n < 1 || !Number.isFinite(n) || Math.floor(n) != n) throw new Error(linkChanged)
+  return n
+}
+function linkCursor(data: UTSJSONObject, prior: string, count: number): string {
+  const next = data.getString('nextCursor') ?? ''
+  if ((data['nextCursor'] != null && data.getString('nextCursor') == null) || count > 20 || (next.length > 0 && (next == prior || count == 0))) throw new Error('分页结果不完整，请刷新重试')
+  return next.length > 0 ? linkId(next) : ''
+}
+export async function linkCapability(): Promise<LinkCapability> {
+  const data = crmObject(await crmCall(linkPath + '/capability'))
+  const enabled = linkFlag(data, 'enabled')
+  const canSubmit = linkFlag(data, 'canSubmit')
+  const canReview = linkFlag(data, 'canReview')
+  const fresh = linkFlag(data, 'fresh')
+  if (!enabled && (canSubmit || canReview || fresh)) throw new Error('企微权限已变化，请刷新重试')
+  return { enabled, canSubmit, canReview, fresh } as LinkCapability
+}
+export async function linkAreas(): Promise<CrmArea[]> {
+  const data = crmObject(await crmCall('/crm/stores/context?view=ALL'))
+  if (!Array.isArray(data['areas'])) throw new Error('授权地区加载失败，请重试')
+  const seen: string[] = []
+  const rows = data['areas'] as UTSJSONObject[]
+  return rows.map((row: UTSJSONObject): CrmArea => {
+    const code = linkText(row, 'code')
+    const level = linkText(row, 'level')
+    const parent = row.getString('parentCode') ?? ''
+    if (seen.includes(code) || !/^[0-9]{6}$/.test(code) || !['PROVINCE', 'PREFECTURE', 'COUNTY'].includes(level)
+      || (level != 'PROVINCE' && !/^[0-9]{6}$/.test(parent))) throw new Error('授权地区已变更，请刷新重试')
+    seen.push(code)
+    return { code, name: linkText(row, 'name'), level, parent } as CrmArea
+  })
+}
+export async function linkStores(keyword: string, province: string, city: string, county: string, cursor: string = ''): Promise<CrmPage> {
+  for (const code of [province, city, county]) {
+    if (code.length > 0 && !/^[0-9]{6}$/.test(code)) throw new Error('请选择有效地区')
+  }
+  if (province.length == 0 && (city.length > 0 || county.length > 0)) throw new Error('请先选择省份')
+  if (keyword.trim().length > 100) throw new Error('门店关键词最多100字')
+  // A binding decision must not use a cached list from an older area, owner or permission scope.
+  const path = '/crm/stores?view=ALL&size=20&recordStatus=ACTIVE&keyword=' + encodeURIComponent(keyword.trim())
+    + '&province=' + province + '&city=' + city + '&county=' + county + (cursor.length > 0 ? '&cursor=' + linkId(cursor) : '')
+  const data = crmObject(await crmCall(path))
+  crmValidatePage(data)
+  const rows = data['items'] as UTSJSONObject[]
+  const total = data.getNumber('total') ?? 0
+  if (rows.length > total || (cursor.length == 0 && total > 0 && rows.length == 0)) throw new Error(linkChanged)
+  const seen: string[] = []
+  const items = rows.map((row: UTSJSONObject): CrmStore => {
+    const store = crmStore(row)
+    if (seen.includes(store.id) || store.name.trim().length == 0 || (row.getString('recordStatus') ?? 'ACTIVE') != 'ACTIVE') throw new Error(linkChanged)
+    seen.push(linkId(store.id))
+    return store
+  })
+  return { items, total, cursor: linkCursor(data, cursor, items.length) } as CrmPage
+}
+function parseLinkPreview(data: UTSJSONObject, identityId: string, storeId: string, storeName: string, address: string, reviewId: string): LinkPreview {
+  const review = reviewId.length > 0
+  const mode = linkText(data, 'mode')
+  const version = linkText(data, 'version')
+  const knownPerson = linkFlag(data, 'knownPerson')
+  if (linkText(data, 'identityId') != identityId || linkText(data, 'storeId') != storeId || linkText(data, 'storeName') != storeName
+    || linkText(data, 'address') != address || !['DIRECT', 'REVIEW', 'PENDING', 'LINKED'].includes(mode) || (review && mode != 'REVIEW')
+    || !/^[a-f0-9]{64}$/.test(version) || !Array.isArray(data['contacts'])) throw new Error(linkChanged)
+  const rows = data['contacts'] as UTSJSONObject[]
+  if (rows.length > 0 && (knownPerson || (!review && mode != 'DIRECT'))) throw new Error(linkChanged)
+  const seen: string[] = []
+  const contacts = rows.map((row: UTSJSONObject): LinkOption => {
+    const id = linkId(linkText(row, 'id'))
+    if (seen.includes(id)) throw new Error(linkChanged)
+    seen.push(id)
+    return { id, name: linkText(row, 'name'), role: linkText(row, 'role'), personRevision: linkVersion(row, 'personRevision'), relationRevision: linkVersion(row, 'relationRevision') } as LinkOption
+  })
+  return { reviewId, identityId, nickname: linkText(data, 'nickname'), storeId, storeName, address, mode, version, knownPerson, contacts } as LinkPreview
+}
+export async function linkPreview(identityId: string, store: CrmStore): Promise<LinkPreview> {
+  if (store.address.trim().length == 0 || store.displayAddress.trim().length == 0) throw new Error('门店地址不完整，请先核实地址')
+  const body = { identityId: linkId(identityId), storeId: linkId(store.id) } as UTSJSONObject
+  return parseLinkPreview(crmObject(await crmCall(linkPath + '/preview', 'POST', body)), identityId, store.id, store.name, store.displayAddress, '')
+}
+function linkChoice(preview: LinkPreview, choice: LinkOption | null): UTSJSONObject | null {
+  if (choice == null) return null
+  const option = choice!
+  const valid = preview.contacts.some((row: LinkOption): boolean => row.id == option.id && row.name == option.name
+    && row.role == option.role && row.personRevision == option.personRevision && row.relationRevision == option.relationRevision)
+  if (!valid || preview.knownPerson) throw new Error(linkChanged)
+  return { id: linkId(option.id), personRevision: option.personRevision, relationRevision: option.relationRevision } as UTSJSONObject
+}
+function linkReceipt(response: UTSJSONObject, expectedId: string, state: string): LinkReceipt {
+  const data = crmObject(response)
+  const id = linkId(linkText(data, 'id'))
+  if ((expectedId.length > 0 && id != expectedId) || linkText(data, 'state') != state) throw new Error('处理状态已变化，请先刷新关联记录核实')
+  return { id, state } as LinkReceipt
+}
+export async function linkSubmit(preview: LinkPreview, name: string, role: string, reason: string, choice: LinkOption | null): Promise<LinkReceipt> {
+  if (preview.reviewId.length > 0 || !['DIRECT', 'REVIEW'].includes(preview.mode) || !/^[a-f0-9]{64}$/.test(preview.version)
+    || (choice != null && (preview.mode != 'DIRECT' || choice!.name.trim() != name.trim() || choice!.role.trim() != role.trim()))) throw new Error(linkChanged)
+  const body = { identityId: linkId(preview.identityId), storeId: linkId(preview.storeId), mode: preview.mode, version: preview.version,
+    name: linkInput(name, 100, '姓名'), role: linkInput(role, 50, '门店角色'), reason: linkInput(reason, 500, '核实依据'), contact: linkChoice(preview, choice) } as UTSJSONObject
+  // crmMutation retains the same account-scoped key on lost receipts. No background retries or offline writes.
+  const response = await crmMutation(linkPath, 'POST', body)
+  return linkReceipt(response, '', preview.mode == 'DIRECT' ? 'CONFIRMED' : 'PENDING')
+}
+export async function linkRequests(review: boolean, cursor: string = '', identityId: string = ''): Promise<LinkPage> {
+  if (review && identityId.length > 0) throw new Error(linkChanged)
+  const path = linkPath + '?review=' + (review ? 'true' : 'false') + '&size=20' + (cursor.length > 0 ? '&cursor=' + linkId(cursor) : '')
+    + (identityId.length > 0 ? '&identityId=' + linkId(identityId) : '')
+  const data = crmObject(await crmCall(path))
+  if (!Array.isArray(data['items'])) throw new Error('关联记录不完整，请刷新重试')
+  const rows = data['items'] as UTSJSONObject[]
+  const seen: string[] = []
+  const items = rows.map((row: UTSJSONObject): LinkItem => {
+    const id = linkId(linkText(row, 'id'))
+    const ownerId = linkId(linkText(row, 'identityId'))
+    if (identityId.length > 0 && ownerId != identityId) throw new Error(linkChanged)
+    const state = linkText(row, 'state')
+    const mode = linkText(row, 'mode')
+    const submittedAt = linkText(row, 'submittedAt')
+    if (seen.includes(id) || !['DIRECT', 'REVIEW'].includes(mode) || !['PENDING', 'CONFIRMED', 'CANCELLED', 'REJECTED'].includes(state)
+      || (review && state != 'PENDING') || (mode == 'DIRECT' && state != 'CONFIRMED') || crmTime(submittedAt) == '暂无') throw new Error(linkChanged)
+    seen.push(id)
+    return { id, identityId: ownerId, nickname: linkText(row, 'nickname'), storeId: linkId(linkText(row, 'storeId')),
+      storeName: linkText(row, 'storeName'), address: row.getString('address') ?? '', state, mode, name: linkText(row, 'name'), role: linkText(row, 'role'),
+      reason: linkText(row, 'reason'), decisionReason: row.getString('decisionReason') ?? '', submittedAt } as LinkItem
+  })
+  return { items, cursor: linkCursor(data, cursor, items.length) } as LinkPage
+}
+export async function linkCancel(id: string): Promise<LinkReceipt> {
+  const response = await crmCall(linkPath + '/' + linkId(id) + '/cancel', 'POST')
+  invalidateCustomerCache()
+  return linkReceipt(response, id, 'CANCELLED')
+}
+export async function linkReview(item: LinkItem): Promise<LinkPreview> {
+  if (item.mode != 'REVIEW' || item.state != 'PENDING') throw new Error(linkChanged)
+  const data = crmObject(await crmCall(linkPath + '/' + linkId(item.id) + '/review'))
+  if (linkText(data, 'nickname') != item.nickname) throw new Error(linkChanged)
+  return parseLinkPreview(data, item.identityId, item.storeId, item.storeName, item.address, item.id)
+}
+export async function linkDecision(id: string, preview: LinkPreview | null, approve: boolean, reason: string, choice: LinkOption | null): Promise<LinkReceipt> {
+  if ((approve && preview == null) || (!approve && choice != null)) throw new Error(linkChanged)
+  if (preview != null && (preview!.reviewId != id || preview!.mode != 'REVIEW' || !/^[a-f0-9]{64}$/.test(preview!.version))) throw new Error(linkChanged)
+  const body = { approve, reason: linkInput(reason, 500, '审核说明'), version: approve ? preview!.version : null,
+    contact: approve ? linkChoice(preview!, choice) : null } as UTSJSONObject
+  const response = await crmMutation(linkPath + '/' + linkId(id) + '/decision', 'POST', body)
+  return linkReceipt(response, id, approve ? 'CONFIRMED' : 'REJECTED')
+}

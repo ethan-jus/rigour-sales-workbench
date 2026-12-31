@@ -1,7 +1,8 @@
 import { recordWorkDiagnostic } from './work-diagnostics.uts'
 import { reactive } from 'vue'
 import { crmCall, crmObject, crmOwner } from './crm.uts'
-import { apiVisitTime } from './visits.uts'
+import { apiVisitTime, visitToday } from './visits.uts'
+import { workbenchHistoryRange, workbenchHistoryError } from './workbench.uts'
 
 export type VisitBoardRow = { id: string, storeId: string, captureId: string, name: string, address: string, state: string, label: string, time: string, reason: string }
 export type VisitPlanRow = { id: string, storeId: string, name: string, address: string, objective: string, status: string, visitId: string, actionCode: string }
@@ -87,9 +88,19 @@ export function visitBoardQuery(from: string, to: string, kind: string, status: 
   return '/sales/me/visit-workbench?from=' + from + '&to=' + to + '&kind=' + kind + '&status=' + status + '&keyword=' + encodeURIComponent(keyword.trim()) + '&page=' + page.toString() + '&size=20'
 }
 export async function loadVisitBoard(from: string, to: string, kind: string, status: string, keyword: string, page: number): Promise<UTSJSONObject> {
+  if (!workbenchHistoryRange(from, to, visitToday())) throw new Error(workbenchHistoryError)
   const owner = crmOwner(); const data = crmObject(await crmCall(visitBoardQuery(from, to, kind, status, keyword, page)))
   if (owner == crmOwner()) applyVisitReceipts(data, status)
   return data
+}
+export async function loadHomeVisitSummary(from: string, to: string): Promise<UTSJSONObject> {
+  if (!workbenchHistoryRange(from, to, visitToday())) throw new Error(workbenchHistoryError)
+  ensureReceiptOwner()
+  // 离店、取消和提交回执尚未同步到 CRM 时，仍用明细确认状态并触发有限重读。
+  if (receipts.some((receipt: VisitReceipt): boolean => receipt.attempts > 0)) {
+    return await loadVisitBoard(from, to, 'all', 'ALL', '', 1)
+  }
+  return crmObject(await crmCall('/sales/me/visit-workbench?from=' + from + '&to=' + to + '&summaryOnly=true'))
 }
 export function openVisitBoardRow(row: VisitBoardRow): void {
   if (row.captureId.length == 0) { uni.showToast({ title: '拜访采集信息缺失，请刷新', icon: 'none' }); return }
