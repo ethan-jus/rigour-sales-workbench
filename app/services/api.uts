@@ -8,11 +8,11 @@ import { reportWorkRequest } from './work-request-diagnostics.uts'
 
 export function apiErrorMessage(code: string, status: number): string {
   if (status == 503 && code == 'MAP_BACKUP_UNAVAILABLE') return '高德未找到匹配门店，天地图暂时无法查询。可以手动提报。'
-  if (status == 503 && code == 'AMAP_DAILY_LIMIT') return '高德查询额度受限。可查公司门店，或手动新增并提交审核。'
+  if (status == 503 && code == 'AMAP_DAILY_LIMIT') return '高德查询额度受限。可查全部门店，或手动新增并提交审核。'
   if (status == 503 && code == 'AMAP_RATE_LIMIT') return '地图查询繁忙，可稍后重试或手动新增。'
-  if (status == 503 && code == 'AMAP_BUDGET_LIMIT') return '地图查询已达系统预算，可查公司门店或手动新增。'
-  if (status == 503 && code == 'MAP_BOTH_UNAVAILABLE') return '高德和天地图暂时都无法查询。可查公司门店，或手动新增并提交审核。'
-  if (status == 503 && code == 'MAP_PAUSED') return '地图服务已暂停，可查公司门店或手动新增。'
+  if (status == 503 && code == 'AMAP_BUDGET_LIMIT') return '地图查询已达系统预算，可查全部门店或手动新增。'
+  if (status == 503 && code == 'MAP_BOTH_UNAVAILABLE') return '高德和天地图暂时都无法查询。可查全部门店，或手动新增并提交审核。'
+  if (status == 503 && code == 'MAP_PAUSED') return '地图服务已暂停，可查全部门店或手动新增。'
   if (status == 503 && code == 'MAP_UNAVAILABLE') return '地图暂时无法查询，可稍后重试或手动新增。'
   if (status == 401) return '登录已失效，请重新登录公司账号。'
   if (status == 403) {

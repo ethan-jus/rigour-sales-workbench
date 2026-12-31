@@ -22,12 +22,12 @@
       </view>
       <text class="i-caption poi-tip">请核对门店门牌与分店名称，确保与实际门店一致。</text>
       <text v-if="replaceOnSuccess == true && selected!.state == 'NEW'" class="i-caption poi-tip">将使用地图原始资料建档。手填内容不会提交，原提报记录保留。</text>
-      <view v-if="selected!.state == 'REVIEW'" class="i-notice"><text class="i-notice-text">这家店与公司名录中的门店相似。确认为不同门店时，可提交门头照和门牌供核验。</text></view>
+      <view v-if="selected!.state == 'REVIEW'" class="i-notice"><text class="i-notice-text">这家店与已有门店相似。确认为不同门店时，可提交门头照和门牌供核验。</text></view>
     </view></scroll-view>
     <view v-if="error.length > 0" class="c-error i-inline-error"><text class="c-error-text">{{ error }}</text><button v-if="!manualRequired" class="poi-secondary" :disabled="busy" @click="recheck">重新查重</button></view>
-      <view v-if="directoryError.length > 0" class="c-error i-inline-error"><text class="c-error-text">公司门店查询失败。{{ directoryError }}</text><button class="poi-secondary" @click="emit('retryDirectory')">重试</button></view>
+      <view v-if="directoryError.length > 0" class="c-error i-inline-error"><text class="c-error-text">门店查询失败。{{ directoryError }}</text><button class="poi-secondary" @click="emit('retryDirectory')">重试</button></view>
       <view v-if="manualRequired" class="i-footer"><button class="i-primary" :disabled="busy || !directoryReady" @click="manual">{{ detailLimited ? '手动填写，提交核验' : '带入门店资料，手动提报' }}</button></view>
-      <view v-else-if="selected != null" class="i-footer"><text class="i-caption poi-footer-hint">{{ selected!.state == 'NEW' ? '无需审核，加入公海后可认领到「我的客户」。' : '提交后可在「我的提报」查看进度。' }}</text><button class="i-primary" :disabled="busy || !directoryReady || selected!.state == 'UNAVAILABLE'" @click="admit">{{ !directoryReady ? (directoryError.length > 0 ? '等待重新查重' : '正在核对公司门店…') : busy ? '正在加入公海…' : selected!.state == 'REVIEW' ? '确为不同门店，提交核验' : '加入公海' }}</button></view>
+      <view v-else-if="selected != null" class="i-footer"><text class="i-caption poi-footer-hint">{{ selected!.state == 'NEW' ? '无需审核，加入公海后可认领到「我的客户」。' : '提交后可在「我的提报」查看进度。' }}</text><button class="i-primary" :disabled="busy || !directoryReady || selected!.state == 'UNAVAILABLE'" @click="admit">{{ !directoryReady ? (directoryError.length > 0 ? '等待重新查重' : '正在核对已有门店…') : busy ? '正在加入公海…' : selected!.state == 'REVIEW' ? '确为不同门店，提交核验' : '加入公海' }}</button></view>
   </view>
 </template>
 <script setup lang="uts">

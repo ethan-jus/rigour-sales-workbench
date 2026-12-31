@@ -29,7 +29,7 @@
       <view class="c-content c-list-header">
         <view class="c-search">
           <work-image class="c-icon" src="/static/customers/search.svg" />
-          <input class="c-input" v-model="keyword" :focus="autoFocus" :placeholder="kind == 'PUBLIC' && canDevelop && canPublic ? '输入店名或地址，先查公司名录' : '搜索门店名称或地址'" placeholder-style="color: #7e8792" confirm-type="search" @confirm="submitSearch" />
+          <input class="c-input" v-model="keyword" :focus="autoFocus" placeholder="搜索门店名称或地址" placeholder-style="color: #7e8792" confirm-type="search" @confirm="submitSearch" />
           <button v-if="kind == 'PUBLIC' && keyword.length > 0" class="pool-clear" aria-label="清空搜索" @click="clearSearch">×</button>
           <button :class="kind == 'PUBLIC' ? 'pool-search-submit' : 'c-search-button'" @click="submitSearch">搜索</button>
         </view>
@@ -42,13 +42,13 @@
         <view v-if="kind != 'PUBLIC'" class="c-filters"><view class="sw-row sw-grow"><view v-if="kind == 'MINE'" class="c-filter" @click="choosePhase"><text class="c-filter-text">{{ phaseTitle }}</text><work-image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="kind == 'MINE'" class="c-filter" @click="chooseProtection"><text class="c-filter-text">{{ protectionTitle }}</text><work-image class="c-arrow" src="/static/home/chevron-down.svg" /></view><view v-if="cohort" class="c-filter" @click="explain"><text v-if="kind == 'COOPERATED'" class="c-muted">{{ periodLabel }} · </text><text class="c-muted">统计口径 ⓘ</text></view></view><text class="c-count-pill">{{ countLabel }}</text></view>
         <view v-if="!cohort && kind != 'PUBLIC'" class="c-nearby-bar"><view class="sw-grow"><text class="c-nearby-title">{{ nearDisplayed ? '离我最近 · 直线距离' : '默认顺序 · 定位后按距离排序' }}</text><text class="c-nearby-hint">{{ locationError.length > 0 ? locationError : loading && nearAnchor != null ? '正在更新附近排序，保留当前列表' : nearChanged ? '位置已变化，刷新后重新排序' : locationTime.length > 0 ? '距离更新于 ' + locationTime : nearAnchor != null ? '按上次位置显示，后台更新中' : '正在后台获取位置，可先查看客户' }}</text></view><button class="pool-control c-nearby-btn" :disabled="locationBusy || busy || loading" @click="refreshNearby">{{ locationBusy ? '更新中…' : '刷新附近' }}</button></view>
         <view v-if="finding && (companyError.length > 0 || mapError.length > 0)" class="c-error">
-          <text class="c-error-text">{{ companyError.length > 0 ? '公司门店查询失败。' + companyError : mapError }}</text>
-          <button v-if="companyError.length > 0" class="pool-control" @click="search">重查公司门店</button>
+          <text class="c-error-text">{{ companyError.length > 0 ? '门店查询失败。' + companyError : mapError }}</text>
+          <button v-if="companyError.length > 0" class="pool-control" @click="search">重新查询</button>
           <button v-else-if="retryNearby && !mapDailyLimit" class="pool-control" :disabled="!canSearchNearby" @click="searchNearby">重试附近搜索</button>
           <button v-else-if="!mapDailyLimit" class="pool-control" :disabled="!canSearchMap" @click="searchMap">重试地图搜索</button>
         </view>
         <view v-if="showMapResults && companyRows.length > 0" class="c-segment">
-          <button :class="mapSelected ? 'c-period pool-source' : 'c-period pool-source c-period-active'" @click="preferMap = false">公司名录 {{ companyRows.length }}</button>
+          <button :class="mapSelected ? 'c-period pool-source' : 'c-period pool-source c-period-active'" @click="preferMap = false">全部门店 {{ companyRows.length }}</button>
           <button :class="mapSelected ? 'c-period pool-source c-period-active' : 'c-period pool-source'" @click="preferMap = true">{{ mapBusy ? '地图搜索中…' : !mapDone ? '地图找店' : '地图结果 ' + visibleMapRows.length.toString() }}</button>
         </view>
         <view v-if="!chooseMapSearch && (showMapResults || canSearchNearby) && mapError.length == 0 && companyError.length == 0" class="pool-search-info">
@@ -59,85 +59,40 @@
       </view>
     </view>
     <list-view v-if="!combinedEmpty" :key="resultListKey" class="c-native-list" direction="vertical" @scrolltolower="more">
-      <list-item v-if="kind == 'PUBLIC' && !finding && canPublic && rows.length > 0" type="pool-heading">
-        <view class="pool-section c-list-content"><text class="c-heading">公海待认领</text><text class="c-muted">{{ countLabel }}</text></view>
+      <list-item v-if="kind == 'PUBLIC' && !showMapResults && browseRows.length > 0" type="pool-heading">
+        <view class="pool-section c-list-content">
+          <text class="c-heading">{{ finding && !recent ? '全部门店' : '公海待认领' }}</text>
+          <text class="c-muted">{{ finding ? (companyMore ? '已显示 ' : '') + browseRows.length.toString() + '家' : countLabel }}</text>
+        </view>
       </list-item>
-      <list-item v-for="row in browseRows" :key="row.id" type="customer">
-        <view class="c-list-wrap"><view class="c-list-row" @click="open(row)">
-          <view class="pool-result-title">
-            <text class="c-name">{{ row.name }}</text>
-            <text v-if="row.tag.length > 0" class="c-tag">{{ row.tag }}</text>
-            <text v-if="!cohort && row.distanceText.length > 0" class="store-distance">{{ row.distanceText }}</text>
-            <work-image v-if="kind != 'PUBLIC' && (cohort || row.distanceText.length == 0)" class="c-arrow" src="/static/home/chevron-right.svg" />
-          </view>
-          <text v-if="row.address.length > 0" class="c-address">{{ row.address }}</text>
-          <view class="pool-result-footer">
-            <view class="pool-result-info">
-              <view v-if="row.source != 'ORDER'" class="pool-origin"><store-source-badge :source="row.creationSource ?? 'UNKNOWN'" /></view>
-              <text v-if="row.meta.length > 0" class="pool-result-state">{{ row.meta }}</text>
-            </view>
-            <text v-if="row.deadline.length > 0" class="c-muted">{{ row.deadline }}</text>
-            <view v-if="kind == 'PUBLIC' && canClaim" class="c-claim-hit" hover-class="c-pressed" @click.stop="claim(row)">
-              <view :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim c-claim-disabled' : 'c-claim'">
-                <text :class="busy || loading || error.length > 0 || row.blocked.length > 0 ? 'c-claim-text c-claim-text-disabled' : 'c-claim-text'">{{ row.blocked.length == 0 && (loading || error.length > 0) ? '待核实' : row.claimLabel }}</text>
-              </view>
-            </view>
-          </view>
-          <view v-if="row.blocked.length > 0" class="c-claim-notice"><text class="c-claim-message">{{ row.blocked }}</text></view>
-        </view></view>
+      <list-item v-for="(row, index) in browseRows" :key="row.id.length > 0 ? row.id : row.source + index.toString()" type="customer">
+        <store-list-card :name="row.name" :address="finding ? resultAddress(row.name, row.address) : row.address"
+          :distance="cohort ? '' : row.distanceText" :origin="row.source == 'ORDER' ? '' : (row.creationSource ?? 'UNKNOWN')"
+          :meta="row.meta" :tag="row.tag" :deadline="row.deadline" :notice="row.blocked" :arrow="kind != 'PUBLIC'"
+          :action="claimAction(row)" :disabled="busy || claimPending || row.blocked.length > 0"
+          @open="open(row)" @action="claim(row)" />
       </list-item>
       <list-item v-if="!finding" type="status"><view class="c-list-content">
       <view v-if="error.length > 0" class="c-error"><text class="c-error-text">{{ error }}</text><button :class="kind == 'PUBLIC' ? 'pool-control' : 'sw-text-button'" :disabled="loading" @click="search">重试</button></view>
       <view v-if="(!loading || total != null) && error.length == 0 && rows.length == 0 && (kind != 'PUBLIC' || (canPublic && !showMapResults))" class="c-empty"><text class="c-muted">{{ kind == 'PUBLIC' ? '当前范围内没有公海门店' : '暂无符合条件的客户' }}</text><button v-if="kind != 'PUBLIC' && keyword.length > 0" class="sw-text-button" @click="clearSearch">清空搜索</button></view>
       <button v-if="cursor.length > 0" :class="kind == 'PUBLIC' ? 'pool-control pool-more-btn' : 'sw-text-button'" :disabled="loading" @click="more">{{ loading ? '加载中…' : '加载更多' }}</button><text v-else-if="loading && total == null && rows.length == 0" class="c-muted c-section">正在加载客户…</text>
       </view></list-item>
-      <list-item v-for="(row, index) in displayedCompanyRows" :key="'company-' + index.toString()" type="company-result">
-        <view class="c-list-wrap"><view class="c-list-row pool-result">
-          <view class="pool-result-title">
-            <text class="pool-name">{{ row.match.name }}</text>
-            <text v-if="row.distance.length > 0" class="store-distance">{{ row.distance }}</text>
-          </view>
-          <text class="c-address">{{ row.address }}</text>
-          <view class="pool-result-footer">
-            <view class="pool-result-info">
-              <view class="pool-origin"><store-source-badge :source="row.match.creationSource" /></view>
-              <text class="pool-result-state">{{ row.match.label }}</text>
-            </view>
-            <view v-if="row.match.storeId.length > 0" class="pool-action-hit" hover-class="c-pressed" @click="openCompanyMatch(row.match)">
-              <text class="pool-action">{{ resultAction(row.match.state) }}</text>
-            </view>
-          </view>
-        </view></view>
-      </list-item>
       <list-item v-for="row in displayedMapRows" :key="row.candidate.poi.provider + '-' + row.candidate.poi.id" type="map-poi">
-        <view class="c-list-wrap"><view class="c-list-row pool-result" :hover-class="row.candidate.action.length > 0 ? 'c-pressed' : 'none'" @click="selectPoi(row.candidate)">
-          <view class="pool-result-title">
-            <text class="pool-name">{{ row.candidate.poi.name }}</text>
-            <text v-if="row.distance.length > 0" class="store-distance">{{ row.distance }}</text>
-          </view>
-          <text class="c-address">{{ row.address }}</text>
-          <view class="pool-result-footer">
-            <view class="pool-result-info">
-              <view class="pool-origin"><store-source-badge :source="row.candidate.poi.provider" /></view>
-              <text v-if="row.candidate.state == 'REVIEW'" class="pool-review">疑似重复</text>
-            </view>
-            <view v-if="row.candidate.action.length > 0" class="pool-action-hit" hover-class="c-pressed" @click.stop="selectPoi(row.candidate)">
-              <text class="pool-action">{{ row.candidate.action }}</text>
-            </view>
-          </view>
-        </view></view>
+        <store-list-card :name="row.candidate.poi.name" :address="row.address" :distance="row.distance" :origin="row.candidate.poi.provider"
+          :review="row.candidate.state == 'REVIEW'" :meta="row.candidate.state == 'REVIEW' ? '疑似重复' : ''"
+          :action="row.candidate.action" @open="selectPoi(row.candidate)" @action="selectPoi(row.candidate)" />
       </list-item>
       <list-item v-if="mapSelected && !mapBusy && !hasMapMatches && (companyRows.length > 0 || mapError.length > 0)" type="map-empty">
         <view class="pool-empty c-list-content">
           <text class="pool-empty-title">{{ mapError.length > 0 ? '地图搜索未完成' : '没有可新增的地图门店' }}</text>
-          <text v-if="companyRows.length > 0" class="pool-empty-hint">可切换到公司名录查看已有门店，或调整地区和搜索范围。</text>
-          <button v-if="companyRows.length > 0" class="pool-control pool-add" @click="preferMap = false">查看公司名录</button>
+          <text v-if="companyRows.length > 0" class="pool-empty-hint">可查看已有门店，或调整地区和搜索范围。</text>
+          <button v-if="companyRows.length > 0" class="pool-control pool-add" @click="preferMap = false">查看全部门店</button>
         </view>
       </list-item>
       <list-item v-if="chooseMapSearch" type="map-choice">
         <view class="c-list-content pool-map-choice">
           <view class="pool-choice-body">
-            <text class="pool-empty-title">公司名录暂无匹配</text>
+            <text class="pool-empty-title">未找到匹配门店</text>
             <text class="pool-empty-hint">可在地图上继续查找「{{ mapTerm }}」</text>
             <button v-if="mapNearby" class="sw-button sw-primary pool-add" @click="searchMap">{{ mapPoint == null ? '搜我附近 ' : '搜选点附近 ' }}{{ radiusLabel }}</button>
             <button v-else class="sw-button sw-primary pool-add" @click="searchNearby">搜我附近 {{ radiusLabel }}</button>
@@ -148,7 +103,7 @@
         </view>
       </list-item>
       <list-item v-if="finding && !mapSelected && !chooseMapSearch" type="search-status"><view class="c-list-content">
-        <text v-if="companyBusy && !companyDone && companyError.length == 0 && companyRows.length == 0 && !mapBusy" class="c-muted c-section">正在查公司名录…</text>
+        <text v-if="companyBusy && !companyDone && companyError.length == 0 && companyRows.length == 0 && !mapBusy" class="c-muted c-section">正在查询门店…</text>
         <button v-if="companyMore" class="pool-control" :disabled="companyBusy || mapBusy" @click="moreCompany">更多匹配门店</button>
       </view></list-item>
     </list-view>
@@ -216,10 +171,10 @@ function offlineVisits(): void { uni.navigateTo({url:'/pages/offline-visits/offl
 import { appEnvironment } from '../../services/config.uts'
 import { apiErrorMessage } from '../../services/api.uts'
 import { session, hasPermission } from '../../services/session.uts'
-import { crmList, crmListSnapshot, crmMessage, crmClaimStore, crmOwner, crmToday, crmPublicAreas, crmAreaChildren, CrmArea, CrmStore } from '../../services/crm.uts'
+import { crmList, crmListSnapshot, crmDetail, crmMessage, crmClaimStore, crmOwner, crmToday, crmPublicAreas, crmAreaChildren, CrmArea, CrmStore } from '../../services/crm.uts'
 import { customerList, customerListSnapshot, customerStoreRow, customerOpen, CustomerRow } from '../../services/customer-workbench.uts'
 import { NearbyOrigin, customerNearbyLocation, customerNearbyList, customerNearbySnapshot, customerNearbyOriginSnapshot, customerNearbyVisitLocation, nearbyDistance, storeDistanceText, nearbyUpdateDistances } from '../../services/customer-nearby.uts'
-import { CompanyMatch, intakeCompanySearch, intakeAction, IntakePoint, IntakeCandidate, intakeDiscover, intakeContext, intakeManual, openIntakeStore } from '../../services/store-intake.uts'
+import { CompanyMatch, intakeCompanySearch, IntakePoint, IntakeCandidate, intakeDiscover, intakeContext, intakeManual } from '../../services/store-intake.uts'
 import { SearchCenter, locateForMapSearch, recentSearchCenter } from '../../services/store-search-location.uts'
 const canReadLeads = computed((): boolean => hasPermission('crm:lead:read'))
 const canDevelop = computed((): boolean => hasPermission('crm:lead:create'))
@@ -276,7 +231,7 @@ const recent = ref(false)
 const showMapResults = computed((): boolean => kind.value == 'PUBLIC' && !recent.value && canDevelop.value && (mapDone.value || mapBusy.value || mapError.value.length > 0))
 const searchArea = computed((): string => county.value || city.value || province.value)
 const finding = computed((): boolean => kind.value == 'PUBLIC' && (recent.value || mapTerm.value.length > 0))
-const browseRows = computed((): CustomerRow[] => finding.value ? [] as CustomerRow[] : rows.value)
+const legacyPublic = ref<CrmStore[]>([])
 const companyRows = ref<CompanyMatch[]>([]); const companyBusy = ref(false); const companyDone = ref(false)
 const refreshingMatches = ref(false)
 const companyError = ref(''); const companyMore = ref(false); let companyPage = 0
@@ -325,10 +280,10 @@ const combinedEmpty = computed((): boolean => searchComplete.value && companyRow
 const distanceOrigin = computed((): NearbyOrigin | null => locationTime.value.length > 0 && locationError.value.length == 0 ? nearCurrent.value : null)
 const mapSummary = computed((): string => {
   if (editingMapQuery.value) return '点击搜索更新结果'
-  if (showMapResults.value && !mapSelected.value) return '公司名录 · 按匹配程度展示'
+  if (!mapSelected.value && companyRows.value.length > 0) return distanceOrigin.value != null || phoneCenter.value != null ? '店名优先 · 同等匹配按距离' : '按匹配程度排序'
   if (mapBusy.value) return retryNearby.value ? '正在搜索我附近的门店…' : '正在搜索地图…'
   if (!mapDone.value) return mapScope.value
-  if (!hasMapMatches.value) return mapRows.value.length > 0 ? '地图找到的门店已在公司名录中或暂不可新增' : mapScope.value + '，未找到匹配门店'
+  if (!hasMapMatches.value) return mapRows.value.length > 0 ? '门店已收录或暂不可新增' : mapScope.value + '，未找到匹配门店'
   const label = companyRows.value.length == 0 ? visibleMapRows.value.length.toString() + ' 家 · ' : ''
   const related = relatedTerm.value.length > 0 ? ' · 已补搜“' + relatedTerm.value + '”' : ''
   const order = mapPoint.value != null ? ' · 距选点由近到远' : distanceOrigin.value != null || phoneCenter.value != null
@@ -337,26 +292,57 @@ const mapSummary = computed((): string => {
   const scope = mapNearby.value ? (mapPoint.value == null ? '附近 ' : '选点 ') + radiusLabel.value : areaLabel.value
   return label + scope + related + sample + order
 })
-type CompanyResultRow = { match: CompanyMatch, address: string, distance: string }
 type MapResultRow = { candidate: IntakeCandidate, address: string, distance: string, meters: number | null }
-function resultAddress(name: string, address: string): string {
+function matchRank(name: string, address: string): number {
   const term = mapTerm.value.toLowerCase()
-  return term.length > 0 && !name.toLowerCase().includes(term) && address.toLowerCase().includes(term) ? '地址匹配 · ' + address : address
+  const title = name.toLowerCase()
+  if (term.length == 0 || title == term) return 0
+  return !title.includes(term) && address.toLowerCase().includes(term) ? 2 : 1
 }
-const displayedCompanyRows = computed((): CompanyResultRow[] => {
-  if (mapSelected.value) return [] as CompanyResultRow[]
-  const origin = distanceOrigin.value
-  return companyRows.value.map((match: CompanyMatch): CompanyResultRow => {
-    const point = match.location
-    let distance = ''
-    if (point != null && origin != null) {
-      const gps = point.coordinateSystem == 'WGS84'
-      const meters = nearbyDistance(gps ? origin.gpsLongitude : origin.gcjLongitude, gps ? origin.gpsLatitude : origin.gcjLatitude, point.longitude, point.latitude)
-      distance = storeDistanceText(meters)
+function resultAddress(name: string, address: string): string {
+  return matchRank(name, address) == 2 ? '地址匹配 · ' + address : address
+}
+// 只在数据入口区分搜索与普通列表。可认领的店沿用公海行，受保护的店只展示归属摘要。
+function matchRow(m: CompanyMatch): CustomerRow {
+  const visibleStore = (m.state == 'PUBLIC' || m.state == 'MINE') && m.storeId.length > 0
+  if (visibleStore && m.state == 'PUBLIC') {
+    const store = m.publicStore ?? legacyPublic.value.find((s: CrmStore): boolean => s.id == m.storeId && s.pool == 'PUBLIC')
+    if (store != null) {
+      const row = customerStoreRow(store)
+      if (recent.value) row.meta = m.label
+      return row
     }
-    return { match, address: resultAddress(match.name, match.address), distance } as CompanyResultRow
-  })
+  }
+  const point = visibleStore ? m.location : null
+  return {
+    id: visibleStore ? m.storeId : '', source: m.state, relation: m.state, creationSource: m.creationSource,
+    name: m.name, address: m.address, meta: m.label, tag: '', deadline: '', poolReviewAt: 0,
+    blocked: '', claimLabel: m.state == 'PUBLIC' ? '认领' : '', revision: 0, distanceText: '',
+    nearLongitude: point?.longitude ?? null, nearLatitude: point?.latitude ?? null, nearCoordinateSystem: point?.coordinateSystem ?? ''
+  } as CustomerRow
+}
+const browseRows = computed((): CustomerRow[] => {
+  if (!finding.value) return rows.value
+  if (mapSelected.value) return [] as CustomerRow[]
+  const items = companyRows.value.map((m: CompanyMatch): CustomerRow => matchRow(m))
+  nearbyUpdateDistances(items, distanceOrigin.value, phoneCenter.value)
+  // 在已加载的同等匹配中就近展示。无位置时沿用服务端顺序，近期释放始终按原顺序。
+  if (!recent.value && (distanceOrigin.value != null || phoneCenter.value != null)) {
+    items.sort((a: CustomerRow, b: CustomerRow): number => {
+      const rank = matchRank(a.name, a.address) - matchRank(b.name, b.address)
+      if (rank != 0) return rank
+      const left = a.distanceMeters; const right = b.distanceMeters
+      if (left == null) return right == null ? 0 : 1
+      return right == null ? -1 : left - right
+    })
+  }
+  return items
 })
+const claimPending = computed((): boolean => finding.value ? !companyChecked.value || mapSelected.value : loading.value || error.value.length > 0)
+function claimAction(row: CustomerRow): string {
+  if (kind.value != 'PUBLIC' || row.source != 'PUBLIC' || row.id.length == 0 || !canClaim.value) return ''
+  return row.blocked.length == 0 && claimPending.value ? '待核实' : row.claimLabel
+}
 // 高德与天地图的候选均已由接口统一到 GCJ02。地区搜索不发送手机坐标，也能在本机算出距离。
 function mapResultRow(candidate: IntakeCandidate): MapResultRow {
   const point = candidate.poi; const origin = distanceOrigin.value; const pin = mapPoint.value
@@ -393,7 +379,7 @@ function comparableStoreName(name: string): string {
 }
 const canManual = computed((): boolean => {
   if (recent.value || !canDevelop.value || !companyChecked.value) return false
-  // 查过公司名录就能提报，入库前仍由服务端全库查重和核验。
+  // 查过全部门店就能提报，入库前仍由服务端全库查重和核验。
   const name = comparableStoreName(mapTerm.value)
   return !companyRows.value.some((m: CompanyMatch): boolean => (m.state ?? '') != 'UNAVAILABLE' && comparableStoreName(m.name) == name) &&
     !mapRows.value.some((m: IntakeCandidate): boolean => (m.state ?? '') != 'UNAVAILABLE' && comparableStoreName(m.poi.name) == name)
@@ -407,16 +393,22 @@ const searchHint = computed((): string => {
   if (mapError.value.length > 0) return '仍可手动新增门店，提交人工审核'
   if (mapBusy.value) return '正在查地图，也可先手动新增'
   if (mapSelected.value && mapRows.value.length == 20) return '本次最多显示 20 家，可缩小范围再搜'
-  if (companyRows.value.length == 0 && visibleMapRows.value.length == 0) return '公司名录暂无匹配'
+  if (companyRows.value.length == 0 && visibleMapRows.value.length == 0) return '未找到匹配门店'
   if (canManualDifferentAddress.value) return '已有同名门店，若地址不同可提交核验'
   return '没找到要找的店？'
 })
-function openCompanyMatch(row: CompanyMatch): void { if (row.storeId.length > 0) openIntakeStore(row.storeId, row.state, false) }
-function resultAction(state: string): string { return state == 'PUBLIC' && !canClaim.value ? '查看门店' : intakeAction(state) }
 function clearMap(): void {
   preferMap.value = true; phoneCenter.value = null; retryNearby.value = false; relatedTerm.value = ''
-  mapGeneration++; mapTerm.value = ''; mapRows.value = []; mapBusy.value = false; mapDone.value = false; mapError.value = ''
+  mapGeneration++; legacyPublic.value = []; mapTerm.value = ''; mapRows.value = []; mapBusy.value = false; mapDone.value = false; mapError.value = ''
   companyPage = 0; companyRows.value = []; companyBusy.value = false; refreshingMatches.value = false; companyDone.value = false; companyError.value = ''; companyMore.value = false
+}
+// 旧接口缺少公海行。每次搜索最多批量补一次，不逐店查详情，也不改变原结果或顺序。
+async function loadLegacyPublic(request: number, account: string): Promise<void> {
+  try {
+    const area = '&province=' + province.value + '&city=' + city.value + '&county=' + county.value
+    const data = await crmList('PUBLIC', mapTerm.value, '', area, 100)
+    if (request == mapGeneration && account == crmOwner()) legacyPublic.value = data.items
+  } catch (_) { /* 仍可查看原命中项，点击认领时实时核实。 */ }
 }
 async function loadCompanyPage(reset: boolean, periodic: boolean = false): Promise<void> {
   if (!finding.value || companyBusy.value) return
@@ -427,19 +419,22 @@ async function loadCompanyPage(reset: boolean, periodic: boolean = false): Promi
   try {
     const hits = await intakeCompanySearch(mapTerm.value, searchArea.value, page, canPublic.value, recent.value)
     if (request != mapGeneration || account != crmOwner()) return
+    if (!periodic && page == 1 && canPublic.value && hits.some((m: CompanyMatch): boolean => m.state == 'PUBLIC' && m.storeId.length > 0 && m.publicStore == null)) {
+      loadLegacyPublic(request, account)
+    }
     if (page != 1) companyRows.value = companyRows.value.concat(hits)
     else if (!reset || JSON.stringify(companyRows.value) != JSON.stringify(hits)) companyRows.value = hits
     companyPage = page; companyMore.value = hits.length == 20; companyDone.value = true
     const preview = detailPoi.value
     if (preview != null && !visibleMapRows.value.some((c: IntakeCandidate): boolean => c.poi.provider == preview.poi.provider && c.poi.id == preview.poi.id)) {
       detailPoi.value = null
-      uni.showToast({ title: '已找到公司名录记录，请查看搜索结果', icon: 'none' })
+      uni.showToast({ title: '该门店已收录，请查看全部门店', icon: 'none' })
     }
   } catch (e) { if (request == mapGeneration && account == crmOwner()) companyError.value = crmMessage(e) }
   finally { if (request == mapGeneration) { companyBusy.value = false; refreshingMatches.value = false } }
 }
 function moreCompany(): Promise<void> { return loadCompanyPage(false) }
-// 详情认领或返回列表时仅重查公司名录并合并展示最新归属，保留已有地图候选且不增加高德调用。
+// 详情认领或返回列表时仅重查全部门店并合并展示最新归属，保留已有地图候选且不增加高德调用。
 function refreshDirectoryOnly(periodic: boolean = false): void {
   if (!visible || !finding.value || companyBusy.value || mapBusy.value || detailWorking.value) return
   loadCompanyPage(true, periodic)
@@ -448,6 +443,7 @@ function searchDirectory(): Promise<void> | null {
   clearMap()
   if (!visible || kind.value != 'PUBLIC' || (!canPublic.value && !canDevelop.value) || (!recent.value && submittedTerm.value.length == 0)) return null
   mapTerm.value = submittedTerm.value
+  if (canPublic.value && distanceOrigin.value == null) phoneCenter.value = recentSearchCenter()
   if (recent.value) mapDone.value = true
   return moreCompany()
 }
@@ -472,7 +468,7 @@ function nearbyCategoryAlias(term: string): string {
   if (term == '餐厅') return '饭店'
   return ['饭店', '饭馆', '餐馆'].includes(term) ? '餐厅' : ''
 }
-// 只有用户明确查找地图新店才发起 POI 请求，普通搜索和页面恢复只读公司名录。
+// 只有用户明确查找地图新店才发起 POI 请求，普通搜索和页面恢复只读全部门店。
 async function runMapSearch(nearMe: boolean): Promise<void> {
   if (!visible || !(nearMe ? canSearchNearby.value : canSearchMap.value)) return
   const around = nearMe || mapNearby.value
@@ -597,7 +593,7 @@ async function refreshLocation(reorder: boolean): Promise<void> {
     else nearChanged.value = nearbyDistance(nearAnchor.value!.gpsLongitude, nearAnchor.value!.gpsLatitude, point.gpsLongitude, point.gpsLatitude) >= 100
   } catch (e) {
     if (version != locationGeneration || !visible || account != crmOwner()) return
-    if (finding.value && mapDone.value && phoneCenter.value == null) phoneCenter.value = recentSearchCenter()
+    if (finding.value && phoneCenter.value == null) phoneCenter.value = recentSearchCenter()
     locationError.value = (finding.value ? '无法更新距离。' : nearAnchor.value == null ? '未获取当前位置，暂按默认顺序。' : '定位暂不可用，显示上次位置距离。') + crmMessage(e)
     if (reorder && !finding.value) load(false, true)
   } finally { if (version == locationGeneration) locationBusy.value = false }
@@ -682,29 +678,41 @@ function choosePhase(): void { const names = ['全部阶段', '首访阶段', '�
 function chooseProtection(): void { const names = ['保护状态', '即将到期', '已到期', '保护保留']; const codes = ['', 'DUE_SOON', 'OVERDUE', 'HELD']; uni.showActionSheet({ itemList: names, success: (r) => { protection.value = codes[r.tapIndex]; protectionTitle.value = names[r.tapIndex]; search() } }) }
 function chooseBusiness(): void { const names = ['全部经营状态', '正常营业', '待核实']; const codes = ['', 'OPEN', 'UNKNOWN']; uni.showActionSheet({ itemList: names, success: (r) => { business.value = codes[r.tapIndex]; search() } }) }
 function explain(): void { const message = kind.value == 'NEW' ? '公司首次有效成交且首笔订单归属本人。首次时间不明的客户不算新增。' : kind.value == 'RETURNING' ? '本期本人交易客户中，本期开始前已与公司成交的客户。本期新客买两次不算跨期复购。' : kind.value == 'DUE_SOON' ? '按当前提醒规则筛选本人私海中即将到期的门店，排除保护保留。' : kind.value == 'DORMANT' ? '按当前未购期限筛选本人私海中长期无有效公司订单的合作客户；历史完整性待核对的不猜为沉睡。' : kind.value == 'CONTACT_PENDING' ? '当前本人私海中尚无已核实电话或已确认企微的门店，进入客户详情补充或核实联系人。' : kind.value == 'COOPERATED' ? '按全部历史有效订单中的客户身份去重，查询遵循角色数据权限。' : '按本期有效订单中的客户身份去重，包含历史订货客户；草稿与作废订单不计入，查询遵循角色数据权限。'; uni.showModal({ title: title.value, content: message, showCancel: false }) }
-function open(row: CustomerRow): void { if (visible && rows.value.some((item: CustomerRow): boolean => item.id == row.id)) customerOpen(row) }
+function open(row: CustomerRow): void {
+  if (visible && row.id.length > 0 && browseRows.value.some((item: CustomerRow): boolean => item.id == row.id && item.source == row.source)) customerOpen(row)
+}
 let claimGeneration = 0
 async function claim(row: CustomerRow): Promise<void> {
-  if (!visible || kind.value != 'PUBLIC' || !canClaim.value || busy.value || loading.value || error.value.length > 0 || row.blocked.length > 0) return
-  if (!rows.value.some((item: CustomerRow): boolean => item.id == row.id && item.revision == row.revision && item.blocked.length == 0)) return
-  const version = ++claimGeneration
+  if (!visible || kind.value != 'PUBLIC' || !canClaim.value || busy.value || claimPending.value || row.blocked.length > 0) return
+  if (row.source != 'PUBLIC' || row.id.length == 0 || !browseRows.value.some((item: CustomerRow): boolean =>
+    item.id == row.id && item.source == 'PUBLIC' && item.revision == row.revision && item.blocked.length == 0)) return
+  const version = ++claimGeneration; const request = mapGeneration
   const account = crmOwner(); busy.value = true
-  const current = (): boolean => visible && version == claimGeneration && account == crmOwner() && kind.value == 'PUBLIC'
+  const current = (): boolean => visible && version == claimGeneration && request == mapGeneration && !mapSelected.value && account == crmOwner() && kind.value == 'PUBLIC'
   try {
-    const confirmed = await new Promise<boolean>((resolve) => { uni.showModal({ title: '认领' + row.name, content: '认领后，这家店进入「我的客户」，由你负责跟进。请在门店详情标明的期限内完成有效首访。', confirmText: '认领', success: (r) => resolve(r.confirm), fail: (_) => resolve(false) }) })
-    if (!confirmed || !current()) return
-    await crmClaimStore(row.id, row.revision, current)
+    const target = row.revision > 0 ? row : customerStoreRow(await crmDetail(row.id, 'PUBLIC'))
     if (!current()) return
+    if (target.id != row.id || target.source != 'PUBLIC' || target.revision <= 0) throw new Error('门店状态已变化，请重新查询')
+    if (target.blocked.length > 0) throw new Error(target.blocked)
+    const confirmed = await new Promise<boolean>((resolve) => { uni.showModal({ title: '认领' + target.name, content: '认领后，这家店进入「我的客户」，由你负责跟进。请在门店详情标明的期限内完成有效首访。', confirmText: '认领', success: (r) => resolve(r.confirm), fail: (_) => resolve(false) }) })
+    if (!confirmed || !current()) return
+    await crmClaimStore(target.id, target.revision, current)
+    if (!current()) return
+    if (finding.value) companyRows.value = companyRows.value.filter((m: CompanyMatch): boolean => m.storeId != row.id)
+    const before = rows.value.length
     rows.value = rows.value.filter((item: CustomerRow): boolean => item.id != row.id)
-    if (total.value != null) total.value = Math.max(0, total.value! - 1)
+    if (rows.value.length < before && total.value != null) total.value = Math.max(0, total.value! - 1)
     uni.navigateTo({ url: '/pages/customer-detail/customer-detail?id=' + row.id + '&source=MINE' })
   } catch (e) {
     if (!current()) return
     let message = crmMessage(e)
-    await load(false, true)
+    if (finding.value) {
+      legacyPublic.value = legacyPublic.value.filter((s: CrmStore): boolean => s.id != row.id)
+      await loadCompanyPage(true)
+    } else await load(false, true)
     if (!current()) return
-    if (error.value.length == 0) {
-      const rowNow = rows.value.find((item: CustomerRow): boolean => item.id == row.id)
+    if (!claimPending.value) {
+      const rowNow = browseRows.value.find((item: CustomerRow): boolean => item.id == row.id && item.source == 'PUBLIC')
       if (rowNow != null && rowNow.blocked.length > 0) message = rowNow.blocked
       if (rowNow == null && message == apiErrorMessage('FORBIDDEN', 403)) message = '该门店已不在当前公海列表，请按更新后的列表操作。'
     }
@@ -752,14 +760,12 @@ watch((): string => crmOwner(), (_value: string) => { submittedTerm.value = ''; 
 .customer-offline-text { font-size: 12px; line-height: 18px; font-weight: 500; color: #4e5865; }
 .c-list-header { padding-top: 0; padding-bottom: 6px; }
 .c-list-content { padding-left: 16px; padding-right: 16px; max-width: 560px; width: 100%; align-self: center; }
-.c-list-wrap { padding-left: 16px; padding-right: 16px; max-width: 560px; width: 100%; align-self: center; }
 .c-filter-text { color: #4e5865; font-size: 13px; line-height: 20px; font-weight: 500; }
 .c-count-pill { font-size: 12px; line-height: 18px; color: #5b6470; background-color: #f4f5f7; padding: 2px 8px; border-radius: 10px; }
 .c-nearby-bar { flex-direction: row; align-items: center; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; background-color: #f8f9fb; border-width: 1px; border-style: solid; border-color: #eef0f3; }
 .c-nearby-title { color: #4e5865; font-size: 12px; line-height: 18px; font-weight: 500; }
 .c-nearby-hint { color: #5b6470; font-size: 11px; line-height: 16px; margin-top: 2px; }
 .c-nearby-btn { min-height: 32px; height: 32px; line-height: 30px; padding: 0 10px; border-radius: 16px; font-size: 12px; margin-left: 8px; }
-.store-distance { flex-shrink: 0; margin-left: 10px; color: #424c59; font-size: 14px; line-height: 23px; text-align: right; font-weight: 500; }
 .c-native-list { flex: 1; }
 .pool-tools { flex-direction: row; flex-wrap: wrap; align-items: center; padding-top: 6px; padding-bottom: 4px; }
 .pool-control { margin: 0; padding: 0 12px; min-height: 36px; line-height: 34px; font-size: 13px; font-weight: 500; color: #343c43; background-color: #ffffff; border-width: 1px; border-style: solid; border-color: #d8dee4; border-radius: 18px; }
@@ -774,17 +780,8 @@ watch((): string => crmOwner(), (_value: string) => { submittedTerm.value = ''; 
 .pool-leads { background-color: #ffffff; border-color: #d8dee4; }
 .pool-chip-text { font-size: 12px; line-height: 18px; color: #4e5865; font-weight: 500; }
 .pool-down { width: 11px; height: 11px; margin-left: 3px; opacity: 0.65; }
-.pool-result { padding: 12px 14px 7px; }
-.pool-result-title { flex-direction: row; align-items: flex-start; }
-.pool-result-footer { flex-direction: row; align-items: center; margin-top: 4px; }
-.pool-origin { flex-shrink: 0; padding-bottom: 4px; }
-.pool-review { color: #8b460e; font-size: 12px; line-height: 18px; }
 .pool-source { flex: 1; height: 38px; line-height: 38px; }
 .pool-search-info { flex-direction: row; align-items: center; min-height: 36px; padding-top: 4px; }
-.pool-result-info { flex: 1; min-width: 0; flex-direction: row; flex-wrap: wrap; align-items: center; }
-.pool-name { flex: 1; min-width: 0; font-size: 16px; font-weight: bold; line-height: 23px; color: #181d24; }
-.pool-action-hit { flex-shrink: 0; min-height: 44px; margin-left: 8px; justify-content: center; }
-.pool-action { padding: 0 12px; line-height: 30px; font-size: 12px; font-weight: 600; color: #c64c1c; background-color: #fff3ec; border-width: 1px; border-style: solid; border-color: #f6d2be; border-radius: 16px; }
 .pool-filter-action { margin-left: 8px; padding: 0 12px; line-height: 34px; font-size: 13px; color: #343c43; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #e2e6ea; border-radius: 16px; }
 .pool-section { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 14px; padding-bottom: 2px; }
 .pool-empty { align-items: center; padding-top: 48px; padding-bottom: 24px; }
@@ -794,7 +791,6 @@ watch((): string => crmOwner(), (_value: string) => { submittedTerm.value = ''; 
 .pool-choice-body { align-items: center; padding: 12px 18px 14px; background-color: #ffffff; border-radius: 16px; border-width: 1px; border-style: solid; border-color: #e6eaee; }
 .pool-choice-secondary { margin-top: 10px; width: 100%; }
 .pool-choice-manual { margin-top: 8px; }
-.pool-result-state { min-width: 0; flex-shrink: 1; color: #5b6470; font-size: 12px; line-height: 18px; }
 .pool-manual-safe { padding-bottom: var(--uni-safe-area-inset-bottom); background-color: #ffffff; }
 .pool-manual-bar { flex-direction: row; align-items: center; justify-content: space-between; padding: 9px 16px; border-top-width: 1px; border-top-style: solid; border-top-color: #eaedf0; }
 .pool-map-hint { color: #5b6470; font-size: 11px; margin-top: 2px; }

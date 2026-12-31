@@ -2,7 +2,7 @@ import { crmRoleText, crmCall, crmObject, crmDisplayRead, crmValidateCount, crmV
 import { readCustomerSnapshot } from './customer-cache.uts'
 import { workbenchMoney, requestWorkbench } from './workbench.uts'
 
-export type CustomerRow = { creationSource?: string, distanceText: string, nearLongitude: number | null, nearLatitude: number | null, nearCoordinateSystem: string, id: string, name: string, address: string, relation: string, tag: string, meta: string, deadline: string, poolReviewAt: number, blocked: string, claimLabel: string, revision: number, source: string }
+export type CustomerRow = { creationSource?: string, distanceMeters?: number | null, distanceText: string, nearLongitude: number | null, nearLatitude: number | null, nearCoordinateSystem: string, id: string, name: string, address: string, relation: string, tag: string, meta: string, deadline: string, poolReviewAt: number, blocked: string, claimLabel: string, revision: number, source: string }
 export type CustomerPage = { total: number, items: CustomerRow[], cursor: string }
 export type CustomerMetric = { key: string, title: string, value: string }
 export type CustomerContactStore = { id: string, name: string, roleText: string }

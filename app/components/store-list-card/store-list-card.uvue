@@ -1,0 +1,45 @@
+<template>
+  <view class="c-list-wrap">
+    <view class="c-list-row" @click="emit('open')">
+      <view class="card-title">
+        <text class="c-name">{{ name }}</text>
+        <text v-if="tag" class="c-tag">{{ tag }}</text>
+        <text v-if="distance.length > 0" class="store-distance">{{ distance }}</text>
+        <work-image v-else-if="arrow == true" class="c-arrow" src="/static/home/chevron-right.svg" />
+      </view>
+      <text v-if="address.length > 0" class="c-address">{{ address }}</text>
+      <view class="card-footer">
+        <view class="card-info">
+          <view v-if="origin.length > 0" class="card-origin"><store-source-badge :source="origin" /></view>
+          <text v-if="meta.length > 0" :class="review == true ? 'card-review' : 'card-state'">{{ meta }}</text>
+        </view>
+        <text v-if="deadline" class="c-muted">{{ deadline }}</text>
+        <view v-if="action.length > 0" class="c-claim-hit" :hover-class="disabled == true ? 'none' : 'c-pressed'" @click.stop="act">
+          <view :class="disabled == true ? 'c-claim c-claim-disabled' : 'c-claim'">
+            <text :class="disabled == true ? 'c-claim-text c-claim-text-disabled' : 'c-claim-text'">{{ action }}</text>
+          </view>
+        </view>
+      </view>
+      <view v-if="notice" class="c-claim-notice"><text class="c-claim-message">{{ notice }}</text></view>
+    </view>
+  </view>
+</template>
+<script setup lang="uts">
+const props = defineProps<{
+  name: string, address: string, distance: string, origin: string, meta: string, action: string,
+  tag?: string, deadline?: string, notice?: string, arrow?: boolean, disabled?: boolean, review?: boolean
+}>()
+const emit = defineEmits<{ (event: 'open'): void, (event: 'action'): void }>()
+function act(): void { if (props.disabled != true) emit('action') }
+</script>
+<style>
+@import '../../styles/customers.css';
+.c-list-wrap { padding-left: 16px; padding-right: 16px; max-width: 560px; width: 100%; align-self: center; }
+.card-title { flex-direction: row; align-items: flex-start; }
+.store-distance { flex-shrink: 0; margin-left: 10px; color: #424c59; font-size: 14px; line-height: 23px; text-align: right; font-weight: 500; }
+.card-footer { flex-direction: row; align-items: center; margin-top: 4px; }
+.card-info { flex: 1; min-width: 0; flex-direction: row; flex-wrap: wrap; align-items: center; }
+.card-origin { flex-shrink: 0; padding-bottom: 4px; }
+.card-review { color: #8b460e; font-size: 12px; line-height: 18px; }
+.card-state { min-width: 0; flex-shrink: 1; color: #5b6470; font-size: 12px; line-height: 18px; }
+</style>

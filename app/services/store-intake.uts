@@ -1,4 +1,4 @@
-import { crmCall, crmObject, crmMutation, crmId, crmOwner, crmTime, crmMessage, CrmArea } from './crm.uts'
+import { crmCall, crmObject, crmMutation, crmId, crmOwner, crmTime, crmMessage, crmStore, CrmStore, CrmArea } from './crm.uts'
 import { apiErrorMessage } from './api.uts'
 import { invalidateCustomerCache } from './customer-cache.uts'
 import { requestDeviceLocation, DeviceLocation } from './location.uts'
@@ -12,7 +12,7 @@ export type IntakePoint = { poiId?: string, poiName?: string, longitude: number,
 export type IntakePoi = { provider: string, ticket: string, id: string, name: string, address: string, phone: string, type: string, area: string, longitude: number, latitude: number }
 export type IntakeCandidate = { poi: IntakePoi, creationSource: string, state: string, storeId: string, label: string, action: string, distance: string }
 export type CompanyLocation = { longitude: number, latitude: number, coordinateSystem: string }
-export type CompanyMatch = { creationSource: string, label: string, name: string, address: string, area: string, state: string, storeId: string, poiId: string, location: CompanyLocation | null }
+export type CompanyMatch = { creationSource: string, label: string, name: string, address: string, area: string, state: string, storeId: string, poiId: string, location: CompanyLocation | null, publicStore: CrmStore | null }
 export function intakeStatus(state: string): string {
   if (state == 'PUBLIC') return '无人跟进'
   if (state == 'MINE') return '你正在跟进'
@@ -63,13 +63,30 @@ function companyLocation(row: UTSJSONObject): CompanyLocation | null {
       lng == null || lat == null || !Number.isFinite(lng) || !Number.isFinite(lat) || Math.abs(lng) > 180 || Math.abs(lat) > 90 || (lng == 0 && lat == 0)) return null
   return { longitude: lng, latitude: lat, coordinateSystem: system } as CompanyLocation
 }
+function publicMatchStore(row: UTSJSONObject, point: CompanyLocation | null): CrmStore | null {
+  const card = row.getJSON('publicCard')
+  const id = row.getString('storeId') ?? ''
+  if (row.getString('state') != 'PUBLIC' || id.length == 0 || card == null || (card.getNumber('revision') ?? 0) <= 0) return null
+  return crmStore({
+    id, poolType: 'PUBLIC', name: row.getString('name'), address: row.getString('address'), creationSource: row.getString('creationSource'),
+    longitude: point?.longitude, latitude: point?.latitude, coordinateSystem: point?.coordinateSystem,
+    revision: card.getNumber('revision'), businessStatus: card.getString('businessStatus'),
+    cooldownUntil: card.getString('cooldownUntil'), claimBlockedReason: card.getString('claimBlockedReason'),
+    provinceName: card.getString('provinceName'), cityName: card.getString('cityName'), countyName: card.getString('countyName')
+  } as UTSJSONObject)
+}
 function parseCompanyRows(res: UTSJSONObject): CompanyMatch[] {
   const rows = res.getArray<UTSJSONObject>('data')
   if (rows == null) throw new Error('门店归属查询未完成，请重试')
-  return rows!.map((row: UTSJSONObject): CompanyMatch => ({
-    creationSource: row.getString('creationSource') ?? 'UNKNOWN', label: ownershipLabel(row,requiredString(row,'state')), name: requiredString(row,'name'), address: requiredString(row,'address'), area: requiredString(row,'areaCode'),
-    state: requiredString(row,'state'), storeId: row.getString('storeId') ?? '', poiId: row.getString('poiId') ?? '', location: companyLocation(row)
-  } as CompanyMatch))
+  return rows!.map((row: UTSJSONObject): CompanyMatch => {
+    const location = companyLocation(row)
+    const state = requiredString(row, 'state')
+    return {
+      creationSource: row.getString('creationSource') ?? 'UNKNOWN', label: ownershipLabel(row, state), name: requiredString(row,'name'),
+      address: requiredString(row,'address'), area: requiredString(row,'areaCode'), state, storeId: row.getString('storeId') ?? '',
+      poiId: row.getString('poiId') ?? '', location, publicStore: publicMatchStore(row, location)
+    } as CompanyMatch
+  })
 }
 export type StoreLead = { existingStoreId: string, existingStoreView: string, storefrontReviewAvailable: boolean, hasStorefrontPhoto: boolean, id: string, name: string, address: string, area: string, longitude: number, latitude: number, coordinateSystem: string, locationPending: boolean, phone: string, type: string, status: string, statusLabel: string, submittedAt: string, reviewedAt: string, reason: string, storeId: string, revision: number }
 export type LeadPage = { items: StoreLead[], total: number }

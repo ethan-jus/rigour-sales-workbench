@@ -131,8 +131,8 @@ export function crmContact(row: UTSJSONObject): CrmContact {
   const hasPhone = methods.some((m: UTSJSONObject): boolean => m.getString('type') == 'PHONE' && m.getString('status') != 'INVALID' && (m.getString('value') ?? '').length > 0)
   return { roles: crmRoles(row), roleText: crmRoleText(row), wecomRelations: [], wecom: connected, hasPhone: hasPhone, relationText: '', id: row.getString('id') ?? '', name: row.getString('name') ?? '', role: row.getString('role') ?? '', primary: row.getBoolean('primary') ?? false, status: row.getString('status') ?? '', revision: row.getNumber('revision') ?? 0, personRevision: row.getNumber('personRevision') ?? 0, methods: methods.map((m: UTSJSONObject): CrmMethod => ({ id: m.getString('id') ?? '', type: crmMethodType(m), value: m.getString('value') ?? '', status: m.getString('status') ?? '', revision: m.getNumber('revision') ?? 0 } as CrmMethod)) } as CrmContact
 }
-function crmListPath(view: string, keyword: string, cursor: string, filters: string): string {
-  return '/crm/stores?view=' + view + '&size=20&keyword=' + encodeURIComponent(keyword) + (cursor.length > 0 ? '&cursor=' + cursor : '') + filters
+function crmListPath(view: string, keyword: string, cursor: string, filters: string, size: number = 20): string {
+  return '/crm/stores?view=' + view + '&size=' + size.toString() + '&keyword=' + encodeURIComponent(keyword) + (cursor.length > 0 ? '&cursor=' + cursor : '') + filters
 }
 function crmPage(data: UTSJSONObject): CrmPage {
   const items = (data['items'] as UTSJSONObject[] | null) ?? [] as UTSJSONObject[]
@@ -142,8 +142,8 @@ export function crmListSnapshot(view: string, keyword: string, filters: string =
   const data = readCustomerSnapshot(crmListPath(view, keyword, '', filters))
   return data == null ? null : crmPage(data)
 }
-export async function crmList(view: string, keyword: string, cursor: string = '', filters: string = ''): Promise<CrmPage> {
-  return crmPage(await crmDisplayRead(crmListPath(view, keyword, cursor, filters), (data: UTSJSONObject) => { crmValidatePage(data) }, view == 'MINE'))
+export async function crmList(view: string, keyword: string, cursor: string = '', filters: string = '', size: number = 20): Promise<CrmPage> {
+  return crmPage(await crmDisplayRead(crmListPath(view, keyword, cursor, filters, size), (data: UTSJSONObject) => { crmValidatePage(data) }, view == 'MINE'))
 }
 export async function crmDetail(id: string, view: string = 'MINE'): Promise<CrmStore> { return crmStore(crmObject(await crmCall('/crm/stores/' + encodeURIComponent(id) + '?view=' + encodeURIComponent(view)))) }
 export async function crmContacts(store: string): Promise<CrmContact[]> {

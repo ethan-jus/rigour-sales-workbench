@@ -1,4 +1,6 @@
 import { requestDeviceLocation, DeviceLocation } from './location.uts'
+import { SearchCenter } from './store-search-location.uts'
+import { gpsToMapPoint } from './field-coordinates.uts'
 import { crmCall, crmObject, crmStore, crmValidateCount, crmOwner, crmRecentVisitLocation, CrmVisitLocation } from './crm.uts'
 import { readCustomerSnapshot, refreshCustomerSnapshot } from './customer-cache.uts'
 import { CustomerRow, customerStoreRow, customerHistoryRow, customerPeriodQuery } from './customer-workbench.uts'
@@ -27,11 +29,20 @@ export function storeDistanceText(meters: number | null): string {
   const tenths = Math.round(distance / 100)
   return (tenths / 10).toFixed(tenths % 10 == 0 ? 0 : 1) + 'km'
 }
-export function nearbyUpdateDistances(items: CustomerRow[], origin: NearbyOrigin): void {
+export function nearbyUpdateDistances(items: CustomerRow[], origin: NearbyOrigin | null, phone: SearchCenter | null = null): void {
   for (const row of items) {
-    if (row.nearLongitude == null || row.nearLatitude == null || !['GCJ02', 'WGS84'].includes(row.nearCoordinateSystem)) { row.distanceText = ''; continue }
+    const lng = row.nearLongitude; const lat = row.nearLatitude
+    row.distanceMeters = null
+    if (lng == null || lat == null || !Number.isFinite(lng) || !Number.isFinite(lat) || Math.abs(lng) > 180 ||
+        Math.abs(lat) > 90 || (lng == 0 && lat == 0) || !['GCJ02', 'WGS84'].includes(row.nearCoordinateSystem)) { row.distanceText = ''; continue }
     const gps = row.nearCoordinateSystem == 'WGS84'
-    row.distanceText = storeDistanceText(nearbyDistance(gps ? origin.gpsLongitude : origin.gcjLongitude, gps ? origin.gpsLatitude : origin.gcjLatitude, row.nearLongitude!, row.nearLatitude!))
+    if (origin != null) {
+      row.distanceMeters = nearbyDistance(gps ? origin.gpsLongitude : origin.gcjLongitude, gps ? origin.gpsLatitude : origin.gcjLatitude, lng, lat)
+    } else if (phone != null) {
+      const point = gps ? gpsToMapPoint(lng, lat) : null
+      row.distanceMeters = nearbyDistance(phone.longitude, phone.latitude, point?.longitude ?? lng, point?.latitude ?? lat)
+    }
+    row.distanceText = storeDistanceText(row.distanceMeters ?? null)
   }
 }
 function pointQuery(lng: number, lat: number): string { return '&nearLongitude=' + lng.toFixed(6) + '&nearLatitude=' + lat.toFixed(6) + '&nearCoordinateSystem=WGS84' }
@@ -94,7 +105,8 @@ function nearbyPage(data: UTSJSONObject, kind: string): NearbyPage {
     const store = entry.getJSON('store'); if (store == null || (store!.getString('id') ?? '').trim().length == 0) throw new Error('附近门店资料不完整')
     const row = history ? customerHistoryRow(store!) : customerStoreRow(crmStore(store!))
     row.nearLongitude = entry.getNumber('longitude'); row.nearLatitude = entry.getNumber('latitude'); row.nearCoordinateSystem = entry.getString('coordinateSystem') ?? ''
-    row.distanceText = storeDistanceText(entry.getNumber('distanceMeters'))
+    row.distanceMeters = entry.getNumber('distanceMeters')
+    row.distanceText = storeDistanceText(row.distanceMeters ?? null)
     return row
   })
   return { items: items, total: data.getNumber('total')!, cursor: data.getString('nextCursor') ?? '', origin: parseOrigin(center!) } as NearbyPage

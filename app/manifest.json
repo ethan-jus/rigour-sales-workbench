@@ -2,8 +2,8 @@
 	"name": "销售工作台",
 	"appid": "__UNI__EE5460C",
 	"description": "公司内部销售作业 App",
-	"versionName": "0.2.53",
-	"versionCode": 265,
+	"versionName": "0.2.54",
+	"versionCode": 266,
 	"vueVersion": "3",
 	"uniStatistics": {
 		"enable": false
