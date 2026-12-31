@@ -10,7 +10,7 @@
       <view class="i-card poi-hero">
         <view class="sw-row"><text class="i-title sw-grow poi-title">{{ selected!.poi.name }}</text><text class="i-tag poi-badge">{{ selected!.label }}</text></view>
         <store-source-badge :source="selected!.poi.provider" />
-        <text v-if="selected!.distance.length > 0" class="i-caption poi-distance">距离当前位置 {{ selected!.distance }}</text>
+        <text v-if="distanceLabel.length > 0" class="i-caption poi-distance">{{ distanceLabel }}</text>
         <button v-if="!showMap && selected!.poi.provider == 'AMAP'" class="i-link" @click="showMap = true">查看地图位置</button>
         <view v-if="showMap && selected!.poi.provider == 'AMAP'" class="i-map"><store-location-map :longitude="selected!.poi.longitude" :latitude="selected!.poi.latitude" :selectable="false" /></view>
       </view>
@@ -35,9 +35,10 @@ import { apiErrorMessage } from '../../services/api.uts'
 import { hasPermission } from '../../services/session.uts'
 import { crmOwner, crmMessage, CrmArea } from '../../services/crm.uts'
 import { IntakeCandidate, IntakeType, intakeDiscover, intakeTypes, intakeManual, intakeAdmit, openIntakeStore } from '../../services/store-intake.uts'
-const props = defineProps<{ item: IntakeCandidate, areas: CrmArea[], directoryReady: boolean, directoryError: string, replaceOnSuccess?: boolean }>()
+const props = defineProps<{ item: IntakeCandidate, areas: CrmArea[], directoryReady: boolean, directoryError: string, replaceOnSuccess?: boolean, distanceText?: string }>()
 const emit = defineEmits<{ (event: 'close'): void, (event: 'changed'): void, (event: 'retryDirectory'): void, (event: 'working', value: boolean): void }>()
 const selected = ref<IntakeCandidate | null>(props.item)
+const distanceLabel = computed((): string => props.distanceText ?? '')
 const showMap = ref(false)
 const busy = ref(false); const error = ref(''); const types = ref<IntakeType[]>([])
 const detailLimited = computed((): boolean => error.value.length > 0 && (error.value == apiErrorMessage('AMAP_DAILY_LIMIT', 503) || error.value == apiErrorMessage('AMAP_RATE_LIMIT', 503) || error.value.includes('手动新增')))

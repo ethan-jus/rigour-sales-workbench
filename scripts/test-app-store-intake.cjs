@@ -335,8 +335,164 @@ test('a map result opens for review while the directory is pending and yields to
  assert.match(notices.pop(),/公司名录/)
  run("keyword.value='其他门店'; selectPoi(row)")
  assert.match(notices.pop(),/请先点搜索/)
- assert.match(source.split('type="map-poi"')[1].split('<text')[0], /@click="selectPoi\(candidate\)"/)
+ assert.match(source.split('type="map-poi"')[1].split('<text')[0], /@click="selectPoi\(row\.candidate\)"/)
  assert.match(detail,/!props\.directoryReady[^\n]*?return/)
+})
+function searchResultsFixture() {
+ const page=fs.readFileSync(path.join(__dirname,'../app/pages/customer-list/customer-list.uvue'),'utf8')
+ const script=page.match(/<script setup lang="uts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm,'')
+ const helper={}
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../app/services/customer-nearby.uts'),'utf8'),
+   {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:helper,require:()=>({})})
+ const origin={gpsLongitude:116.394,gpsLatitude:39.899,gcjLongitude:116.4,gcjLatitude:39.9}
+ const maps=[], hits=[], companies=[]
+ const { ref, computed }=require('vue')
+ const ctx={...helper,ref,computed,crmToday:()=>'',crmOwner:()=>'owner',hasPermission:()=>true,
+  apiErrorMessage:code=>code,crmMessage:e=>e.message,crmAreaChildren:()=>[],intakeAction:state=>state,
+  customerNearbyLocation:async()=>origin,customerNearbyVisitLocation:()=>null,
+  intakeDevicePoint:async resolve=>{assert.equal(resolve,false);return {longitude:origin.gcjLongitude,latitude:origin.gcjLatitude}},
+  intakeCompanySearch:async()=>companies.slice(),intakeDiscover:async(...args)=>{maps.push(args);return hits.slice()},
+  onLoad(){},onShow(){},onHide(){},onUnload(){},onBackPress(){},watch(){}}
+ vm.createContext(ctx)
+ const run=code=>vm.runInContext(code,ctx)
+ run(ts.transpile(script,{target:ts.ScriptTarget.ES2022}))
+ run("visible=true;kind.value='PUBLIC';province.value='110000';areas.value=[{code:'110000',name:'北京市'}];keyword.value='饭店'")
+ const lookup=async()=>{run('submitSearch()');await new Promise(resolve=>setImmediate(resolve))}
+ const candidate=(i,provider='TIANDITU')=>({state:'NEW',action:'加入公海',storeId:'',distance:'距离未知',
+   poi:{id:'id'+i,name:'测试饭店'+i,address:'街道'+i,provider,area:'110101',longitude:116.4,latitude:39.9+i/1000}})
+ return {run,lookup,candidate,maps,hits,companies,ctx}
+}
+test('北京饭店：地图结果从首条展示，双源切换、刷新距离和查看详情都不重复查地图',async()=>{
+ const {run,lookup,candidate,maps,hits,companies}=searchResultsFixture()
+ companies.push({name:'饭店甲',state:'PUBLIC',storeId:'1',poiId:'',address:'一街',location:{longitude:116.394,latitude:39.899,coordinateSystem:'WGS84'}},
+  ...Array.from({length:4},(_,i)=>({name:'球馆'+i,address:'饭店东50米',state:'PUBLIC',storeId:'s'+i,poiId:'',location:null})))
+ for(let i=20;i>0;i--)hits.push(candidate(i,i===1?'AMAP':'TIANDITU'))
+ await lookup()
+ assert.equal(run('displayedCompanyRows.value.length'),5)
+ assert.match(run('displayedCompanyRows.value[1].address'),/^地址匹配/)
+ assert.equal(maps.length,0)
+ const firstKey=run('resultListKey.value')
+ await run('searchMap()')
+ assert.equal(maps[0][2],null,'按地区查找不上传设备坐标')
+ assert.equal(run('mapSelected.value && displayedCompanyRows.value.length==0 && displayedMapRows.value.length==20'),true)
+ assert.notEqual(run('resultListKey.value'),firstKey)
+ assert.equal(run('displayedMapRows.value[0].candidate.poi.id'),'id20')
+ assert.match(run('searchHint.value'),/最多显示 20/)
+ await run('refreshLocation(true)')
+ assert.equal(run('displayedMapRows.value[0].candidate.poi.id'),'id1')
+ assert.equal(run('displayedMapRows.value[0].distance'),'距我约110米')
+ assert.equal(run('displayedMapRows.value[1].distance'),'距我约220米')
+ run('selectPoi(displayedMapRows.value[0].candidate)')
+ assert.equal(run('detailDistance.value'),'距我约110米')
+ run('detailPoi.value=null;preferMap.value=false')
+ assert.equal(run('displayedCompanyRows.value[0].distance'),'距我约50米内')
+ assert.equal(run('displayedMapRows.value.length'),0)
+ run('preferMap.value=true;refreshVisibleList()')
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(run('mapSelected.value'),true)
+ assert.equal(maps.length,1)
+ await lookup()
+ assert.equal(run('hasMapMatches.value || mapSelected.value'),false)
+})
+test('可直接显式搜我附近，附近失败保留地区结果，选点不误标为手机位置',async()=>{
+ const {run,lookup,candidate,maps,hits,ctx}=searchResultsFixture()
+ hits.push(candidate(1),candidate(9))
+ await lookup()
+ await run('searchNearby()')
+ assert.equal(maps.length,1)
+ assert.equal(maps[0][2].longitude,116.4)
+ assert.equal(maps[0][3],3000)
+ assert.equal(run('displayedMapRows.value[0].distance'),'距我约110米')
+ assert.equal(run('canSearchNearby.value'),false)
+ run('useRadius.value=false')
+ await lookup()
+ await run('searchMap()')
+ ctx.intakeDevicePoint=async()=>{throw new Error('定位未授权')}
+ await run('searchNearby()')
+ assert.equal(maps.length,2)
+ assert.equal(run('mapError.value'),'定位未授权')
+ assert.equal(run('retryNearby.value && canSearchNearby.value && mapSelected.value && !mapNearby.value'),true)
+ assert.equal(run('displayedMapRows.value.length'),2)
+ run("mapPoint.value={longitude:116.4,latitude:39.909};useRadius.value=true")
+ await lookup()
+ await run('searchMap()')
+ assert.equal(run('displayedMapRows.value[0].distance'),'距选点约50米内')
+ await run('refreshLocation(true)')
+ assert.equal(run('displayedMapRows.value[0].distance'),'距我约1.0公里 · 距选点约50米内')
+ assert.equal(maps.length,3)
+})
+test('附近定位被拒后仍可按地区查询，不重复请求定位，不把地区结果误标为附近',async()=>{
+ const {run,lookup,hits,candidate,ctx,maps}=searchResultsFixture()
+ let locationRequests=0
+ ctx.intakeDevicePoint=async()=>{locationRequests++;throw new Error('定位未授权')}
+ hits.push(candidate(30))
+ await lookup()
+ await run('searchNearby()')
+ assert.equal(maps.length,0)
+ assert.equal(run('canSearchMap.value && showSearchActions.value && canManual.value'),true)
+ assert.match(run('searchHint.value'),/按地区/)
+ await run('searchMap()')
+ assert.equal(locationRequests,1)
+ assert.equal(maps.length,1)
+ assert.equal(maps[0][2],null)
+ assert.equal(run('mapSelected.value && !mapNearby.value && mapError.value.length==0'),true)
+ assert.equal(run('displayedMapRows.value[0].distance'),'暂未获取当前位置')
+})
+test('重新搜索时刷新已过时的距离，名录定时刷新不发地图或新定位请求',async()=>{
+ const {run,lookup,hits,candidate,ctx,maps}=searchResultsFixture()
+ let updates=0
+ ctx.customerNearbyLocation=async()=>({gpsLongitude:116.394,gpsLatitude:39.899,gcjLongitude:116.4,gcjLatitude:39.9+(updates++)/1000})
+ hits.push(candidate(1))
+ await lookup()
+ await run('refreshLocation(false)')
+ await lookup()
+ assert.equal(updates,1)
+ run('distanceUpdatedAt=Date.now()-60000; refreshVisibleList()')
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(maps.length,0)
+ assert.equal(updates,1)
+ await run('searchMap()')
+ assert.equal(maps.length,1)
+ assert.equal(updates,2)
+ assert.equal(run('displayedMapRows.value[0].distance'),'距我约50米内')
+ run('distanceUpdatedAt=Date.now()-60000')
+ await lookup()
+ assert.equal(updates,3)
+ assert.equal(maps.length,1)
+})
+test('已经在名录、区域为空和定位不可用的查店状态可以区分',async()=>{
+ const {run,lookup,hits,companies,candidate,ctx}=searchResultsFixture()
+ const item=candidate(1)
+ companies.push({...item.poi,state:'PUBLIC',storeId:'1',poiId:''})
+ hits.push(item)
+ await lookup();await run('searchMap()')
+ assert.equal(run('mapSelected.value || combinedEmpty.value'),false)
+ assert.match(run('mapSummary.value'),/已在公司名录/)
+ hits.length=0
+ await lookup();await run('searchMap()')
+ assert.match(run('mapSummary.value'),/未找到匹配门店/)
+ companies.length=0
+ await lookup();await run('searchMap()')
+ assert.equal(run('combinedEmpty.value && canManual.value && canSearchNearby.value'),true)
+ hits.push(candidate(2))
+ ctx.customerNearbyLocation=async()=>{throw new Error('定位暂不可用')}
+ await lookup();await run('refreshLocation(true)');await run('searchMap()')
+ assert.equal(run('displayedMapRows.value[0].distance'),'暂未获取当前位置')
+ assert.equal(run('mapSelected.value && canManual.value'),true)
+})
+test('公司名录兼容无坐标的旧回复，仅可进详情的档案显示有效同区坐标',async()=>{
+ const f=fixture()
+ const location={areaCode:poi.areaCode,longitude:120.11,latitude:30.21,coordinateSystem:'WGS84'}
+ const row={...poi,state:'PUBLIC',storeId:'123',location}
+ f.respond(()=>({data:[row,{...row,state:'MINE',location:{...location,coordinateSystem:'GCJ02'}},
+  {...row,location:null},{...row,location:undefined},{...row,location:{...location,areaCode:'110000'}},
+  {...row,location:{...location,coordinateSystem:'BD09'}},{...row,location:{...location,longitude:200}},
+  {...row,location:{...location,longitude:0,latitude:0}},{...row,storeId:''},{...row,state:'HELD'},{...row,state:'PENDING'}]}))
+ const hits=await f.api.intakeCompanySearch('饭店','330000',1,true)
+ assert.equal(hits.length,11)
+ assert.equal(hits[0].location.coordinateSystem,'WGS84')
+ assert.equal(hits[1].location.coordinateSystem,'GCJ02')
+ assert.ok(hits.slice(2).every(m=>m.location===null))
 })
 test('Amap admission posts only the POI identity to the existing backend intake rule',async()=>{
  const f=fixture();f.respond(()=>({data:{storeId:'123'}}));assert.equal(await f.api.intakeAdmit('B001'),'123')
