@@ -15,11 +15,13 @@ function fixture(options = {}, cacheOptions = {}) {
   const local = reactive({ count: 0, recording: false })
   const requests = [], planRequests = [], finances = [], days = [], checkins = [], navigations = [], toasts = [], hooks = {}
   const wecom = [], boards = [], cashReads = []
+  const reminders = [], assigned = []
   const key = () => session.authenticated ? session.tenantId + ':' + session.userId + ':' + session.revision + ':' + session.permissions.join(',') : ''
   const deferred = queue => new Promise((resolve, reject) => queue.push({ resolve, reject }))
   const source = fs.readFileSync(path.join(__dirname, '../app/pages/home/home.uvue'), 'utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
   const code = ts.transpileModule(source + '\nexports.view = { snapshotHint, completedAmount, salesTargetAmount, targetAmount, performanceRange, progressLabel, progressStyle, errorText, visitsTotal, effectiveTotal, summaryError, firstTotal, range, period, tradeAmount, pendingAmount, planCount, financeError, workDayStatus, workDayError, workDayLoading, attendanceLabel, attendanceImage, attendanceLabelClass, canStartVisit, canReadPlan, canReadProducts, canReadWorkDay, draftCount, draftName }; exports.actions = { retry, loadHome, loadSummary, loadWorkDay, startVisit, openPlan, products, openDraft, selectPeriod, loadFinance, openMetric, openPendingPlans, loadPlanCount, chooseMonth };', { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
   const modules = {
+    '../../services/store-reminders.uts': { storeReminderSummary: () => deferred(reminders), assignedFollowupCount: () => deferred(assigned) },
     '../../services/wecom.uts': { wecomSummary: (from,to) => new Promise((resolve,reject)=>wecom.push({from,to,resolve,reject})) },
     '../../services/visit-workbench.uts': { visitRefresh:reactive({revision:0}), showVisitPlans: date => navigations.push('/pages/visits/visits?tab=plans&date='+date), showVisitRecords: (from,to,kind)=>navigations.push('/pages/visits/visits?kind='+kind), loadHomeVisitSummary: (from, to) => new Promise((resolve, reject) => boards.push({from, to, resolve, reject})) },
     '../../services/home-cache.uts': cache,
@@ -38,9 +40,13 @@ function fixture(options = {}, cacheOptions = {}) {
   modules['../../services/workbench.uts'] = {...wb.exports, requestWorkbench: (endpoint, from, to, suffix, success, fail) => (endpoint === 'details' ? cashReads : finances).push({endpoint, from, to, suffix, success, fail})};
   const context = { exports: {}, require: name => modules[name], ref, computed, watch, onShow: callback => { hooks.show = callback }, onHide: callback => { hooks.hide = callback }, onUnload: callback => { hooks.unload = callback }, uni: { navigateTo: value => navigations.push(value.url), switchTab: value => navigations.push(value.url), showToast: value => toasts.push(value.title) } }
   vm.createContext(context); vm.runInContext(jsonGetters, context)
-  vm.runInContext(code + '\nObject.assign(exports.view, {receivedAmount, receivedCount, receivedError, receivedLoading, todoItems, planError, wecomCount, wecomLinked, wecomPending, wecomAdded, hasStatsSection, openWecom, wecomError, wecomLoading, wecomSubLabel, canReadWecom});', context)
+  vm.runInContext(code + '\nObject.assign(exports.view, {receivedAmount, receivedCount, receivedError, receivedLoading, planCompactSub, planError, wecomCount, wecomLinked, wecomPending, wecomAdded, hasStatsSection, openWecom, wecomError, wecomLoading, wecomSubLabel, canReadWecom});', context)
   const respond = (index, total, effective, first = 1) => requests[index].success({ getJSON: () => ({ getNumber: field => field === 'totalVisitCount' ? total : field === 'effectiveVisitCount' ? effective : first }) })
-  return { cache, session, commerce, local, requests, planRequests, finances, cashReads, days, checkins, navigations, toasts, hooks, wecom, boards, visitRefresh: modules['../../services/visit-workbench.uts'].visitRefresh, attendance: modules['../../services/attendance.uts'].attendance, ...context.exports, respond }
+  vm.runInContext(`Object.assign(exports.view, { reminderFirstVisit, reminderOverdue, reminderNoOrder, reminderRevisit,
+    reminderExpiring, reminderLoading, reminderError, followupCount, followupError, showFollowupChip, todoHasError,
+    reminderExpiringPositive, reminderOverduePositive, reminderDisplay, planDisplay, canReadReminders, hasTodoSection });
+    Object.assign(exports.actions, {openReminder, openFollowups, loadReminders, loadFollowupCount, retryTodos});`,context)
+  return { cache, session, commerce, local, requests, planRequests, finances, cashReads, days, checkins, navigations, toasts, hooks, wecom, boards, reminders, assigned, visitRefresh: modules['../../services/visit-workbench.uts'].visitRefresh, attendance: modules['../../services/attendance.uts'].attendance, ...context.exports, respond }
 }
 
 test('homepage reads today without creating a check-in or requesting device permissions', async () => {
@@ -282,14 +288,15 @@ test('native full dates and month strings select the same period without a secon
   f.actions.openMetric('orders');
   assert.match(f.navigations.at(-1),/from=2026-01-01&to=2026-01-31$/);
 });
-const planRow = f => f.view.todoItems.value.find(item => item.key === 'plans')
+const todoTemplate = fs.readFileSync(path.join(__dirname, '../app/pages/home/home.uvue'),'utf8')
+  .split('<script setup')[0].split('class="home-card home-todo-card"')[1]
 test('legacy plans count pending visits and other actions separately, excluding completed or cancelled plans', () => {
   const f=fixture(); f.actions.loadPlanCount();
   const items=[{status:'PLANNED',actionCode:'VISIT'}, {status:'IN_PROGRESS',actionCode:'PROPOSAL'},
     {status:'PLANNED',actionCode:null}, {status:'COMPLETED'}, {status:'CANCELLED'}]
   f.planRequests[0].success(f.cache.data({data:{date:'2026-11-11',items}}))
   assert.equal(f.view.planCount.value,'3')
-  assert.equal(planRow(f).sublabel,'到店 2 · 其他跟进 1')
+  assert.equal(f.view.planCompactSub.value,'到店 2 · 其他 1')
 });
 test('today uses a summary and persists just the two counts, ignoring old cached plans', () => {
   const f=fixture()
@@ -298,19 +305,19 @@ test('today uses a summary and persists just the two counts, ignoring old cached
   assert.equal(f.view.planCount.value,'—')
   assert.equal(f.planRequests[0].url,'/sales/me/visit-plans?date=2026-11-11&summaryOnly=true')
   f.planRequests[0].success(f.cache.data({data:{date:'2026-11-11',pendingCount:4,pendingVisitCount:1,customerName:'private'}}))
-  assert.equal(planRow(f).label,'今日待办计划')
-  assert.equal(planRow(f).countText,'4')
-  assert.equal(planRow(f).sublabel,'到店 1 · 其他跟进 3')
+  assert.match(todoTemplate, /@click="openPendingPlans"[\s\S]*?>今日计划<[^]*?{{ planCompactSub }}[^]*?{{ planDisplay }}/)
+  assert.equal(f.view.planDisplay.value,'4')
+  assert.equal(f.view.planCompactSub.value,'到店 1 · 其他 3')
   assert.deepEqual(JSON.parse(JSON.stringify(f.cache.readHomeSnapshot('plans:v2:2026-11-11').data)),{pendingCount:4,pendingVisitCount:1})
   const restored=fixture({}, {storage:f.cache.storage}); restored.hooks.show()
-  assert.equal(planRow(restored).sublabel,planRow(f).sublabel)
+  assert.equal(restored.view.planCompactSub.value,f.view.planCompactSub.value)
   restored.planRequests[0].fail('请求超时')
   assert.equal(restored.view.planCount.value,'—')
   assert.equal(restored.cache.readHomeSnapshot('plans:v2:2026-11-11'),null)
   restored.actions.retry()
   restored.planRequests[1].success(restored.cache.data({data:{date:'2026-11-11',pendingCount:0,pendingVisitCount:0}}))
-  assert.equal(planRow(restored).countText,'0')
-  assert.equal(planRow(restored).sublabel,'')
+  assert.equal(restored.view.planDisplay.value,'0')
+  assert.equal(restored.view.planCompactSub.value,'')
 });
 test('plans never turn a mismatched day, a partial summary or invalid rows into a zero', () => {
   const f=fixture()
@@ -762,4 +769,104 @@ test('客户订单只接受业务编号，隐藏时不再续页',()=>{
   for(const customerKey of ['C001','bad','S1&size=10']){
     const g=detailFixture();g.hooks.load({customerKey});g.hooks.show();assert.equal(g.requests.length,0)
   }
+})
+
+const reminderValues = { firstVisit: 15, overdue: 2, noOrder: 3, revisit: 51, expiring: 4, firstHours:24, noOrderDays:3, revisitDays:60 }
+const reminderRights = ['crm:pool:private-read', 'sales:followup:self:read']
+test('six home actions prioritize collection and differentiate assigned work and customer counts', async () => {
+  const f=fixture({permissions: [...reminderRights, 'order:read','sales:visit-plan:own:read']})
+  f.hooks.show()
+  f.hooks.show()
+  assert.equal(f.reminders.length,1)
+  assert.equal(f.assigned.length,1)
+  assert.equal(f.view.reminderFirstVisit.value,null)
+  f.reminders[0].resolve(reminderValues)
+  f.assigned[0].resolve(6)
+  await new Promise(setImmediate)
+  const tiles = [
+    ["openMetric('unpaid')",'待回款','unpaidDisplay'],
+    ['openPendingPlans','今日计划','planDisplay'],
+    ["openMetric('outbound')",'待出库','outboundDisplay'],
+    ["openReminder('FIRST_VISIT')",'认领待首访','reminderDisplay(reminderFirstVisit)'],
+    ["openReminder('NO_ORDER')",'拜访未下单','reminderDisplay(reminderNoOrder)'],
+    ["openReminder('REVISIT')",'成交待回访','reminderDisplay(reminderRevisit)']
+  ]
+  let previous = -1
+  for (const [action,label,binding] of tiles) {
+    const start = todoTemplate.indexOf('@click="'+action+'"')
+    const end = todoTemplate.indexOf('@click=', start+1)
+    assert.ok(start>previous, label)
+    const tile = todoTemplate.slice(start,end<0?undefined:end)
+    assert.ok(tile.includes('>'+label+'<') && tile.includes('{{ '+binding+' }}'),label)
+    previous = start
+  }
+  assert.equal(f.view.reminderFirstVisit.value,15)
+  assert.equal(f.view.reminderOverdue.value,2)
+  assert.equal(f.view.reminderNoOrder.value,3)
+  assert.equal(f.view.reminderRevisit.value,51)
+  assert.equal(f.view.reminderExpiring.value,4)
+  assert.equal(f.view.reminderExpiringPositive.value,true)
+  assert.equal(f.view.showFollowupChip.value,true)
+  f.actions.selectPeriod('month')
+  assert.equal(f.reminders.length,1)
+  assert.equal(f.assigned.length,1)
+  for(const k of ['FIRST_VISIT','NO_ORDER','REVISIT','EXPIRING']){
+    f.actions.openReminder(k)
+    assert.equal(f.navigations.at(-1),'/pages/store-reminders/store-reminders?kind='+k)
+  }
+  f.actions.openFollowups()
+  assert.equal(f.navigations.at(-1),'/pages/my-followups/my-followups')
+  f.hooks.hide();f.hooks.show()
+  assert.equal(f.reminders.length,2)
+  f.reminders[1].resolve({...reminderValues, firstVisit:0,overdue:0,expiring:0})
+  f.assigned[1].resolve(0)
+  await new Promise(setImmediate)
+  assert.equal(f.view.reminderFirstVisit.value,0)
+  assert.equal(f.view.reminderOverduePositive.value,false)
+  assert.equal(f.view.reminderExpiringPositive.value,false)
+  assert.equal(f.view.showFollowupChip.value,false)
+})
+test('pending customer work is uncached and discarded on account or permission changes', async () => {
+  const f=fixture({permissions:[...reminderRights]})
+  f.hooks.show()
+  f.session.userId='two'
+  await nextTick()
+  assert.equal(f.reminders.length,2)
+  f.reminders[1].resolve({...reminderValues, firstVisit:38})
+  f.assigned[1].resolve(4)
+  await new Promise(setImmediate)
+  f.reminders[0].resolve(reminderValues)
+  f.assigned[0].resolve(43)
+  await new Promise(setImmediate)
+  assert.equal(f.view.reminderFirstVisit.value,38)
+  assert.equal(f.view.followupCount.value,4)
+  f.session.permissions=[]
+  await nextTick()
+  assert.equal(f.view.reminderFirstVisit.value,null)
+  assert.equal(f.view.followupCount.value,null)
+  assert.equal(f.view.hasTodoSection.value,false)
+  f.actions.openReminder('REVISIT'); f.actions.openFollowups()
+  assert.deepEqual(f.navigations,[])
+  assert.equal(f.reminders.length,2)
+  assert.equal(f.assigned.length,2)
+})
+test('an inconsistent overdue subset and a failed assignment use one local retry and never look like zero', async () => {
+  const f=fixture({permissions:[...reminderRights]})
+  f.hooks.show()
+  f.reminders[0].resolve({...reminderValues,firstVisit:0})
+  f.assigned[0].reject(new Error('指派同步中'))
+  await new Promise(setImmediate)
+  assert.equal(f.view.reminderFirstVisit.value,null)
+  assert.equal(f.view.reminderDisplay(null),'—')
+  assert.equal(f.view.todoHasError.value,true)
+  assert.equal(f.view.errorText.value,'')
+  assert.equal(f.view.showFollowupChip.value,true)
+  f.actions.retryTodos();f.actions.retryTodos()
+  assert.equal(f.reminders.length,2)
+  assert.equal(f.assigned.length,2)
+  f.reminders[1].resolve(reminderValues)
+  f.assigned[1].resolve(0)
+  await new Promise(setImmediate)
+  assert.equal(f.view.showFollowupChip.value,false)
+  assert.equal(f.view.todoHasError.value,false)
 })

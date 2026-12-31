@@ -208,6 +208,12 @@
       "style": {
         "navigationBarTitleText": "门店位置"
       }
+    },
+    {
+      "path": "pages/store-reminders/store-reminders",
+      "style": {
+        "navigationBarTitleText": "客户待办"
+      }
     }
   ],
   "globalStyle": {

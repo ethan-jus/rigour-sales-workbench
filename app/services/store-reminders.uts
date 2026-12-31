@@ -1,0 +1,137 @@
+import { crmCall, crmObject, crmValidateCount, crmValidatePage, crmMutation } from './crm.uts'
+import { visitTime } from './visits.uts'
+
+export type ReminderSummary = {
+  firstVisit: number, overdue: number, noOrder: number, revisit: number, expiring: number,
+  firstHours: number, noOrderDays: number, revisitDays: number
+}
+
+const remindersPath = '/crm/stores/reminders'
+
+export async function storeReminderSummary(): Promise<ReminderSummary> {
+  const data = crmObject(await crmCall(remindersPath + '/summary'))
+  for (const key of ['firstVisit', 'overdue', 'noOrder', 'revisit', 'expiring', 'firstHours', 'noOrderDays', 'revisitDays']) {
+    crmValidateCount(data, key)
+  }
+  const result = {
+    firstVisit: data.getNumber('firstVisit')!, overdue: data.getNumber('overdue')!,
+    noOrder: data.getNumber('noOrder')!, revisit: data.getNumber('revisit')!, expiring: data.getNumber('expiring')!,
+    firstHours: data.getNumber('firstHours')!, noOrderDays: data.getNumber('noOrderDays')!, revisitDays: data.getNumber('revisitDays')!
+  } as ReminderSummary
+  if (result.overdue > result.firstVisit || result.firstHours < 1 || result.noOrderDays < 1 || result.revisitDays < 1) {
+    throw new Error('客户待办统计不完整，请刷新重试')
+  }
+  return result
+}
+
+export async function assignedFollowupCount(): Promise<number> {
+  const data = crmObject(await crmCall('/analytics/me/followups?size=1&page=1&closed=false'))
+  crmValidateCount(data, 'total')
+  return data.getNumber('total')!
+}
+
+export type StoreReminder = {
+  id: string, storeId: string, ownershipId: string, kind: string, name: string, address: string,
+  baseAt: string, baseText: string, dueText: string, deadlineText: string, recordedText: string,
+  overdue: boolean, canRecord: boolean, channel: string, note: string
+}
+export type StoreReminderPage = {
+  items: StoreReminder[], total: number, cursor: string,
+  firstHours: number, noOrderDays: number, revisitDays: number
+}
+
+const reminderIncomplete = '客户跟进信息不完整，请刷新重试'
+export function validReminderKind(kind: string): boolean {
+  return kind == 'FIRST_VISIT' || kind == 'NO_ORDER' || kind == 'REVISIT' || kind == 'EXPIRING' || kind == 'RECORDED'
+}
+function recordableKind(kind: string): boolean {
+  return kind == 'NO_ORDER' || kind == 'REVISIT' || kind == 'EXPIRING'
+}
+function reminderId(value: string): string {
+  if (!/^[1-9][0-9]{0,18}$/.test(value)) throw new Error(reminderIncomplete)
+  return value
+}
+function reminderDate(value: string): string {
+  // Only the display value is rounded to minutes. Preserve the original timestamp for the write precondition.
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$/.test(value)) throw new Error(reminderIncomplete)
+  const instant = value.substring(0, 19) + 'Z'
+  try {
+    const ms = Date.parse(instant)
+    if (Number.isFinite(ms) && new Date(ms).toISOString().substring(0, 19) == value.substring(0, 19)) {
+      const text = visitTime(ms)
+      if (text >= '2026-01-01 00:00') return text
+    }
+  } catch (e) { /* Android can throw on an invalid date. */ }
+  throw new Error(reminderIncomplete)
+}
+function reminderCursor(cursor: string, kind: string): string {
+  if (cursor.length > 0 && (!cursor.startsWith(kind + '-') || !/^[A-Z_]+-[0-9]{10,11}-[0-9]{1,6}-[1-9][0-9]{0,18}$/.test(cursor))) throw new Error(reminderIncomplete)
+  return cursor
+}
+function reminderRow(row: UTSJSONObject, kind: string): StoreReminder {
+  const id = reminderId(row.getString('id') ?? '')
+  const storeId = reminderId(row.getString('storeId') ?? '')
+  const ownershipId = reminderId(row.getString('ownershipId') ?? '')
+  const name = (row.getString('name') ?? '').trim()
+  const address = (row.getString('address') ?? '').trim()
+  const baseAt = row.getString('baseAt') ?? ''
+  const deadline = row.getString('deadlineAt') ?? ''
+  const canRecord = row.getBoolean('canRecord')
+  const overdue = row.getBoolean('overdue')
+  const history = kind == 'RECORDED'
+  const note = history ? (row.getString('note') ?? '').trim() : ''
+  const channel = history ? (row.getString('channel') ?? '') : ''
+  if (kind != row.getString('kind') || name.length == 0 || (!history && id != storeId)
+    || overdue == null || canRecord == null || (overdue! && kind != 'FIRST_VISIT')
+    || (canRecord! && !recordableKind(kind)) || (history && (note.length == 0 || (channel != 'PHONE' && channel != 'WECOM')))) {
+    throw new Error(reminderIncomplete)
+  }
+  return {
+    id, storeId, ownershipId, name, address, kind, baseAt,
+    baseText: history ? '' : reminderDate(baseAt),
+    dueText: history ? '' : reminderDate(row.getString('dueAt') ?? ''),
+    deadlineText: deadline.length == 0 ? '' : reminderDate(deadline),
+    recordedText: history ? reminderDate(row.getString('recordedAt') ?? '') : '',
+    overdue: overdue!, canRecord: canRecord!, channel, note
+  } as StoreReminder
+}
+
+export async function storeReminderPage(kind: string, cursor: string = ''): Promise<StoreReminderPage> {
+  if (!validReminderKind(kind)) throw new Error('请选择客户跟进类型')
+  const suffix = cursor.length > 0 ? '&cursor=' + encodeURIComponent(reminderCursor(cursor, kind)) : ''
+  const data = crmObject(await crmCall(remindersPath + '?kind=' + kind + '&size=20' + suffix))
+  crmValidatePage(data)
+  for (const key of ['firstHours', 'noOrderDays', 'revisitDays']) {
+    crmValidateCount(data, key)
+    if (data.getNumber(key)! < 1) throw new Error(reminderIncomplete)
+  }
+  const next = reminderCursor(data.getString('nextCursor') ?? '', kind)
+  const total = data.getNumber('total')!
+  const rows = data['items'] as UTSJSONObject[]
+  if (data.getString('kind') != kind || rows.length > 20 || rows.length > total
+      || (next.length > 0 && (next == cursor || rows.length == 0 || rows.length >= total))
+      || (cursor.length == 0 && next.length == 0 && rows.length != total)) throw new Error(reminderIncomplete)
+  const items = [] as StoreReminder[]
+  const ids = [] as string[]
+  for (const row of rows) {
+    const item = reminderRow(row, kind)
+    if (ids.includes(item.id)) throw new Error(reminderIncomplete)
+    ids.push(item.id)
+    items.push(item)
+  }
+  return { items, total, cursor: next, firstHours: data.getNumber('firstHours')!,
+    noOrderDays: data.getNumber('noOrderDays')!, revisitDays: data.getNumber('revisitDays')! } as StoreReminderPage
+}
+
+export async function recordStoreContact(row: StoreReminder, channel: string, note: string): Promise<void> {
+  if (!row.canRecord || !recordableKind(row.kind) || row.id != row.storeId) throw new Error('请重新确认门店跟进状态')
+  if (channel != 'PHONE' && channel != 'WECOM') throw new Error('请选择实际沟通方式')
+  const result = note.trim()
+  if (result.length == 0 || result.length > 500 || /[\x00-\x1f\x7f-\x9f]/.test(result)) throw new Error('请填写沟通结果，限500字以内的单段文字')
+  reminderDate(row.baseAt)
+  const body = { kind: row.kind, ownershipId: reminderId(row.ownershipId), baseAt: row.baseAt, channel, note: result } as UTSJSONObject
+  const receipt = crmObject(await crmMutation(remindersPath + '/' + reminderId(row.storeId) + '/contact-records', 'POST', body))
+  if (receipt.getString('storeId') != row.storeId || receipt.getString('channel') != channel) throw new Error('请刷新确认跟进记录')
+  reminderId(receipt.getString('id') ?? '')
+  reminderDate(receipt.getString('recordedAt') ?? '')
+}

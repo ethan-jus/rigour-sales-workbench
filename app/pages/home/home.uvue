@@ -274,29 +274,130 @@
           </view>
         </view>
 
-        <view v-if="todoItems.length > 0" class="home-card home-todo-card">
-          <view class="sw-between home-section-head">
-            <text class="home-section-title sw-grow">当前待办</text>
-            <view v-if="todoHasError && !planLoading && !financeLoading" class="home-inline-retry" hover-class="home-control-pressed" @click="retryTodos">
-              <text class="home-inline-retry-text">刷新待办</text>
+        <view v-if="hasTodoSection" class="home-card home-todo-card">
+          <view class="sw-between home-todo-head">
+            <text class="home-section-title sw-grow" :lines="1">当前待办</text>
+            <view v-if="todoHasError && !todoRetrying" class="home-inline-retry" hover-class="home-control-pressed" aria-role="button" @click="retryTodos">
+              <text class="home-inline-retry-text">{{ todoRetryLabel }}</text>
             </view>
           </view>
+
           <view
-            v-for="(item, index) in todoItems"
-            :key="item.key"
-            :class="index < todoItems.length - 1 ? 'home-task home-task-border' : 'home-task'"
+            v-if="canReadOrders"
+            :class="unpaidPositive ? 'home-todo-primary home-todo-primary-hot' : 'home-todo-primary'"
             hover-class="home-control-pressed"
-            @click="openTodo(item.key)"
+            aria-role="button"
+            @click="openMetric('unpaid')"
           >
-            <view :class="item.accentBadge ? 'home-task-badge home-task-badge-accent' : 'home-task-badge'">
-              <work-image class="home-task-icon" mode="aspectFit" :src="item.icon" />
+            <text class="home-todo-primary-label" :lines="1">待回款</text>
+            <view class="home-todo-primary-right">
+              <text :class="unpaidNumClass" :style="unpaidCountStyle" :lines="1">{{ unpaidDisplay }}</text>
+              <text v-if="unpaidShowUnit" :class="unpaidPositive ? 'home-todo-primary-unit home-todo-num-accent' : 'home-todo-primary-unit'">笔</text>
+              <text v-if="unpaidPositive" class="home-todo-primary-arrow">›</text>
+              <work-image v-else class="home-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
             </view>
-            <view class="home-task-body">
-              <text class="home-task-label" :lines="1">{{ item.label }}</text>
-              <text v-if="item.sublabel.length > 0" class="home-task-sub" :lines="2">{{ item.sublabel }}</text>
+          </view>
+
+          <view v-if="canReadPlan || canReadOrders" :class="canReadOrders ? 'home-todo-pair home-todo-pair-spaced' : 'home-todo-pair home-todo-pair-top'">
+            <view
+              v-if="canReadPlan"
+              :class="canReadOrders ? 'home-todo-pair-cell home-todo-pair-left' : 'home-todo-pair-cell'"
+              hover-class="home-control-pressed"
+              aria-role="button"
+              @click="openPendingPlans"
+            >
+              <view class="home-todo-pair-copy">
+                <text class="home-todo-pair-label" :lines="1">今日计划</text>
+                <text v-if="planCompactSub.length > 0" class="home-todo-pair-sub" :lines="1">{{ planCompactSub }}</text>
+              </view>
+              <view class="home-todo-pair-right">
+                <text :class="planNumClass" :style="planCountStyle" :lines="1">{{ planDisplay }}</text>
+                <text v-if="planShowUnit" class="home-todo-unit">项</text>
+                <work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
+              </view>
             </view>
-            <text v-if="item.showCount" :class="item.countClass" :lines="1">{{ item.countText }}</text>
-            <work-image class="home-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
+            <view
+              v-if="canReadOrders"
+              :class="canReadPlan ? 'home-todo-pair-cell home-todo-pair-right-col' : 'home-todo-pair-cell'"
+              hover-class="home-control-pressed"
+              aria-role="button"
+              @click="openMetric('outbound')"
+            >
+              <view class="home-todo-pair-copy">
+                <text class="home-todo-pair-label" :lines="1">待出库</text>
+              </view>
+              <view class="home-todo-pair-right">
+                <text :class="outboundNumClass" :style="outboundCountStyle" :lines="1">{{ outboundDisplay }}</text>
+                <text v-if="outboundShowUnit" class="home-todo-unit">笔</text>
+                <work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
+              </view>
+            </view>
+          </view>
+
+          <view v-if="canReadReminders" :class="(canReadOrders || canReadPlan) ? 'home-todo-trio home-todo-trio-sep' : 'home-todo-trio'">
+            <view class="home-todo-trio-col" hover-class="home-control-pressed" aria-role="button" @click="openReminder('FIRST_VISIT')">
+              <view class="sw-row">
+                <text class="home-todo-trio-label sw-grow" :lines="1">认领待首访</text>
+                <work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
+              </view>
+              <view class="home-todo-trio-val">
+                <text :class="reminderNumClass(reminderFirstVisit)" :style="trioCountStyle(reminderDisplay(reminderFirstVisit))" :lines="1">{{ reminderDisplay(reminderFirstVisit) }}</text>
+                <text v-if="reminderShowUnit(reminderFirstVisit)" class="home-todo-unit">家</text>
+              </view>
+            </view>
+            <view class="home-todo-trio-col home-todo-trio-mid" hover-class="home-control-pressed" aria-role="button" @click="openReminder('NO_ORDER')">
+              <view class="sw-row">
+                <text class="home-todo-trio-label sw-grow" :lines="1">拜访未下单</text>
+                <work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
+              </view>
+              <view class="home-todo-trio-val">
+                <text :class="reminderNumClass(reminderNoOrder)" :style="trioCountStyle(reminderDisplay(reminderNoOrder))" :lines="1">{{ reminderDisplay(reminderNoOrder) }}</text>
+                <text v-if="reminderShowUnit(reminderNoOrder)" class="home-todo-unit">家</text>
+              </view>
+            </view>
+            <view class="home-todo-trio-col home-todo-trio-mid home-todo-trio-last" hover-class="home-control-pressed" aria-role="button" @click="openReminder('REVISIT')">
+              <view class="sw-row">
+                <text class="home-todo-trio-label sw-grow" :lines="1">成交待回访</text>
+                <work-image class="home-metric-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
+              </view>
+              <view class="home-todo-trio-val">
+                <text :class="reminderNumClass(reminderRevisit)" :style="trioCountStyle(reminderDisplay(reminderRevisit))" :lines="1">{{ reminderDisplay(reminderRevisit) }}</text>
+                <text v-if="reminderShowUnit(reminderRevisit)" class="home-todo-unit">家</text>
+              </view>
+            </view>
+          </view>
+
+          <view v-if="hasTodoChips" :class="(canReadOrders || canReadPlan || canReadReminders) ? 'home-todo-chips home-todo-chips-sep' : 'home-todo-chips'">
+            <view v-if="reminderOverduePositive" class="home-todo-chip home-todo-chip-error" hover-class="home-control-pressed" aria-role="button" @click="openReminder('FIRST_VISIT')">
+              <view class="home-todo-chip-dot home-todo-dot-error" />
+              <text class="home-todo-chip-text home-todo-chip-text-error" :lines="1">首访逾期 {{ reminderOverdueText }}家</text>
+              <text class="home-todo-chip-arrow home-todo-chip-text-error">›</text>
+            </view>
+            <view v-if="reminderExpiringPositive" class="home-todo-chip home-todo-chip-warn" hover-class="home-control-pressed" aria-role="button" @click="openReminder('EXPIRING')">
+              <view class="home-todo-chip-dot home-todo-dot-warn" />
+              <text class="home-todo-chip-text home-todo-chip-text-warn" :lines="1">即将回公海 {{ reminderExpiringText }}家</text>
+              <text class="home-todo-chip-arrow home-todo-chip-text-warn">›</text>
+            </view>
+            <view v-if="visitCount > 0" class="home-todo-chip home-todo-chip-accent" hover-class="home-control-pressed" aria-role="button" @click="uploads">
+              <view class="home-todo-chip-dot home-todo-dot-accent" />
+              <text class="home-todo-chip-text home-todo-chip-text-accent" :lines="1">材料待传 {{ visitCount }}</text>
+              <text class="home-todo-chip-arrow home-todo-chip-text-accent">›</text>
+            </view>
+            <view
+              v-if="showFollowupChip"
+              class="home-todo-chip"
+              hover-class="home-control-pressed"
+              aria-role="button"
+              @click="openFollowups"
+            >
+              <view :class="followupError.length > 0 ? 'home-todo-chip-dot home-todo-dot-warn' : 'home-todo-chip-dot home-todo-dot-accent'" />
+              <text :class="followupError.length > 0 ? 'home-todo-chip-text home-todo-chip-text-muted' : 'home-todo-chip-text'" :lines="1">{{ followupChipText }}</text>
+              <text class="home-todo-chip-arrow">›</text>
+            </view>
+            <view v-if="draftCount > 0" class="home-todo-chip" hover-class="home-control-pressed" aria-role="button" @click="openDraft">
+              <text class="home-todo-chip-text" :lines="1">购物草稿 {{ draftCount }}</text>
+              <text class="home-todo-chip-arrow">›</text>
+            </view>
           </view>
         </view>
 
@@ -311,6 +412,7 @@
 <script setup lang="uts">
 import { checkMobileRelease } from '../../services/mobile-release.uts'
 import { wecomSummary } from '../../services/wecom.uts'
+import { ReminderSummary, storeReminderSummary, assignedFollowupCount } from '../../services/store-reminders.uts'
 import { visitRefresh, loadHomeVisitSummary, showVisitPlans, showVisitRecords } from '../../services/visit-workbench.uts'
 import { session, hasPermission, requireSession } from '../../services/session.uts'
 import { requestSalesApi } from '../../services/sales-profile.uts'
@@ -322,7 +424,6 @@ import { visitToday, visitReadKey } from '../../services/visits.uts'
 import { workbenchPeriod, workbenchMoney, requestWorkbench, requestHomePlanCounts, workbenchHistoryStart, workbenchHistoryMonth, workbenchHasPreviousMonth } from '../../services/workbench.uts'
 import { homeReadRevision, readHomeSnapshot, writeHomeSnapshot, forgetHomeSnapshot } from '../../services/home-cache.uts'
 import { appEnvironment } from '../../services/config.uts'
-type HomeTodoItem = { key: string, label: string, sublabel: string, icon: string, accentBadge: boolean, showCount: boolean, countText: string, countClass: string }
 const period = ref('today')
 const customMonth = ref('')
 const today = ref(visitToday())
@@ -343,6 +444,16 @@ const salesTargetAmount = ref<number | null>(null)
 const performanceLoaded = ref(false)
 const planCount = ref('—')
 const planVisitCount = ref<number | null>(null)
+const reminderFirstVisit = ref<number | null>(null)
+const reminderOverdue = ref<number | null>(null)
+const reminderNoOrder = ref<number | null>(null)
+const reminderRevisit = ref<number | null>(null)
+const reminderExpiring = ref<number | null>(null)
+const reminderLoading = ref(false)
+const reminderError = ref('')
+const followupCount = ref<number | null>(null)
+const followupLoading = ref(false)
+const followupError = ref('')
 const wecomCount = ref('—')
 const wecomAdded = ref('—')
 const wecomLinked = ref('—')
@@ -374,12 +485,40 @@ let receivedQuery = ''
 let planQuery = ''
 let workDayQuery = ''
 let wecomQuery = ''
+let reminderQuery = ''
+let followupQuery = ''
 let summaryRequest = 0
 let workDayRequest = 0
 let financeRequest = 0
 let receivedRequest = 0
 let planRequest = 0
 let wecomRequest = 0
+let reminderRequest = 0
+let followupRequest = 0
+function isValidCount(value: number | null): boolean {
+  return value != null && Number.isFinite(value!) && Math.floor(value!) == value! && value! >= 0
+}
+function primaryCountStyle(value: string): UTSJSONObject {
+  const length = value.length
+  const size = length >= 7 ? '16px' : length >= 6 ? '18px' : '20px'
+  return { 'font-size': size } as UTSJSONObject
+}
+function pairNumStyle(value: string, fullWidth: boolean): UTSJSONObject {
+  if (value == '失败') return { 'font-size': '12px' } as UTSJSONObject
+  const length = value.length
+  if (fullWidth) {
+    const size = length >= 7 ? '15px' : '18px'
+    return { 'font-size': size } as UTSJSONObject
+  }
+  const size = length >= 6 ? '13px' : length >= 4 ? '15px' : '17px'
+  return { 'font-size': size } as UTSJSONObject
+}
+function trioCountStyle(value: string): UTSJSONObject {
+  if (value == '失败') return { 'font-size': '12px' } as UTSJSONObject
+  const length = value.length
+  const size = length >= 6 ? '14px' : length >= 5 ? '15px' : '18px'
+  return { 'font-size': size } as UTSJSONObject
+}
 function moneyPrefix(value: string): string {
   if (value == '—') return ''
   return value.startsWith('-') ? '-¥' : '¥'
@@ -441,6 +580,7 @@ const canReadOrders = computed((): boolean => hasPermission('order:read'))
 const canReadReceipts = computed((): boolean => hasPermission('order:payment:read'))
 const canReadCustomers = computed((): boolean => hasPermission('crm:pool:private-read') || hasPermission('crm:pool:public-read') || hasPermission('crm:customer:read'))
 const canReadWecom = computed((): boolean => hasPermission('crm:pool:private-read'))
+const canReadReminders = computed((): boolean => hasPermission('crm:pool:private-read'))
 const canReadSummary = computed((): boolean => hasPermission('sales:visit:own:read'))
 const canReadWorkDay = computed((): boolean => hasPermission('sales:context:read'))
 const canReadPlan = computed((): boolean => hasPermission('sales:visit-plan:own:read'))
@@ -494,14 +634,15 @@ const planPendingBadge = computed((): string => {
   if (!Number.isFinite(count) || count <= 0) return ''
   return count > 99 ? '待办 99+' : '待办 ' + count.toString()
 })
-const planBreakdownLabel = computed((): string => {
+const planCompactSub = computed((): string => {
+  if (planError.value.length > 0) return ''
   if (planVisitCount.value == null) return ''
   const total = parseInt(planCount.value)
   const visits = planVisitCount.value!
   if (!Number.isFinite(total) || total <= 0 || visits < 0 || visits > total) return ''
   const other = total - visits
   if (other <= 0) return ''
-  return '到店 ' + visits.toString() + ' · 其他跟进 ' + other.toString()
+  return '到店 ' + visits.toString() + ' · 其他 ' + other.toString()
 })
 const startVisitHint = computed((): string => {
   if (recording.value) return '有进行中的拜访，点此返回现场'
@@ -553,63 +694,84 @@ const wecomSubClass = computed((): string => {
   if (wecomStatus.value.length > 0) return 'home-wecom-notice-text home-wecom-text-warn'
   return 'home-wecom-notice-text'
 })
-const todoHasError = computed((): boolean => (canReadPlan.value && planError.value.length > 0) || (canReadOrders.value && financeError.value.length > 0))
-const todoItems = computed((): HomeTodoItem[] => {
-  const items: HomeTodoItem[] = []
-  if (visitCount.value > 0) {
-    items.push({
-      key: 'uploads', label: '拜访材料待同步', sublabel: '有未上传照片或录音，请及时处理',
-      icon: '/static/profile/sync.svg', accentBadge: true, showCount: true,
-      countText: visitCount.value.toString(), countClass: 'home-task-count home-count-accent'
-    } as HomeTodoItem)
-  }
-  if (canReadPlan.value) {
-    const failed = planError.value.length > 0
-    const waiting = planLoading.value && planCount.value == '—'
-    const positive = planCount.value != '0' && planCount.value != '—'
-    items.push({
-      key: 'plans', label: '今日待办计划', sublabel: failed ? '数量加载失败，仍可进入查看' : planBreakdownLabel.value,
-      icon: '/static/home/calendar-outline.svg', accentBadge: false, showCount: true,
-      countText: failed ? '失败' : waiting ? '…' : planCount.value,
-      countClass: failed ? 'home-task-count home-count-error' : positive ? 'home-task-count home-count-accent' : 'home-task-count home-count-zero'
-    } as HomeTodoItem)
-  }
-  if (canFollow.value) {
-    items.push({
-      key: 'followups', label: '我的跟进', sublabel: '',
-      icon: '/static/home/contact-round.svg', accentBadge: false, showCount: false,
-      countText: '', countClass: 'home-task-count'
-    } as HomeTodoItem)
-  }
-  if (canReadOrders.value) {
-    const failed = financeError.value.length > 0
-    const waiting = financeLoading.value && pendingCount.value == '—'
-    const pendingPositive = pendingCount.value != '0' && pendingCount.value != '—'
-    const outboundPositive = outboundCount.value != '0' && outboundCount.value != '—'
-    items.push({
-      key: 'unpaid', label: '待回款', sublabel: failed ? '数量加载失败，仍可进入查看' : '',
-      icon: '/static/home/wallet.svg', accentBadge: false, showCount: true,
-      countText: failed ? '失败' : waiting ? '…' : pendingCount.value,
-      countClass: failed ? 'home-task-count home-count-error' : pendingPositive ? 'home-task-count home-count-accent' : 'home-task-count home-count-zero'
-    } as HomeTodoItem)
-    items.push({
-      key: 'outbound', label: '待出库', sublabel: failed ? '数量加载失败，仍可进入查看' : '',
-      icon: '/static/home/product.svg', accentBadge: false, showCount: true,
-      countText: failed ? '失败' : waiting ? '…' : outboundCount.value,
-      countClass: failed ? 'home-task-count home-count-error' : outboundPositive ? 'home-task-count' : 'home-task-count home-count-zero'
-    } as HomeTodoItem)
-  }
-  if (draftCount.value > 0) {
-    items.push({
-      key: 'drafts', label: '购物草稿',
-      sublabel: draftName.value.length > 0 ? draftName.value : '多客户草稿，点此查看',
-      icon: '/static/customers/bag.svg', accentBadge: false, showCount: true,
-      countText: draftCount.value.toString(), countClass: 'home-task-count'
-    } as HomeTodoItem)
-  }
-  return items
+const todoHasError = computed((): boolean => (canReadPlan.value && planError.value.length > 0) || (canReadOrders.value && financeError.value.length > 0) || (canReadReminders.value && reminderError.value.length > 0) || (canFollow.value && followupError.value.length > 0))
+const todoRetrying = computed((): boolean => {
+  const planBusy = planError.value.length > 0 && planLoading.value
+  const financeBusy = financeError.value.length > 0 && financeLoading.value
+  const reminderBusy = reminderError.value.length > 0 && reminderLoading.value
+  const followupBusy = followupError.value.length > 0 && followupLoading.value
+  return planBusy || financeBusy || reminderBusy || followupBusy
 })
-const hasAnyModule = computed((): boolean => hasQuickActions.value || hasStatsSection.value || canReadWecom.value || todoItems.value.length > 0)
+const todoRetryLabel = computed((): string => {
+  const onlyReminder = canReadReminders.value && reminderError.value.length > 0
+    && !(canReadPlan.value && planError.value.length > 0)
+    && !(canReadOrders.value && financeError.value.length > 0)
+    && !(canFollow.value && followupError.value.length > 0)
+  return onlyReminder ? '客户待办重试' : '刷新待办'
+})
+const unpaidPositive = computed((): boolean => financeError.value.length == 0 && pendingCount.value != '0' && pendingCount.value != '—')
+const unpaidShowUnit = computed((): boolean => financeError.value.length == 0 && pendingCount.value != '—')
+const unpaidDisplay = computed((): string => {
+  if (financeError.value.length > 0) return '加载失败'
+  if (financeLoading.value && pendingCount.value == '—') return '…'
+  return pendingCount.value
+})
+const unpaidNumClass = computed((): string => {
+  if (financeError.value.length > 0) return 'home-todo-primary-num home-todo-num-error'
+  if (unpaidPositive.value) return 'home-todo-primary-num home-todo-num-accent'
+  return 'home-todo-primary-num home-todo-num-zero'
+})
+const unpaidCountStyle = computed((): UTSJSONObject => financeError.value.length > 0 ? { 'font-size': '12px' } as UTSJSONObject : primaryCountStyle(unpaidDisplay.value))
+const planShowUnit = computed((): boolean => planError.value.length == 0 && planCount.value != '—')
+const planDisplay = computed((): string => {
+  if (planError.value.length > 0) return '失败'
+  if (planLoading.value && planCount.value == '—') return '…'
+  return planCount.value
+})
+const planNumClass = computed((): string => {
+  if (planError.value.length > 0) return 'home-todo-pair-num home-todo-num-error'
+  if (planCount.value != '0' && planCount.value != '—') return 'home-todo-pair-num'
+  return 'home-todo-pair-num home-todo-num-zero'
+})
+const planCountStyle = computed((): UTSJSONObject => pairNumStyle(planDisplay.value, !canReadOrders.value))
+const outboundShowUnit = computed((): boolean => financeError.value.length == 0 && outboundCount.value != '—')
+const outboundDisplay = computed((): string => {
+  if (financeError.value.length > 0) return '失败'
+  if (financeLoading.value && outboundCount.value == '—') return '…'
+  return outboundCount.value
+})
+const outboundNumClass = computed((): string => {
+  if (financeError.value.length > 0) return 'home-todo-pair-num home-todo-num-error'
+  if (outboundCount.value != '0' && outboundCount.value != '—') return 'home-todo-pair-num'
+  return 'home-todo-pair-num home-todo-num-zero'
+})
+const outboundCountStyle = computed((): UTSJSONObject => pairNumStyle(outboundDisplay.value, !canReadPlan.value))
+function reminderShowUnit(value: number | null): boolean {
+  return reminderError.value.length == 0 && value != null
+}
+function reminderDisplay(value: number | null): string {
+  if (reminderError.value.length > 0) return '—'
+  if (value != null) return value!.toString()
+  if (reminderLoading.value) return '…'
+  return '—'
+}
+function reminderNumClass(value: number | null): string {
+  if (reminderError.value.length > 0) return 'home-todo-trio-num home-todo-num-zero'
+  if (value != null && value! > 0) return 'home-todo-trio-num'
+  return 'home-todo-trio-num home-todo-num-zero'
+}
+const reminderOverduePositive = computed((): boolean => canReadReminders.value && reminderError.value.length == 0 && reminderOverdue.value != null && reminderOverdue.value! > 0)
+const reminderOverdueText = computed((): string => reminderOverdue.value != null ? reminderOverdue.value!.toString() : '')
+const reminderExpiringPositive = computed((): boolean => canReadReminders.value && reminderError.value.length == 0 && reminderExpiring.value != null && reminderExpiring.value! > 0)
+const reminderExpiringText = computed((): string => reminderExpiring.value != null ? reminderExpiring.value!.toString() : '')
+const showFollowupChip = computed((): boolean => canFollow.value && (followupError.value.length > 0 || (followupCount.value != null && followupCount.value! > 0)))
+const followupChipText = computed((): string => {
+  if (followupError.value.length > 0) return '指派跟进 暂不可用'
+  return followupCount.value != null ? '指派跟进 ' + followupCount.value!.toString() : '指派跟进'
+})
+const hasTodoChips = computed((): boolean => reminderOverduePositive.value || reminderExpiringPositive.value || visitCount.value > 0 || showFollowupChip.value || draftCount.value > 0)
+const hasTodoSection = computed((): boolean => canReadOrders.value || canReadPlan.value || canReadReminders.value || hasTodoChips.value)
+const hasAnyModule = computed((): boolean => hasQuickActions.value || hasStatsSection.value || canReadWecom.value || hasTodoSection.value)
 function homeReadKey(): string { return visitReadKey() + ':' + homeReadRevision().toString() }
 function summarySnapshotPayload(data: UTSJSONObject): UTSJSONObject {
   return {
@@ -830,7 +992,71 @@ async function loadWecom(): Promise<void> {
     if (request == wecomRequest) wecomLoading.value = false
   }
 }
+function clearReminders(): void {
+  reminderFirstVisit.value = null; reminderOverdue.value = null; reminderNoOrder.value = null; reminderRevisit.value = null; reminderExpiring.value = null
+}
+function applyReminders(data: ReminderSummary | null): boolean {
+  if (data == null) return false
+  const item = data!
+  if (!isValidCount(item.firstVisit) || !isValidCount(item.overdue) || !isValidCount(item.noOrder) || !isValidCount(item.revisit) || !isValidCount(item.expiring)) return false
+  if (item.overdue > item.firstVisit) return false
+  reminderFirstVisit.value = item.firstVisit
+  reminderOverdue.value = item.overdue
+  reminderNoOrder.value = item.noOrder
+  reminderRevisit.value = item.revisit
+  reminderExpiring.value = item.expiring
+  return true
+}
+async function loadReminders(): Promise<void> {
+  const owner = homeReadKey()
+  if (reminderLoading.value && reminderQuery == owner) return
+  const request = ++reminderRequest; reminderQuery = owner
+  clearReminders(); reminderError.value = ''; reminderLoading.value = false
+  if (!canReadReminders.value) return
+  reminderLoading.value = true
+  try {
+    const data = await storeReminderSummary()
+    if (request == reminderRequest && owner == homeReadKey()) {
+      if (!applyReminders(data)) { clearReminders(); reminderError.value = '客户待办暂不可用' }
+    }
+  } catch (e) {
+    if (request == reminderRequest && owner == homeReadKey()) {
+      clearReminders()
+      reminderError.value = e == null ? '客户待办加载失败' : crmMessage(e!)
+    }
+  } finally {
+    if (request == reminderRequest) reminderLoading.value = false
+  }
+}
+async function loadFollowupCount(): Promise<void> {
+  const owner = homeReadKey()
+  if (followupLoading.value && followupQuery == owner) return
+  const request = ++followupRequest; followupQuery = owner
+  followupCount.value = null; followupError.value = ''; followupLoading.value = false
+  if (!canFollow.value) return
+  followupLoading.value = true
+  try {
+    const count = await assignedFollowupCount()
+    if (request == followupRequest && owner == homeReadKey()) {
+      if (!isValidCount(count)) { followupCount.value = null; followupError.value = '指派跟进暂不可用' }
+      else followupCount.value = count
+    }
+  } catch (e) {
+    if (request == followupRequest && owner == homeReadKey()) {
+      followupCount.value = null
+      followupError.value = e == null ? '指派跟进加载失败' : crmMessage(e!)
+    }
+  } finally {
+    if (request == followupRequest) followupLoading.value = false
+  }
+}
 function openFollowups(): void { if (canFollow.value) uni.navigateTo({ url: '/pages/my-followups/my-followups' }) }
+function openReminder(kind: string): void {
+  if (!requireSession()) return
+  if (!canReadReminders.value) { uni.showToast({ title: '暂无客户查看权限', icon: 'none' }); return }
+  if (kind != 'FIRST_VISIT' && kind != 'NO_ORDER' && kind != 'REVISIT' && kind != 'EXPIRING') return
+  uni.navigateTo({ url: '/pages/store-reminders/store-reminders?kind=' + kind })
+}
 function products(): void { if (canReadProducts.value) uni.navigateTo({ url: '/pages/commerce/commerce?view=products' }) }
 function uploads(): void { if (requireSession()) uni.navigateTo({ url: '/pages/visit-uploads/visit-uploads' }) }
 function customers(): void { if (canReadCustomers.value) uni.switchTab({ url: '/pages/customers/customers' }) }
@@ -876,14 +1102,6 @@ function chooseMonth(event: UniPickerChangeEvent): void {
   if (period.value == 'custom' && customMonth.value == selected) return
   customMonth.value = selected; period.value = 'custom'; loadSummary(); loadFinance(false); loadReceived(); loadWecom()
 }
-function openTodo(key: string): void {
-  if (key == 'uploads') uploads()
-  else if (key == 'plans') openPendingPlans()
-  else if (key == 'followups') openFollowups()
-  else if (key == 'unpaid') openMetric('unpaid')
-  else if (key == 'outbound') openMetric('outbound')
-  else if (key == 'drafts') openDraft()
-}
 function retryFinance(): void {
   if (financeError.value.length > 0 || receiptError.value.length > 0) loadFinance()
   if (receivedError.value.length > 0) loadReceived()
@@ -892,6 +1110,8 @@ function retryWecom(): void { if (!wecomLoading.value) loadWecom() }
 function retryTodos(): void {
   if (planError.value.length > 0) loadPlanCount()
   if (financeError.value.length > 0) loadFinance()
+  if (reminderError.value.length > 0) loadReminders()
+  if (followupError.value.length > 0) loadFollowupCount()
 }
 function retry(): void {
   if (workDayError.value.length > 0) loadWorkDay()
@@ -900,9 +1120,13 @@ function retry(): void {
   if (receivedError.value.length > 0) loadReceived()
   if (planError.value.length > 0) loadPlanCount()
   if (wecomError.value.length > 0) loadWecom()
+  if (reminderError.value.length > 0) loadReminders()
+  if (followupError.value.length > 0) loadFollowupCount()
 }
 function resetRemoteState(): void {
   wecomRequest++; wecomQuery = ''; wecomCount.value = '—'; wecomAdded.value = '—'; wecomLinked.value = '—'; wecomPending.value = '—'; wecomStatus.value = ''; wecomError.value = ''; wecomLoading.value = false
+  reminderRequest++; reminderQuery = ''; clearReminders(); reminderError.value = ''; reminderLoading.value = false
+  followupRequest++; followupQuery = ''; followupCount.value = null; followupError.value = ''; followupLoading.value = false
   summaryRequest++; workDayRequest++; financeRequest++; receivedRequest++; planRequest++
   summaryQuery = ''; financeQuery = ''; receivedQuery = ''; planQuery = ''; workDayQuery = ''
   summaryCachedAt.value = 0; financeCachedAt.value = 0; receiptCachedAt.value = 0; planCachedAt.value = 0; receiptLoading.value = false; planLoading.value = false
@@ -915,10 +1139,10 @@ function loadHome(): void {
   if (!requireSession()) { visible = false; resetRemoteState(); return }
   const startedAt = Date.now()
   today.value = visitToday()
-  loadDrafts(); loadSummary(); loadWorkDay(); loadFinance(); loadReceived(); loadPlanCount(); loadWecom()
+  loadDrafts(); loadSummary(); loadWorkDay(); loadFinance(); loadReceived(); loadPlanCount(); loadWecom(); loadReminders(); loadFollowupCount()
   if (appEnvironment.environment == 'development') console.log('[DEV HOME] snapshotSections=' + [summaryCachedAt.value, financeCachedAt.value, receiptCachedAt.value, planCachedAt.value].filter((value: number): boolean => value > 0).length.toString() + ' hydrateMs=' + (Date.now() - startedAt).toString())
 }
-watch((): number => homeReadRevision(), (_revision: number) => { if (visible) { loadSummary(); loadFinance(); loadReceived(); loadPlanCount(); loadWorkDay(); loadWecom() } })
+watch((): number => homeReadRevision(), (_revision: number) => { if (visible) { loadSummary(); loadFinance(); loadReceived(); loadPlanCount(); loadWorkDay(); loadWecom(); loadReminders(); loadFollowupCount() } })
 onShow(() => { visible = true; checkMobileRelease(); loadHome() })
 // Keep same-generation reads in flight across tab switches; mutations change homeReadKey.
 onHide(() => { visible = false })
@@ -930,7 +1154,7 @@ watch((): number => visitRefresh.revision, (_revision: number) => { if (visible)
 @import "../../styles/workbench-ui.css";
 .home-root { flex: 1; position: relative; padding-top: var(--uni-safe-area-inset-top); background-color: var(--sw-bg); }
 .home-page { flex: 1; background-color: var(--sw-bg); }
-.home-content { max-width: 520px; padding: 6px 16px 28px; }
+.home-content { max-width: 520px; padding: 6px 16px 32px; }
 .home-header { min-height: 36px; }
 .home-brand { flex: 1; min-width: 0; margin-right: 10px; }
 .home-logo-box { width: 30px; height: 30px; border-radius: 9px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-border); align-items: center; justify-content: center; margin-right: 8px; flex-shrink: 0; }
@@ -1044,7 +1268,8 @@ watch((): number => visitRefresh.revision, (_revision: number) => { if (visible)
 
 .home-card { margin-top: 8px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-border); border-radius: 15px; padding: 10px 13px 8px; }
 .home-card-flush { margin-top: 0; }
-.home-todo-card { padding-bottom: 6px; }
+.home-todo-card { padding: 9px 12px 8px; }
+.home-todo-head { min-height: 20px; }
 .home-section-head { margin-bottom: 3px; min-height: 20px; }
 .home-section-title-group { flex: 1; min-width: 0; margin-right: 8px; }
 .home-section-title { color: var(--sw-ink); font-size: 14px; font-weight: bold; line-height: 20px; }
@@ -1087,18 +1312,56 @@ watch((): number => visitRefresh.revision, (_revision: number) => { if (visible)
 .home-wecom-text-warn { color: var(--sw-warning); }
 .home-wecom-text-error { color: var(--sw-error); }
 
-.home-task { flex-direction: row; align-items: center; min-height: 52px; padding: 9px 0; }
-.home-task-border { border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #f0f2f5; }
-.home-task-badge { width: 34px; height: 34px; border-radius: 10px; background-color: #f4f5f7; align-items: center; justify-content: center; margin-right: 12px; flex-shrink: 0; }
-.home-task-badge-accent { background-color: var(--sw-accent-soft); }
-.home-task-icon { width: 18px; height: 18px; }
-.home-task-body { flex: 1; min-width: 0; margin-right: 8px; }
-.home-task-label { color: var(--sw-ink); font-size: 15px; font-weight: 500; line-height: 21px; lines: 1; text-overflow: ellipsis; }
-.home-task-sub { color: var(--sw-muted); font-size: 12px; line-height: 17px; margin-top: 2px; lines: 2; text-overflow: ellipsis; }
-.home-task-count { color: var(--sw-ink); font-size: 17px; font-weight: bold; line-height: 22px; flex-shrink: 0; }
-.home-count-accent { color: var(--sw-accent); }
-.home-count-zero { color: var(--sw-placeholder); font-weight: 500; }
-.home-count-error { color: var(--sw-error); font-size: 12px; font-weight: 600; }
+.home-todo-primary { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 7px; min-height: 44px; padding: 8px 11px; border-radius: 10px; background-color: #f8f9fb; border-width: 1px; border-style: solid; border-color: #eef0f3; }
+.home-todo-primary-hot { background-color: var(--sw-accent-soft); border-color: var(--sw-accent-border); }
+.home-todo-primary-label { color: var(--sw-ink); font-size: 14px; line-height: 20px; font-weight: bold; flex-shrink: 0; margin-right: 10px; }
+.home-todo-primary-right { flex: 1; min-width: 0; flex-direction: row; align-items: center; justify-content: flex-end; }
+.home-todo-primary-num { color: var(--sw-ink); font-size: 20px; line-height: 24px; font-weight: bold; lines: 1; text-overflow: ellipsis; flex-shrink: 1; min-width: 0; }
+.home-todo-primary-unit { color: var(--sw-muted); font-size: 12px; line-height: 18px; font-weight: 500; margin-left: 3px; flex-shrink: 0; }
+.home-todo-primary-arrow { color: var(--sw-accent); font-size: 17px; line-height: 20px; font-weight: 600; margin-left: 5px; flex-shrink: 0; }
+
+.home-todo-pair { flex-direction: row; align-items: stretch; }
+.home-todo-pair-spaced { margin-top: 5px; }
+.home-todo-pair-top { margin-top: 6px; }
+.home-todo-pair-cell { flex: 1; min-width: 0; flex-direction: row; align-items: center; justify-content: space-between; min-height: 44px; padding: 5px 0; }
+.home-todo-pair-left { padding-right: 10px; }
+.home-todo-pair-right-col { padding-left: 10px; border-left-width: 1px; border-left-style: solid; border-left-color: #f0f2f5; }
+.home-todo-pair-copy { flex: 1; min-width: 0; margin-right: 6px; }
+.home-todo-pair-label { color: var(--sw-ink-secondary); font-size: 13px; line-height: 18px; font-weight: 600; lines: 1; text-overflow: ellipsis; }
+.home-todo-pair-sub { color: var(--sw-muted); font-size: 11px; line-height: 14px; margin-top: 1px; lines: 1; text-overflow: ellipsis; }
+.home-todo-pair-right { flex-direction: row; align-items: center; flex-shrink: 0; }
+.home-todo-pair-num { color: var(--sw-ink); font-size: 17px; line-height: 22px; font-weight: bold; lines: 1; }
+.home-todo-unit { color: var(--sw-placeholder); font-size: 11px; line-height: 16px; margin-left: 2px; flex-shrink: 0; }
+
+.home-todo-trio { flex-direction: row; align-items: stretch; margin-top: 6px; }
+.home-todo-trio-sep { margin-top: 4px; padding-top: 6px; border-top-width: 1px; border-top-style: solid; border-top-color: #f0f2f5; }
+.home-todo-trio-col { flex: 1; min-width: 0; min-height: 44px; padding: 2px 6px 2px 0; justify-content: center; }
+.home-todo-trio-mid { padding-left: 9px; border-left-width: 1px; border-left-style: solid; border-left-color: #f0f2f5; }
+.home-todo-trio-last { padding-right: 0; }
+.home-todo-trio-label { color: var(--sw-muted); font-size: 12px; line-height: 16px; font-weight: 500; lines: 1; text-overflow: ellipsis; }
+.home-todo-trio-val { flex-direction: row; align-items: center; margin-top: 3px; min-height: 22px; }
+.home-todo-trio-num { color: var(--sw-ink); font-size: 18px; line-height: 22px; font-weight: bold; lines: 1; text-overflow: ellipsis; flex-shrink: 1; min-width: 0; }
+
+.home-todo-num-accent { color: var(--sw-accent); }
+.home-todo-num-zero { color: var(--sw-placeholder); font-weight: 500; }
+.home-todo-num-error { color: var(--sw-error); font-size: 12px; line-height: 18px; font-weight: 600; }
+
+.home-todo-chips { flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.home-todo-chips-sep { margin-top: 6px; padding-top: 7px; border-top-width: 1px; border-top-style: solid; border-top-color: #f0f2f5; }
+.home-todo-chip { flex-direction: row; align-items: center; min-height: 32px; padding: 4px 8px; margin-right: 6px; margin-bottom: 4px; border-radius: 8px; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #e6e9ee; }
+.home-todo-chip-accent { background-color: var(--sw-accent-soft); border-color: var(--sw-accent-border); }
+.home-todo-chip-warn { background-color: var(--sw-warning-soft); border-color: var(--sw-warning-border); }
+.home-todo-chip-error { background-color: var(--sw-error-soft); border-color: var(--sw-error-border); }
+.home-todo-chip-dot { width: 5px; height: 5px; border-radius: 3px; margin-right: 5px; flex-shrink: 0; }
+.home-todo-dot-accent { background-color: var(--sw-accent); }
+.home-todo-dot-warn { background-color: var(--sw-warning); }
+.home-todo-dot-error { background-color: var(--sw-error); }
+.home-todo-chip-text { color: var(--sw-ink-secondary); font-size: 12px; line-height: 16px; font-weight: 600; lines: 1; }
+.home-todo-chip-arrow { color: var(--sw-placeholder); font-size: 13px; line-height: 16px; font-weight: 600; margin-left: 3px; flex-shrink: 0; }
+.home-todo-chip-text-muted { color: var(--sw-muted); font-weight: 500; }
+.home-todo-chip-text-accent { color: var(--sw-accent); }
+.home-todo-chip-text-warn { color: var(--sw-warning); }
+.home-todo-chip-text-error { color: var(--sw-error); }
 
 .home-empty-card { margin-top: 12px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-border); border-radius: 16px; padding: 24px 18px; align-items: center; }
 .home-empty-title { color: var(--sw-ink); font-size: 15px; font-weight: bold; line-height: 22px; }
@@ -1130,9 +1393,14 @@ watch((): number => visitRefresh.revision, (_revision: number) => { if (visible)
 .home-wecom-count,
 .home-wecom-cell-num,
 .home-wecom-pending-label,
-.home-task-label,
-.home-task-count,
-.home-count-error,
+.home-todo-primary-label,
+.home-todo-primary-num,
+.home-todo-primary-arrow,
+.home-todo-pair-label,
+.home-todo-pair-num,
+.home-todo-trio-num,
+.home-todo-num-error,
+.home-todo-chip-text,
 .home-empty-title { font-family: sans-serif; }
 /* #endif */
 </style>

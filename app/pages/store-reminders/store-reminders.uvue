@@ -1,0 +1,1057 @@
+<template>
+  <view class="sw-page sr-root">
+    <!-- ==================== 主视图：始终保留滚动容器，编辑取消不丢当前页与滚动位置 ==================== -->
+    <view class="sr-shell">
+      <!-- 顶部紧凑栏：总家数/待刷新态 + 沟通记录 + 刷新 + 一句人话口径 -->
+      <view class="sr-header">
+        <view class="sr-head-row">
+          <view class="sr-head-left">
+            <text :class="staleList ? 'sr-total-text sr-total-stale' : 'sr-total-text'" :lines="1">{{ totalLabel }}</text>
+          </view>
+          <view v-if="!invalidRoute && canRead" class="sr-head-actions">
+            <view
+              v-if="activeKind != 'RECORDED'"
+              class="sr-head-hit"
+              hover-class="sw-pressed"
+              aria-role="button"
+              @click="openRecorded"
+            >
+              <text class="sr-head-link">沟通记录</text>
+              <text class="sr-head-link-arrow">›</text>
+            </view>
+            <view v-if="activeKind != 'RECORDED'" class="sr-head-sep" />
+            <view
+              class="sr-head-hit sr-head-hit-last"
+              hover-class="sw-pressed"
+              aria-role="button"
+              @click="refresh"
+            >
+              <text :class="staleList ? 'sr-head-muted sr-head-refresh-hot' : 'sr-head-muted'">{{ loading ? '刷新中' : staleList ? '立即刷新' : '刷新' }}</text>
+            </view>
+          </view>
+        </view>
+
+        <view
+          v-if="blockedMessage.length == 0 && ruleHint.length > 0"
+          :class="activeKind == 'EXPIRING' ? 'sr-rule-bar sr-rule-bar-warn' : 'sr-rule-bar'"
+        >
+          <text :class="activeKind == 'EXPIRING' ? 'sr-rule-text sr-rule-text-warn' : 'sr-rule-text'">{{ ruleHint }}</text>
+        </view>
+      </view>
+
+      <!-- 列表主滚动区：触底提前 160px 自动翻页，无常驻“加载更多”按钮 -->
+      <scroll-view
+        class="sw-grow sr-scroll"
+        direction="vertical"
+        :lower-threshold="160"
+        @scrolltolower="onScrollToLower"
+      >
+        <view class="sr-list-shell">
+          <!-- 非法参数或权限不足 -->
+          <view v-if="blockedMessage.length > 0" class="sr-state-block">
+            <text class="sr-state-title">{{ invalidRoute ? '页面参数有误' : '暂无查看权限' }}</text>
+            <text class="sr-state-desc">{{ blockedMessage }}</text>
+          </view>
+
+          <!-- 首屏失败态 -->
+          <view v-else-if="error.length > 0 && rows.length == 0" class="sr-error-box">
+            <text class="sr-error-text">{{ error }}</text>
+            <view class="sr-retry-btn" hover-class="sw-pressed" aria-role="button" @click="refresh">
+              <text class="sr-retry-text">{{ loading ? '加载中…' : '重新加载' }}</text>
+            </view>
+          </view>
+
+          <!-- 首屏加载态 -->
+          <view v-else-if="loading && rows.length == 0" class="sr-state-block">
+            <text class="sr-state-desc">{{ activeKind == 'RECORDED' ? '正在加载沟通记录…' : '正在加载门店清单…' }}</text>
+          </view>
+
+          <!-- 空态 -->
+          <view v-else-if="loaded && rows.length == 0" class="sr-state-block">
+            <text class="sr-state-title">{{ emptyTitle }}</text>
+            <text class="sr-state-desc">{{ emptyDesc }}</text>
+          </view>
+
+          <!-- 连续白底细线列表（340dp 下单行约 92-110dp） -->
+          <view v-if="rows.length > 0" class="sr-list">
+            <view v-for="(row, idx) in rows" :key="row.id" class="sr-row-wrap">
+              <!-- RECORDED 视图：按时间展示方式、内容、门店 -->
+              <view
+                v-if="activeKind == 'RECORDED'"
+                class="sr-row"
+                hover-class="sr-row-pressed"
+                aria-role="button"
+                @click="openStore(row)"
+              >
+                <view class="sr-rec-top">
+                  <text :class="row.channel == 'WECOM' ? 'sr-channel-tag sr-channel-wecom' : 'sr-channel-tag sr-channel-phone'" :lines="1">{{ channelLabel(row.channel) }}</text>
+                  <text class="sr-rec-time" :lines="1">{{ compactTime(row.recordedText) }}</text>
+                </view>
+                <text class="sr-rec-note">{{ row.note }}</text>
+                <view class="sr-rec-store-row">
+                  <view class="sr-rec-store-copy">
+                    <text class="sr-rec-store-name">{{ row.name }}</text>
+                    <text v-if="row.address.length > 0" class="sr-rec-store-addr">{{ row.address }}</text>
+                  </view>
+                  <work-image class="sr-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
+                </view>
+              </view>
+
+              <!-- 精简门店行：店名+已逾期+完整地址 + 同行关键时间与右侧平级“记沟通” -->
+              <view v-else class="sr-row">
+                <view
+                  class="sr-row-main"
+                  hover-class="sr-row-pressed"
+                  aria-role="button"
+                  @click="openStore(row)"
+                >
+                  <view class="sr-name-row">
+                    <text class="sr-store-name">{{ row.name }}</text>
+                    <text v-if="row.kind == 'FIRST_VISIT' && row.overdue" class="sr-overdue-tag" :lines="1">已逾期</text>
+                    <work-image class="sr-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
+                  </view>
+                  <text v-if="row.address.length > 0" class="sr-store-addr">{{ row.address }}</text>
+                </view>
+
+                <!-- 关键时间与“记沟通”同行平级：左侧点时间进详情，右侧点“记沟通”互不冒泡 -->
+                <view class="sr-row-foot">
+                  <view
+                    class="sr-time-hit"
+                    hover-class="sr-row-pressed"
+                    aria-role="button"
+                    @click="openStore(row)"
+                  >
+                    <text v-if="rowTimeText(row).length > 0" :class="rowTimeClass(row)" :lines="1">{{ rowTimeText(row) }}</text>
+                  </view>
+                  <view
+                    v-if="canRecordRow(row)"
+                    class="sr-record-hit"
+                    hover-class="sw-pressed"
+                    aria-role="button"
+                    @click="openRecord(row)"
+                  >
+                    <view class="sr-record-pill">
+                      <text class="sr-record-text">记沟通</text>
+                    </view>
+                  </view>
+                </view>
+              </view>
+
+              <view v-if="idx < rows.length - 1" class="sr-divider" />
+            </view>
+          </view>
+
+          <!-- 续页失败或页间数据变化：保留已加载列表，漂移提示刷新，普通失败支持重试 -->
+          <view v-if="loadMoreError.length > 0 && rows.length > 0" class="sr-more-error">
+            <text class="sr-more-error-text">{{ loadMoreError }}</text>
+            <view v-if="staleList" class="sr-more-retry-hit" hover-class="sw-pressed" aria-role="button" @click="refresh">
+              <text class="sr-more-retry-text">{{ loading ? '刷新中' : '刷新' }}</text>
+            </view>
+            <view v-else class="sr-more-retry-hit" hover-class="sw-pressed" aria-role="button" @click="retryMore">
+              <text class="sr-more-retry-text">{{ loadingMore ? '加载中' : '重试' }}</text>
+            </view>
+          </view>
+
+          <text v-else-if="loadingMore" class="sr-loading-more">正在加载更多…</text>
+
+          <text v-else-if="loaded && rows.length > 0 && !hasMore && !staleList && error.length == 0 && loadMoreError.length == 0" class="sr-list-end">{{ endLabel }}</text>
+        </view>
+      </scroll-view>
+    </view>
+
+    <!-- ==================== 页内覆层：记录已完成沟通（不销毁底层列表滚动容器） ==================== -->
+    <view v-if="recordTarget != null" class="sr-overlay">
+      <scroll-view class="sw-grow sr-scroll" direction="vertical">
+        <view class="sr-form-shell">
+          <!-- 门店摘要 -->
+          <view class="sr-form-section">
+            <text class="sr-form-store-name">{{ recordTarget!.name }}</text>
+            <text v-if="recordTarget!.address.length > 0" class="sr-form-store-addr">{{ recordTarget!.address }}</text>
+            <text v-if="recordTarget!.kind == 'EXPIRING'" class="sr-form-deadline">{{ expiringFormNote }}</text>
+          </view>
+
+          <!-- 沟通方式（无默认选中） -->
+          <view class="sr-form-section">
+            <text class="sr-field-label">沟通方式 *</text>
+            <view class="sr-channel-row">
+              <view
+                :class="recordChannel == 'PHONE' ? 'sr-channel-opt sr-channel-opt-active' : 'sr-channel-opt'"
+                hover-class="sw-pressed"
+                aria-role="button"
+                @click="selectChannel('PHONE')"
+              >
+                <text :class="recordChannel == 'PHONE' ? 'sr-channel-opt-text sr-channel-opt-text-active' : 'sr-channel-opt-text'">电话</text>
+              </view>
+              <view
+                :class="recordChannel == 'WECOM' ? 'sr-channel-opt sr-channel-opt-gap sr-channel-opt-active' : 'sr-channel-opt sr-channel-opt-gap'"
+                hover-class="sw-pressed"
+                aria-role="button"
+                @click="selectChannel('WECOM')"
+              >
+                <text :class="recordChannel == 'WECOM' ? 'sr-channel-opt-text sr-channel-opt-text-active' : 'sr-channel-opt-text'">企微</text>
+              </view>
+            </view>
+          </view>
+
+          <!-- 沟通结果（1-500字单段文字） -->
+          <view class="sr-form-section">
+            <view class="sw-between sr-field-head">
+              <text class="sr-field-label">沟通结果 *</text>
+              <text :class="noteTrimLength > 500 ? 'sr-counter sr-counter-err' : 'sr-counter'">{{ noteTrimLength }}/500</text>
+            </view>
+            <textarea
+              v-if="!confirming"
+              v-model="recordNote"
+              class="sr-textarea"
+              placeholder="填写本次已完成的沟通结果（单段，1至500字）"
+              placeholder-class="sr-placeholder"
+              :maxlength="500"
+              :disabled="submitting"
+            />
+            <view v-else class="sr-textarea-preview">
+              <text class="sr-textarea-preview-text">{{ recordNote }}</text>
+            </view>
+          </view>
+
+          <!-- 校验或保存错误 -->
+          <view v-if="recordError.length > 0" class="sr-form-err">
+            <text class="sr-form-err-text">{{ recordError }}</text>
+          </view>
+
+          <!-- 确认前主按钮：核对记录 -->
+          <view class="sr-form-actions">
+            <view
+              class="sr-btn sr-btn-secondary"
+              hover-class="sw-pressed"
+              aria-role="button"
+              @click="closeRecord"
+            >
+              <text class="sr-btn-secondary-text">取消</text>
+            </view>
+            <view
+              :class="submitting ? 'sr-btn sr-btn-primary sr-btn-gap sr-btn-disabled' : 'sr-btn sr-btn-primary sr-btn-gap'"
+              hover-class="sw-pressed"
+              aria-role="button"
+              @click="requestConfirmRecord"
+            >
+              <text class="sr-btn-primary-text">{{ submitting ? '保存中…' : '核对记录' }}</text>
+            </view>
+          </view>
+        </view>
+      </scroll-view>
+    </view>
+
+    <!-- ==================== 二次确认弹层 ==================== -->
+    <view v-if="confirming && recordTarget != null" class="sr-modal-mask">
+      <view class="sr-modal-card">
+        <text class="sr-modal-title">确认保存沟通记录</text>
+        <scroll-view class="sr-modal-scroll" direction="vertical">
+          <view class="sr-modal-kv">
+            <text class="sr-modal-k">门店</text>
+            <text class="sr-modal-v sr-modal-v-bold">{{ recordTarget!.name }}</text>
+          </view>
+          <view v-if="recordTarget!.address.length > 0" class="sr-modal-kv">
+            <text class="sr-modal-k">地址</text>
+            <text class="sr-modal-v">{{ recordTarget!.address }}</text>
+          </view>
+          <view class="sr-modal-kv">
+            <text class="sr-modal-k">沟通方式</text>
+            <text class="sr-modal-v sr-modal-v-accent">{{ channelLabel(recordChannel) }}</text>
+          </view>
+          <view class="sr-modal-kv sr-modal-kv-last">
+            <text class="sr-modal-k">沟通结果</text>
+            <text class="sr-modal-v">{{ recordNote.trim() }}</text>
+          </view>
+          <text :class="recordTarget!.kind == 'EXPIRING' ? 'sr-modal-note sr-modal-note-warn' : 'sr-modal-note'">
+            {{ recordTarget!.kind == 'EXPIRING'
+              ? '仅登记已完成沟通，不拨号不发消息，且不延长保护期。'
+              : '仅登记已完成沟通，不会拨号或发送消息。' }}
+          </text>
+        </scroll-view>
+        <view class="sr-modal-actions">
+          <view
+            :class="submitting ? 'sr-btn sr-btn-secondary sr-btn-disabled' : 'sr-btn sr-btn-secondary'"
+            hover-class="sw-pressed"
+            aria-role="button"
+            @click="cancelConfirmRecord"
+          >
+            <text class="sr-btn-secondary-text">返回修改</text>
+          </view>
+          <view
+            :class="submitting ? 'sr-btn sr-btn-primary sr-btn-gap sr-btn-disabled' : 'sr-btn sr-btn-primary sr-btn-gap'"
+            hover-class="sw-pressed"
+            aria-role="button"
+            @click="submitRecord"
+          >
+            <text class="sr-btn-primary-text">{{ submitting ? '保存中…' : '确认保存' }}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
+</template>
+<script setup lang="uts">
+import { requireSession, hasPermission } from '../../services/session.uts'
+import { crmOwner, crmMessage, crmToday } from '../../services/crm.uts'
+import { homeReadRevision } from '../../services/home-cache.uts'
+import {
+  StoreReminder,
+  validReminderKind,
+  storeReminderPage,
+  recordStoreContact
+} from '../../services/store-reminders.uts'
+
+const STORE_RETURN_WINDOW_MS = 60 * 1000
+
+function cleanText(value: string): string {
+  return value.trim()
+}
+function isRecordableKind(kind: string): boolean {
+  return kind == 'NO_ORDER' || kind == 'REVISIT' || kind == 'EXPIRING'
+}
+function channelLabel(channel: string): string {
+  if (channel == 'PHONE') return '电话'
+  if (channel == 'WECOM') return '企微'
+  return ''
+}
+function kindTitle(kind: string): string {
+  if (kind == 'FIRST_VISIT') return '认领待首访'
+  if (kind == 'NO_ORDER') return '拜访未下单'
+  if (kind == 'REVISIT') return '成交待回访'
+  if (kind == 'EXPIRING') return '即将回公海'
+  if (kind == 'RECORDED') return '沟通记录'
+  return '客户待办'
+}
+function hasDuplicateId(existing: StoreReminder[], incoming: StoreReminder[]): boolean {
+  const seen: string[] = []
+  for (const item of existing) seen.push(item.id)
+  for (const item of incoming) {
+    if (seen.includes(item.id)) return true
+    seen.push(item.id)
+  }
+  return false
+}
+function mergeReminderRows(existing: StoreReminder[], incoming: StoreReminder[]): StoreReminder[] {
+  const seen: string[] = []
+  const merged: StoreReminder[] = []
+  for (const item of existing) {
+    if (!seen.includes(item.id)) { seen.push(item.id); merged.push(item) }
+  }
+  for (const item of incoming) {
+    if (!seen.includes(item.id)) { seen.push(item.id); merged.push(item) }
+  }
+  return merged
+}
+
+const currentYear = ref(crmToday().substring(0, 4))
+const entryKind = ref('')
+const activeKind = ref('')
+const invalidRoute = ref(false)
+const rows = ref([] as StoreReminder[])
+const total = ref(0)
+const cursor = ref('')
+const firstHours = ref(0)
+const noOrderDays = ref(0)
+const revisitDays = ref(0)
+const loading = ref(false)
+const loadingMore = ref(false)
+const loaded = ref(false)
+const staleList = ref(false)
+const error = ref('')
+const loadMoreError = ref('')
+
+const recordTarget = ref<StoreReminder | null>(null)
+const recordChannel = ref('')
+const recordNote = ref('')
+const recordError = ref('')
+const confirming = ref(false)
+const submitting = ref(false)
+
+let visible = false
+let owner = ''
+let loadingKind = ''
+let generation = 0
+let submitGeneration = 0
+let lastScrollMoreAt = 0
+let pendingStoreNav = false
+let leftForStoreAt = 0
+let leftRevision = 0
+let leftOwner = ''
+let leftKind = ''
+
+const canRead = computed((): boolean => hasPermission('crm:pool:private-read'))
+const canWriteContact = computed((): boolean => hasPermission('crm:store:visit-write'))
+const blockedMessage = computed((): string => {
+  if (invalidRoute.value) return '客户待办类型无效，请返回工作台重新进入'
+  if (!canRead.value) return '当前账号没有私海客户查看权限，请联系管理员确认角色配置'
+  return ''
+})
+const navTitle = computed((): string => {
+  if (recordTarget.value != null) return '记录沟通'
+  if (invalidRoute.value) return '客户待办'
+  return kindTitle(activeKind.value)
+})
+const totalUnit = computed((): string => activeKind.value == 'RECORDED' ? '条' : '家')
+const totalLabel = computed((): string => {
+  if (blockedMessage.value.length > 0) return '—'
+  if (staleList.value) return '列表已变化'
+  if (!loaded.value) return loading.value ? '加载中…' : '—'
+  return '共 ' + total.value.toString() + ' ' + totalUnit.value
+})
+const ruleHint = computed((): string => {
+  if (activeKind.value == 'FIRST_VISIT') {
+    if (firstHours.value > 0) return '认领后' + firstHours.value.toString() + '小时内到店完成首访'
+    return '认领后尽快到店完成首访'
+  }
+  if (activeKind.value == 'NO_ORDER') {
+    if (noOrderDays.value > 0) return '上次跟进已满' + noOrderDays.value.toString() + '天，仍未下单'
+    return '上次跟进后仍未下单'
+  }
+  if (activeKind.value == 'REVISIT') {
+    if (revisitDays.value > 0) return '上次下单已满' + revisitDays.value.toString() + '天，期间还没回访'
+    return '成交后期间还没回访'
+  }
+  if (activeKind.value == 'EXPIRING') {
+    return '保护即将到期，登记沟通不延长保护期'
+  }
+  if (activeKind.value == 'RECORDED') {
+    return '本人已登记的电话与企微沟通记录'
+  }
+  return ''
+})
+const emptyTitle = computed((): string => {
+  if (activeKind.value == 'FIRST_VISIT') return '暂无认领待首访门店'
+  if (activeKind.value == 'NO_ORDER') return '暂无拜访未下单门店'
+  if (activeKind.value == 'REVISIT') return '暂无成交待回访门店'
+  if (activeKind.value == 'EXPIRING') return '暂无即将回公海门店'
+  if (activeKind.value == 'RECORDED') return '暂无沟通记录'
+  return '暂无数据'
+})
+const emptyDesc = computed((): string => {
+  if (activeKind.value == 'RECORDED') return '对门店登记电话或企微沟通后会显示在这里'
+  return '当前没有需要处理的门店'
+})
+const hasMore = computed((): boolean => loaded.value && !staleList.value && cursor.value.length > 0 && rows.value.length < total.value)
+const endLabel = computed((): string => '已展示全部 ' + rows.value.length.toString() + ' ' + totalUnit.value)
+const noteTrimLength = computed((): number => recordNote.value.trim().length)
+
+function compactTime(text: string): string {
+  const value = text.trim()
+  if (value.length == 0) return ''
+  const prefix = currentYear.value + '-'
+  if (currentYear.value.length == 4 && value.startsWith(prefix)) {
+    return value.substring(prefix.length)
+  }
+  return value
+}
+const expiringFormNote = computed((): string => {
+  const target = recordTarget.value
+  if (target == null || target!.kind != 'EXPIRING') return ''
+  const raw = target!.deadlineText.length > 0 ? target!.deadlineText : target!.dueText
+  const time = compactTime(raw)
+  return time.length > 0 ? '保护截止 ' + time + ' · 登记沟通不延长保护期' : '保护即将到期 · 登记沟通不延长保护期'
+})
+function rowTimeText(row: StoreReminder): string {
+  if (row.kind == 'FIRST_VISIT') {
+    const t = compactTime(row.dueText)
+    return t.length > 0 ? '首访截止 ' + t : ''
+  }
+  if (row.kind == 'NO_ORDER') {
+    const t = compactTime(row.baseText)
+    return t.length > 0 ? '上次跟进 ' + t : ''
+  }
+  if (row.kind == 'REVISIT') {
+    const t = compactTime(row.baseText)
+    return t.length > 0 ? '上次下单 ' + t : ''
+  }
+  if (row.kind == 'EXPIRING') {
+    const t = compactTime(row.deadlineText.length > 0 ? row.deadlineText : row.dueText)
+    return t.length > 0 ? '保护截止 ' + t : ''
+  }
+  return ''
+}
+function rowTimeClass(row: StoreReminder): string {
+  if (row.kind == 'FIRST_VISIT' && row.overdue) return 'sr-time-text sr-time-danger'
+  if (row.kind == 'EXPIRING') return 'sr-time-text sr-time-warn'
+  return 'sr-time-text'
+}
+
+function syncTitle(): void {
+  if (visible) uni.setNavigationBarTitle({ title: navTitle.value })
+}
+function canRecordRow(row: StoreReminder): boolean {
+  return !staleList.value && canRead.value && canWriteContact.value && row.canRecord && isRecordableKind(row.kind) && row.id == row.storeId
+}
+function clearReturnState(): void {
+  pendingStoreNav = false
+  leftForStoreAt = 0
+  leftRevision = 0
+  leftOwner = ''
+  leftKind = ''
+}
+function closeRecordState(): void {
+  submitGeneration++
+  confirming.value = false
+  submitting.value = false
+  recordTarget.value = null
+  recordChannel.value = ''
+  recordNote.value = ''
+  recordError.value = ''
+}
+function resetListState(): void {
+  generation++
+  loadingKind = ''
+  clearReturnState()
+  rows.value = [] as StoreReminder[]
+  total.value = 0
+  cursor.value = ''
+  firstHours.value = 0
+  noOrderDays.value = 0
+  revisitDays.value = 0
+  loading.value = false
+  loadingMore.value = false
+  loaded.value = false
+  staleList.value = false
+  error.value = ''
+  loadMoreError.value = ''
+  lastScrollMoreAt = 0
+}
+function resetAll(): void {
+  closeRecordState()
+  resetListState()
+}
+function markStale(): void {
+  staleList.value = true
+  cursor.value = ''
+  loadMoreError.value = '列表已变化，请刷新'
+}
+
+async function load(append: boolean): Promise<void> {
+  if (!requireSession()) {
+    visible = false
+    resetAll()
+    return
+  }
+  if (invalidRoute.value || !validReminderKind(activeKind.value)) {
+    invalidRoute.value = true
+    resetListState()
+    return
+  }
+  if (!canRead.value) {
+    resetAll()
+    return
+  }
+  const reqOwner = crmOwner()
+  if (reqOwner.length == 0) {
+    resetAll()
+    return
+  }
+  if (append) {
+    if (!visible || loading.value || loadingMore.value || !loaded.value || staleList.value || cursor.value.length == 0 || rows.value.length >= total.value) return
+  } else {
+    if (loading.value && owner == reqOwner && loadingKind == activeKind.value) return
+  }
+
+  const reqGen = ++generation
+  const reqKind = activeKind.value
+  const reqCursor = append ? cursor.value : ''
+  if (!append) loadingKind = reqKind
+
+  if (append) {
+    loadingMore.value = true
+    loadMoreError.value = ''
+    staleList.value = false
+  } else {
+    rows.value = [] as StoreReminder[]
+    total.value = 0
+    cursor.value = ''
+    loaded.value = false
+    staleList.value = false
+    loading.value = true
+    loadingMore.value = false
+    error.value = ''
+    loadMoreError.value = ''
+    lastScrollMoreAt = 0
+  }
+
+  try {
+    const page = await storeReminderPage(reqKind, reqCursor)
+    if (reqGen != generation || reqOwner != crmOwner() || reqKind != activeKind.value) return
+    firstHours.value = page.firstHours
+    noOrderDays.value = page.noOrderDays
+    revisitDays.value = page.revisitDays
+
+    if (append) {
+      if (page.total != total.value || hasDuplicateId(rows.value, page.items)) {
+        markStale()
+        return
+      }
+      const merged = rows.value.concat(page.items)
+      const hasNext = page.cursor.length > 0
+      const isLastPage = !hasNext || page.cursor == reqCursor || page.items.length == 0
+      if (merged.length > total.value || (isLastPage && merged.length != total.value) || (merged.length == total.value && hasNext)) {
+        markStale()
+        return
+      }
+      rows.value = merged
+      cursor.value = isLastPage ? '' : page.cursor
+    } else {
+      const merged = mergeReminderRows([] as StoreReminder[], page.items)
+      const hasNext = page.cursor.length > 0
+      const isLastPage = !hasNext || page.items.length == 0
+      if (merged.length != page.items.length || merged.length > page.total || (isLastPage && merged.length != page.total) || (merged.length == page.total && hasNext)) {
+        rows.value = [] as StoreReminder[]
+        total.value = 0
+        cursor.value = ''
+        loaded.value = false
+        error.value = '列表已变化，请刷新重试'
+        return
+      }
+      rows.value = merged
+      total.value = page.total
+      loaded.value = true
+      cursor.value = isLastPage ? '' : page.cursor
+    }
+  } catch (e) {
+    if (reqGen != generation || reqOwner != crmOwner() || reqKind != activeKind.value) return
+    const message = e == null ? '加载失败，请重试' : crmMessage(e!)
+    if (append) {
+      loadMoreError.value = message.length > 0 ? message : '加载更多失败，请重试'
+    } else {
+      rows.value = [] as StoreReminder[]
+      total.value = 0
+      cursor.value = ''
+      loaded.value = false
+      error.value = message.length > 0 ? message : '加载失败，请重试'
+    }
+  } finally {
+    if (reqGen == generation) {
+      if (append) loadingMore.value = false
+      else {
+        loading.value = false
+        loadingKind = ''
+      }
+    }
+  }
+}
+function refresh(): void {
+  if (invalidRoute.value || !canRead.value) return
+  generation++
+  loading.value = false
+  loadingMore.value = false
+  loadingKind = ''
+  load(false)
+}
+function more(): void {
+  if (!visible || !hasMore.value || loading.value || loadingMore.value || error.value.length > 0 || loadMoreError.value.length > 0) return
+  load(true)
+}
+function retryMore(): void {
+  if (!visible || !loaded.value || loading.value || loadingMore.value || staleList.value || cursor.value.length == 0) return
+  loadMoreError.value = ''
+  lastScrollMoreAt = Date.now()
+  load(true)
+}
+function onScrollToLower(): void {
+  if (!visible || recordTarget.value != null || !hasMore.value || loading.value || loadingMore.value || error.value.length > 0 || loadMoreError.value.length > 0) return
+  const now = Date.now()
+  if (now - lastScrollMoreAt < 250) return
+  lastScrollMoreAt = now
+  more()
+}
+
+function openStore(row: StoreReminder): void {
+  if (!visible || !requireSession() || !canRead.value || row.storeId.length == 0) return
+  const current = rows.value.find((item: StoreReminder): boolean => item.id == row.id && item.storeId == row.storeId)
+  if (current == null) return
+  pendingStoreNav = true
+  uni.navigateTo({ url: '/pages/customer-detail/customer-detail?id=' + encodeURIComponent(current!.storeId) + '&source=MINE' })
+}
+function openRecorded(): void {
+  if (!visible || !requireSession() || !canRead.value || invalidRoute.value || activeKind.value == 'RECORDED') return
+  closeRecordState()
+  activeKind.value = 'RECORDED'
+  resetListState()
+  syncTitle()
+  load(false)
+}
+function backFromRecorded(): void {
+  if (entryKind.value.length == 0 || entryKind.value == 'RECORDED') return
+  closeRecordState()
+  activeKind.value = entryKind.value
+  resetListState()
+  syncTitle()
+  load(false)
+}
+
+function openRecord(row: StoreReminder): void {
+  if (!visible || !requireSession() || !canRecordRow(row)) return
+  const current = rows.value.find((item: StoreReminder): boolean => item.id == row.id && item.storeId == row.storeId)
+  if (current == null || !canRecordRow(current!)) return
+  pendingStoreNav = false
+  submitGeneration++
+  confirming.value = false
+  submitting.value = false
+  recordTarget.value = current!
+  recordChannel.value = ''
+  recordNote.value = ''
+  recordError.value = ''
+  syncTitle()
+}
+function closeRecord(): void {
+  if (submitting.value) return
+  closeRecordState()
+  syncTitle()
+}
+function selectChannel(channel: string): void {
+  if (submitting.value) return
+  if (channel != 'PHONE' && channel != 'WECOM') return
+  recordChannel.value = channel
+  recordError.value = ''
+}
+function validateRecord(): string {
+  const target = recordTarget.value
+  if (staleList.value) return '列表已变化，请返回刷新后再记录'
+  if (target == null || !canRecordRow(target!)) return '当前门店状态不可记录，请返回刷新'
+  if (recordChannel.value != 'PHONE' && recordChannel.value != 'WECOM') return '请选择实际沟通方式（电话或企微）'
+  const text = recordNote.value.trim()
+  if (text.length == 0) return '请填写沟通结果'
+  if (text.length > 500) return '沟通结果不能超过500字'
+  if (/[\x00-\x1f\x7f-\x9f]/.test(text)) return '请填写单段沟通结果，不要包含换行或控制字符'
+  return ''
+}
+function requestConfirmRecord(): void {
+  if (submitting.value) return
+  if (!requireSession()) { visible = false; resetAll(); return }
+  const msg = validateRecord()
+  if (msg.length > 0) {
+    recordError.value = msg
+    return
+  }
+  recordError.value = ''
+  confirming.value = true
+}
+function cancelConfirmRecord(): void {
+  if (submitting.value) return
+  confirming.value = false
+}
+async function submitRecord(): Promise<void> {
+  if (submitting.value || !confirming.value || recordTarget.value == null) return
+  if (!requireSession()) { visible = false; resetAll(); return }
+  const target = recordTarget.value!
+  const current = rows.value.find((item: StoreReminder): boolean => item.id == target.id && item.storeId == target.storeId && item.ownershipId == target.ownershipId && item.baseAt == target.baseAt)
+  if (current == null || !canRecordRow(current!)) {
+    confirming.value = false
+    recordError.value = '当前门店状态已变化，请返回刷新'
+    return
+  }
+  const msg = validateRecord()
+  if (msg.length > 0) {
+    confirming.value = false
+    recordError.value = msg
+    return
+  }
+  const reqOwner = crmOwner()
+  if (reqOwner.length == 0) { resetAll(); return }
+  const reqSeq = ++submitGeneration
+  const channel = recordChannel.value
+  const note = recordNote.value.trim()
+  submitting.value = true
+  recordError.value = ''
+  try {
+    await recordStoreContact(current!, channel, note)
+    if (reqSeq != submitGeneration || reqOwner != crmOwner()) return
+    confirming.value = false
+    submitting.value = false
+    recordTarget.value = null
+    recordChannel.value = ''
+    recordNote.value = ''
+    recordError.value = ''
+    syncTitle()
+    uni.showToast({ title: '已保存沟通记录', icon: 'none' })
+    refresh()
+  } catch (e) {
+    if (reqSeq != submitGeneration || reqOwner != crmOwner()) return
+    confirming.value = false
+    submitting.value = false
+    recordError.value = e == null ? '保存失败，请重试' : crmMessage(e!)
+  } finally {
+    if (reqSeq == submitGeneration) submitting.value = false
+  }
+}
+
+watch((): string => recordNote.value, () => {
+  if (recordError.value.length > 0) recordError.value = ''
+})
+watch((): string => navTitle.value, (nextTitle: string) => {
+  if (visible) uni.setNavigationBarTitle({ title: nextTitle })
+})
+watch((): string => crmOwner(), (nextOwner: string) => {
+  owner = nextOwner
+  resetAll()
+  if (visible && nextOwner.length > 0 && !invalidRoute.value && canRead.value) {
+    syncTitle()
+    load(false)
+  }
+})
+
+onLoad((options) => {
+  currentYear.value = crmToday().substring(0, 4)
+  const rawKind = cleanText(options['kind'] ?? '').toUpperCase()
+  if (validReminderKind(rawKind)) {
+    entryKind.value = rawKind
+    activeKind.value = rawKind
+    invalidRoute.value = false
+  } else {
+    entryKind.value = ''
+    activeKind.value = ''
+    invalidRoute.value = true
+  }
+  uni.setNavigationBarTitle({ title: navTitle.value })
+})
+onShow(() => {
+  visible = true
+  currentYear.value = crmToday().substring(0, 4)
+  const returnAt = leftForStoreAt
+  const returnRev = leftRevision
+  const returnOwner = leftOwner
+  const returnKind = leftKind
+  clearReturnState()
+  if (!requireSession()) {
+    visible = false
+    owner = ''
+    resetAll()
+    return
+  }
+  const nextOwner = crmOwner()
+  const ownerChanged = owner != nextOwner
+  owner = nextOwner
+  if (ownerChanged || !canRead.value) {
+    resetAll()
+    syncTitle()
+    if (!invalidRoute.value && canRead.value) load(false)
+    return
+  }
+  syncTitle()
+  if (recordTarget.value != null) {
+    if (!canRecordRow(recordTarget.value!)) {
+      closeRecordState()
+      syncTitle()
+      if (!invalidRoute.value) load(false)
+    }
+    return
+  }
+  if (invalidRoute.value) return
+  const elapsed = returnAt > 0 ? Date.now() - returnAt : -1
+  const canReuseStoreReturn = returnAt > 0
+    && elapsed >= 0
+    && elapsed <= STORE_RETURN_WINDOW_MS
+    && returnOwner == nextOwner
+    && returnKind == activeKind.value
+    && returnRev == homeReadRevision()
+    && loaded.value
+    && error.value.length == 0
+    && !staleList.value
+  if (canReuseStoreReturn) return
+  load(false)
+})
+onBackPress((): boolean => {
+  if (submitting.value) return true
+  if (confirming.value) {
+    cancelConfirmRecord()
+    return true
+  }
+  if (recordTarget.value != null) {
+    closeRecord()
+    return true
+  }
+  if (activeKind.value == 'RECORDED' && entryKind.value.length > 0 && entryKind.value != 'RECORDED') {
+    backFromRecorded()
+    return true
+  }
+  return false
+})
+onHide(() => {
+  visible = false
+  if (pendingStoreNav && loaded.value && error.value.length == 0 && !staleList.value) {
+    leftForStoreAt = Date.now()
+    leftRevision = homeReadRevision()
+    leftOwner = owner
+    leftKind = activeKind.value
+  } else {
+    clearReturnState()
+  }
+  pendingStoreNav = false
+  generation++
+  loading.value = false
+  loadingMore.value = false
+  loadingKind = ''
+})
+onUnload(() => {
+  visible = false
+  clearReturnState()
+  generation++
+  submitGeneration++
+  loading.value = false
+  loadingMore.value = false
+  loadingKind = ''
+  submitting.value = false
+})
+</script>
+<style>
+@import "../../styles/workbench-ui.css";
+.sr-root { flex: 1; position: relative; background-color: var(--sw-bg); }
+.sr-shell { flex: 1; }
+.sr-overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; background-color: var(--sw-bg); }
+.sr-scroll { flex: 1; }
+
+/* 顶部紧凑栏 */
+.sr-header { background-color: var(--sw-canvas); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eceef1; padding: 9px 14px 9px; flex-shrink: 0; }
+.sr-head-row { flex-direction: row; align-items: center; justify-content: space-between; min-height: 26px; }
+.sr-head-left { flex: 1; min-width: 0; margin-right: 10px; }
+.sr-total-text { color: var(--sw-ink); font-size: 16px; line-height: 22px; font-weight: bold; lines: 1; text-overflow: ellipsis; }
+.sr-total-stale { color: var(--sw-warning); }
+.sr-head-actions { flex-direction: row; align-items: center; flex-shrink: 0; }
+.sr-head-hit { flex-direction: row; align-items: center; min-height: 30px; padding: 0 4px; }
+.sr-head-hit-last { padding-right: 0; }
+.sr-head-link { color: var(--sw-accent); font-size: 13px; line-height: 18px; font-weight: 600; }
+.sr-head-link-arrow { color: var(--sw-accent); font-size: 15px; line-height: 18px; font-weight: 600; margin-left: 2px; }
+.sr-head-sep { width: 1px; height: 12px; background-color: #e4e7ec; margin-left: 6px; margin-right: 6px; }
+.sr-head-muted { color: var(--sw-muted); font-size: 12px; line-height: 18px; font-weight: 500; }
+.sr-head-refresh-hot { color: var(--sw-accent); font-weight: 600; }
+
+.sr-rule-bar { margin-top: 5px; }
+.sr-rule-bar-warn { padding: 5px 8px; border-radius: 7px; background-color: var(--sw-warning-soft); border-width: 1px; border-style: solid; border-color: var(--sw-warning-border); }
+.sr-rule-text { color: var(--sw-muted); font-size: 12px; line-height: 17px; }
+.sr-rule-text-warn { color: var(--sw-warning); font-weight: 500; }
+
+/* 精简白底细线列表（每行约 92-110dp） */
+.sr-list-shell { padding-bottom: 32px; }
+.sr-list { background-color: var(--sw-canvas); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eceef1; }
+.sr-row-wrap { background-color: var(--sw-canvas); }
+.sr-row { padding: 10px 14px 8px; }
+.sr-row-pressed { opacity: 0.72; }
+.sr-divider { height: 1px; background-color: #f0f2f5; margin-left: 14px; margin-right: 14px; }
+
+.sr-row-main { padding: 0; }
+.sr-name-row { flex-direction: row; align-items: flex-start; justify-content: space-between; }
+.sr-store-name { flex: 1; min-width: 0; color: var(--sw-ink); font-size: 15px; line-height: 21px; font-weight: bold; margin-right: 8px; }
+.sr-overdue-tag { padding: 1px 6px; border-radius: 5px; background-color: var(--sw-error-soft); border-width: 1px; border-style: solid; border-color: var(--sw-error-border); color: var(--sw-error); font-size: 11px; line-height: 15px; font-weight: 600; margin-top: 1px; margin-right: 4px; flex-shrink: 0; }
+.sr-chevron { width: 13px; height: 15px; margin-top: 3px; opacity: 0.4; flex-shrink: 0; }
+.sr-store-addr { color: var(--sw-ink-secondary); font-size: 12px; line-height: 17px; margin-top: 3px; }
+
+.sr-row-foot { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 4px; min-height: 28px; }
+.sr-time-hit { flex: 1; min-width: 0; min-height: 28px; justify-content: center; padding-right: 8px; }
+.sr-time-text { color: var(--sw-placeholder); font-size: 12px; line-height: 16px; lines: 1; text-overflow: ellipsis; }
+.sr-time-warn { color: var(--sw-warning); font-weight: 600; }
+.sr-time-danger { color: var(--sw-error); font-weight: 500; }
+.sr-record-hit { min-height: 34px; padding-left: 8px; justify-content: center; align-items: flex-end; flex-shrink: 0; }
+.sr-record-pill { height: 26px; padding: 0 10px; border-radius: 7px; background-color: var(--sw-accent-soft); border-width: 1px; border-style: solid; border-color: var(--sw-accent-border); justify-content: center; align-items: center; }
+.sr-record-text { color: var(--sw-accent); font-size: 12px; line-height: 16px; font-weight: 600; }
+
+/* 沟通记录行 */
+.sr-rec-top { flex-direction: row; align-items: center; justify-content: space-between; }
+.sr-channel-tag { padding: 2px 7px; border-radius: 6px; font-size: 11px; line-height: 15px; font-weight: 600; flex-shrink: 0; }
+.sr-channel-phone { background-color: #f1f4f8; color: var(--sw-ink-secondary); }
+.sr-channel-wecom { background-color: var(--sw-accent-soft); color: var(--sw-accent); }
+.sr-rec-time { color: var(--sw-placeholder); font-size: 12px; line-height: 17px; margin-left: 8px; flex-shrink: 0; }
+.sr-rec-note { color: var(--sw-ink); font-size: 14px; line-height: 20px; margin-top: 6px; }
+.sr-rec-store-row { flex-direction: row; align-items: flex-start; justify-content: space-between; margin-top: 7px; padding-top: 6px; border-top-width: 1px; border-top-style: solid; border-top-color: #f5f6f8; }
+.sr-rec-store-copy { flex: 1; min-width: 0; margin-right: 8px; }
+.sr-rec-store-name { color: var(--sw-ink-secondary); font-size: 13px; line-height: 18px; font-weight: 600; }
+.sr-rec-store-addr { color: var(--sw-placeholder); font-size: 12px; line-height: 17px; margin-top: 2px; }
+
+/* 空态、首屏错误与续页状态 */
+.sr-state-block { padding: 52px 24px; align-items: center; }
+.sr-state-title { color: var(--sw-ink); font-size: 15px; line-height: 21px; font-weight: 600; }
+.sr-state-desc { color: var(--sw-muted); font-size: 13px; line-height: 19px; text-align: center; margin-top: 6px; }
+
+.sr-error-box { margin: 16px 14px 0; padding: 14px; border-radius: 12px; background-color: var(--sw-error-soft); border-width: 1px; border-style: solid; border-color: var(--sw-error-border); align-items: center; }
+.sr-error-text { color: var(--sw-error); font-size: 13px; line-height: 19px; text-align: center; }
+.sr-retry-btn { margin-top: 10px; min-height: 36px; padding: 0 16px; border-radius: 9px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-error-border); justify-content: center; align-items: center; }
+.sr-retry-text { color: var(--sw-error); font-size: 13px; line-height: 18px; font-weight: 600; }
+
+.sr-more-error { padding: 12px 14px; flex-direction: row; align-items: center; justify-content: center; }
+.sr-more-error-text { color: var(--sw-error); font-size: 12px; line-height: 17px; margin-right: 8px; }
+.sr-more-retry-hit { min-height: 28px; padding: 0 8px; justify-content: center; align-items: center; }
+.sr-more-retry-text { color: var(--sw-accent); font-size: 12px; line-height: 17px; font-weight: 600; }
+.sr-loading-more { margin-top: 14px; text-align: center; color: var(--sw-placeholder); font-size: 12px; line-height: 18px; }
+.sr-list-end { margin-top: 14px; text-align: center; color: var(--sw-placeholder); font-size: 12px; line-height: 18px; }
+
+/* 页内记录沟通表单 */
+.sr-form-shell { padding: 12px 14px 32px; }
+.sr-form-section { background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-border); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+.sr-form-store-name { color: var(--sw-ink); font-size: 15px; line-height: 21px; font-weight: bold; }
+.sr-form-store-addr { color: var(--sw-ink-secondary); font-size: 12px; line-height: 18px; margin-top: 4px; }
+.sr-form-deadline { color: var(--sw-warning); font-size: 12px; line-height: 17px; font-weight: 600; margin-top: 6px; }
+
+.sr-field-head { margin-bottom: 8px; }
+.sr-field-label { color: var(--sw-ink); font-size: 13px; line-height: 18px; font-weight: 600; }
+.sr-counter { color: var(--sw-placeholder); font-size: 12px; line-height: 17px; }
+.sr-counter-err { color: var(--sw-error); font-weight: 600; }
+
+.sr-channel-row { flex-direction: row; align-items: stretch; margin-top: 8px; }
+.sr-channel-opt { flex: 1; min-width: 0; min-height: 42px; border-radius: 10px; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #e4e7ec; justify-content: center; align-items: center; }
+.sr-channel-opt-gap { margin-left: 10px; }
+.sr-channel-opt-active { background-color: var(--sw-accent-soft); border-color: var(--sw-accent); }
+.sr-channel-opt-text { color: var(--sw-ink-secondary); font-size: 14px; line-height: 20px; font-weight: 600; }
+.sr-channel-opt-text-active { color: var(--sw-accent); font-weight: bold; }
+
+.sr-textarea { width: 100%; height: 124px; padding: 10px; border-radius: 10px; background-color: #f8f9fb; border-width: 1px; border-style: solid; border-color: #e4e7ec; color: var(--sw-ink); font-size: 14px; line-height: 21px; }
+.sr-textarea-preview { width: 100%; min-height: 124px; padding: 10px; border-radius: 10px; background-color: #f8f9fb; border-width: 1px; border-style: solid; border-color: #e4e7ec; }
+.sr-textarea-preview-text { color: var(--sw-ink); font-size: 14px; line-height: 21px; }
+.sr-placeholder { color: var(--sw-placeholder); }
+
+.sr-form-err { padding: 9px 11px; border-radius: 10px; background-color: var(--sw-error-soft); border-width: 1px; border-style: solid; border-color: var(--sw-error-border); margin-bottom: 10px; }
+.sr-form-err-text { color: var(--sw-error); font-size: 12px; line-height: 18px; }
+
+.sr-form-actions { flex-direction: row; align-items: stretch; margin-top: 4px; }
+.sr-btn { flex: 1; min-width: 0; min-height: 44px; border-radius: 11px; justify-content: center; align-items: center; padding: 0 12px; }
+.sr-btn-gap { margin-left: 10px; }
+.sr-btn-secondary { background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-border-strong); }
+.sr-btn-secondary-text { color: var(--sw-ink); font-size: 14px; line-height: 20px; font-weight: 600; }
+.sr-btn-primary { background-color: var(--sw-accent); }
+.sr-btn-primary-text { color: var(--sw-canvas); font-size: 14px; line-height: 20px; font-weight: bold; }
+.sr-btn-disabled { opacity: 0.55; }
+
+/* 二次确认弹层 */
+.sr-modal-mask { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 20; background-color: rgba(24, 29, 36, 0.48); justify-content: center; align-items: center; padding: 20px 16px; }
+.sr-modal-card { width: 100%; max-width: 340px; background-color: var(--sw-canvas); border-radius: 15px; padding: 16px 15px 14px; }
+.sr-modal-title { color: var(--sw-ink); font-size: 16px; line-height: 22px; font-weight: bold; margin-bottom: 10px; }
+.sr-modal-scroll { max-height: 300px; }
+.sr-modal-kv { padding-top: 7px; padding-bottom: 7px; border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #f0f2f5; }
+.sr-modal-kv-last { border-bottom-width: 0; }
+.sr-modal-k { color: var(--sw-placeholder); font-size: 11px; line-height: 15px; }
+.sr-modal-v { color: var(--sw-ink); font-size: 13px; line-height: 19px; margin-top: 2px; }
+.sr-modal-v-bold { font-weight: bold; font-size: 14px; }
+.sr-modal-v-accent { color: var(--sw-accent); font-weight: 600; }
+.sr-modal-note { color: var(--sw-muted); font-size: 12px; line-height: 17px; margin-top: 8px; }
+.sr-modal-note-warn { color: var(--sw-warning); font-weight: 500; }
+.sr-modal-actions { flex-direction: row; align-items: stretch; margin-top: 14px; }
+
+/* #ifdef APP-ANDROID */
+.sr-total-text,
+.sr-head-link,
+.sr-head-link-arrow,
+.sr-head-refresh-hot,
+.sr-store-name,
+.sr-overdue-tag,
+.sr-time-warn,
+.sr-record-text,
+.sr-channel-tag,
+.sr-rec-store-name,
+.sr-state-title,
+.sr-retry-text,
+.sr-more-retry-text,
+.sr-form-store-name,
+.sr-form-deadline,
+.sr-field-label,
+.sr-channel-opt-text,
+.sr-channel-opt-text-active,
+.sr-btn-secondary-text,
+.sr-btn-primary-text,
+.sr-modal-title,
+.sr-modal-v-bold,
+.sr-modal-v-accent { font-family: sans-serif; }
+/* #endif */
+</style>
