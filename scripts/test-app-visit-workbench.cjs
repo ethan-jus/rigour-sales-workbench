@@ -10,25 +10,34 @@ function object(value) {
   Object.defineProperties(out,{getString:{value:k=>typeof out[k]==='string'?out[k]:null},getNumber:{value:k=>typeof out[k]==='number'?out[k]:null},getBoolean:{value:k=>typeof out[k]==='boolean'?out[k]:null},getJSON:{value:k=>out[k]??null},getArray:{value:k=>out[k]??null}})
   return out
 }
-function fixture() {
+function fixture(day='2026-11-12') {
   const session=reactive({authenticated:true,revision:1,permissions:['sales:visit:own:read','crm:store:history-read','sales:visit-plan:own:read']})
   const calls=[],hooks={},navigation=[],diagnostics=[],owner=()=>session.revision+':'+session.permissions.join(',')
-  const service={exports:{},uni:{switchTab:v=>navigation.push(v.url),navigateTo:v=>{navigation.push(v.url);v.success?.({})}},require:n=>n==='vue'?{reactive}:n==='./crm.uts'?{crmOwner:owner}:n==='./work-diagnostics.uts'?{recordWorkDiagnostic:(action,stage,data)=>diagnostics.push({action,stage,...data})}:n==='./visits.uts'?{apiVisitTime:s=>new Date(Date.parse(s)+8*3600000).toISOString().replace('T',' ').substring(0,16)}:{}}
-  vm.runInNewContext(compile(fs.readFileSync(root+'/services/visit-workbench.uts','utf8')),service)
   const wb={exports:{},require:()=>({})};vm.runInNewContext(compile(fs.readFileSync(root+'/services/workbench.uts','utf8')),wb)
+  const serviceCalls=[], timers=[]
+  const service={exports:{},setTimeout:fn=>timers.push(fn),clearTimeout:()=>{},
+    uni:{switchTab:v=>navigation.push(v.url),navigateTo:v=>{navigation.push(v.url);v.success?.({})}},
+    require:n=>n==='vue'?{reactive}:n==='./workbench.uts'?wb.exports:n==='./crm.uts'?{
+      crmOwner:owner,crmObject:r=>r,crmCall:url=>new Promise((resolve,reject)=>serviceCalls.push({url,resolve,reject}))
+    }:n==='./work-diagnostics.uts'?{recordWorkDiagnostic:(action,stage,data)=>diagnostics.push({action,stage,...data})}
+    :n==='./visits.uts'?{visitToday:()=>day,apiVisitTime:s=>new Date(Date.parse(s)+8*3600000).toISOString().replace('T',' ').substring(0,16)}:{}}
+  vm.runInNewContext(compile(fs.readFileSync(root+'/services/visit-workbench.uts','utf8')),service)
   const modules={
     '../../services/session.uts':{session,hasPermission:p=>session.authenticated&&session.permissions.includes(p),requireSession:()=>session.authenticated},
     '../../services/crm.uts':{crmOwner:owner,crmMessage:e=>e.message,crmObject:r=>r,crmCall:url=>new Promise((resolve,reject)=>calls.push({url,resolve,reject}))},
     '../../services/crm-media.uts':{crmUploadState:{pending:0},crmRunUploadQueue:async()=>{}},
-    '../../services/visits.uts':{visitToday:()=> '2026-11-12',visitReadKey:owner,loadLocalVisits:()=>{},visitDraftCount:()=>0,hasActiveVisitRecording:()=>false},
+    '../../services/visits.uts':{visitToday:()=>day,visitReadKey:owner,loadLocalVisits:()=>{},visitDraftCount:()=>0,hasActiveVisitRecording:()=>false},
     '../../services/workbench.uts':wb.exports,
     '../../services/visit-workbench.uts':{...service.exports,loadVisitBoard:(...args)=>new Promise((resolve,reject)=>calls.push({args,resolve,reject}))}
   }
   const source=fs.readFileSync(root+'/pages/visit-history/visit-history.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
   const ctx={exports:{},require:n=>modules[n],ref,computed,watch,setTimeout,clearTimeout,
     onLoad:f=>hooks.load=f,onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,uni:{showActionSheet:()=>{},navigateTo:v=>navigation.push(v.url)}}
-  vm.runInNewContext(compile(source+'\nexports.view={rows,total,loaded,loading,visits,effective,error,period,kind,state};exports.actions={reload,selectPeriod,metric};'),ctx)
-  return {...ctx.exports,session,calls,hooks,service:service.exports,navigation,diagnostics}
+  vm.runInNewContext(compile(source+`
+    exports.view={rows,total,loaded,loading,visits,effective,first,error,period,kind,state,invalidRoute,hasPreviousMonth,keyword,loadingMore,staleList,loadMoreError,filterCodes,summaryLine,endLabel}
+    exports.actions={reload,selectPeriod,metric,chooseDay,chooseMonth,resetToDefault,selectFilter,onScrollToLower,retryMore,openRecord,displayRowTime,displayRowReason,shortDwellWarning,search,searchChanged,clearKeyword}
+  `),ctx)
+  return {...ctx.exports,session,calls,hooks,service:service.exports,navigation,diagnostics,serviceCalls,timers,changeDay:d=>{day=d}}
 }
 const flush=()=>new Promise(setImmediate)
 const response=(id='one',status='SUBMITTED')=>object({items:[{id,storeId:'100',captureId:'capture',name:'门店',address:'四川省成都市武侯区',status,visitedAt:'2026-11-12T01:00:00Z',checkedOutAt:'2026-11-12T01:20:00Z'}],total:1,summary:{totalVisitCount:1,effectiveVisitCount:0,firstVisitCount:1},active:null})
@@ -68,6 +77,142 @@ test('home drilldowns open history directly and retain the supplied period and c
  assert.equal(f.navigation[0],'/pages/visit-history/visit-history?from=2026-10-01&to=2026-10-31&kind=effective')
  f.hooks.load({from:'2026-10-01',to:'2026-10-31',kind:'effective'});f.hooks.show()
  assert.deepEqual(Array.from(f.calls[0].args).slice(0,4),['2026-10-01','2026-10-31','effective','ALL'])
+})
+test('history blocks invalid routes until explicitly reset and honours both picker formats and the first month',()=>{
+ for (const q of [{from:'2025-12-31',to:'2026-01-01'}, {from:'2026-11-12',to:'2026-11-13'}, {from:'2026-02-29',to:'2026-03-01'},
+   {from:'2026-11-11'}, {from:'2026-11-11',to:'2026-11-10'}, {kind:'new'}, {status:'other'}]){
+   const f=fixture()
+   f.hooks.load(q);f.hooks.show()
+   assert.equal(f.view.invalidRoute.value,true);assert.equal(f.calls.length,0)
+   f.actions.resetToDefault()
+   assert.deepEqual(f.calls[0].args.slice(0,4),['2026-11-12','2026-11-12','all','ALL'])
+   f.hooks.unload()
+ }
+ const f=fixture('2026-01-20')
+ f.hooks.show()
+ assert.equal(f.view.hasPreviousMonth.value,false)
+ f.actions.selectPeriod('lastMonth')
+ for (const value of ['2025-12','2026-02']) f.actions.chooseMonth({detail:{value}})
+ f.actions.chooseDay({detail:{value:'2026-01-21'}})
+ assert.equal(f.calls.length,1)
+ f.actions.chooseDay({detail:{value:'2026-01-01'}})
+ assert.deepEqual(f.calls.at(-1).args.slice(0,2),['2026-01-01','2026-01-01'])
+ for (const value of ['2026-01','2026-01-15']) {
+   f.actions.chooseMonth({detail:{value}})
+   assert.deepEqual(f.calls.at(-1).args.slice(0,2),['2026-01-01','2026-01-20'])
+ }
+ f.hooks.unload()
+})
+test('pending review is acknowledged, labelled and navigated as a closed visit without starting work',async()=>{
+ const f=fixture(), query=['2026-11-01','2026-11-12','all','PENDING_REVIEW','',1]
+ const data=response('one','PENDING_REVIEW')
+ data.items[0].reviewReason='PERMISSION_LOST'
+ data.items[0].checkedOutAt=data.items[0].visitedAt
+ f.service.rememberVisitReceipt('capture','PENDING_SUBMIT','2026-11-12T01:00:00Z')
+ const board=f.service.loadVisitBoard(...query)
+ assert.match(f.serviceCalls[0].url,/status=PENDING_REVIEW/)
+ f.serviceCalls[0].resolve(data)
+ assert.equal((await board).items[0].status,'PENDING_REVIEW')
+ assert.equal(f.timers.length,0)
+ const summary=f.service.loadHomeVisitSummary(query[0],query[1])
+ assert.match(f.serviceCalls[1].url,/summaryOnly=true/)
+ f.serviceCalls[1].resolve(data);await summary
+ for(const args of [['2025-12-31',...query.slice(1)], [query[0],'2026-11-13',...query.slice(2)], [...query.slice(0,2),'all&size=200',...query.slice(3)],
+   [...query.slice(0,3),'UNKNOWN','',1], [...query.slice(0,4),'x'.repeat(101),1], [...query.slice(0,5),1.2]]) {
+   await assert.rejects(f.service.loadVisitBoard(...args),/查询条件无效|有效日期/)
+ }
+ assert.equal(f.serviceCalls.length,2)
+ f.hooks.load({from:query[0],to:query[1],kind:'all',status:'PENDING_REVIEW'});f.hooks.show()
+ assert.deepEqual(f.calls[0].args,query)
+ f.calls[0].resolve(data);await flush()
+ const row=f.view.rows.value[0]
+ assert.equal(row.label,'异常结束 · 待核查')
+ assert.match(f.actions.displayRowReason(row),/权限/)
+ assert.doesNotMatch(f.actions.displayRowTime(row),/0分钟|09:00–09:00/)
+ assert.equal(f.actions.shortDwellWarning(row),false)
+ f.actions.openRecord(row)
+ assert.equal(f.diagnostics.length,0)
+ assert.match(f.navigation[0],/crm-visit\?store=100&visit=one&capture=capture$/)
+ f.hooks.hide();f.hooks.show()
+ assert.equal(f.calls.length,2)
+ f.calls[1].resolve(response('one','EFFECTIVE'));await flush()
+ f.hooks.hide();f.changeDay('2026-11-13');f.hooks.show()
+ assert.equal(f.calls.at(-1).args[1],'2026-11-13')
+ f.hooks.unload()
+})
+function visitPage(start,size,total) {
+ const r=response('one','EFFECTIVE')
+ r.items=Array.from({length:size},(_,i)=>response(String(start+i),'EFFECTIVE').items[0])
+ r.total=total;r.summary.totalVisitCount=total;r.summary.effectiveVisitCount=total
+ return r
+}
+test('history appends the last page once, retries a failed request and preserves a short read-only return',async()=>{
+ const f=fixture()
+ f.hooks.show();f.calls[0].resolve(visitPage(1,20,21));await flush()
+ f.actions.onScrollToLower();f.actions.onScrollToLower()
+ assert.equal(f.calls.length,2);assert.equal(f.calls[1].args[5],2)
+ f.calls[1].reject(new Error('网络超时'));await flush()
+ assert.equal(f.view.rows.value.length,20);assert.match(f.view.loadMoreError.value,/网络超时/)
+ f.actions.retryMore();assert.equal(f.calls[2].args[5],2)
+ f.calls[2].resolve(visitPage(21,1,21));await flush()
+ assert.equal(f.view.rows.value.length,21);assert.equal(f.view.loadMoreError.value,'')
+ f.actions.onScrollToLower();f.actions.openRecord(f.view.rows.value.at(-1));f.hooks.hide();f.hooks.show()
+ assert.equal(f.calls.length,3);assert.equal(f.view.rows.value.at(-1).id,'21')
+ f.actions.selectFilter(f.view.filterCodes.indexOf('PENDING_REVIEW'))
+ assert.equal(f.calls.at(-1).args[3],'PENDING_REVIEW')
+ f.hooks.hide();f.calls.at(-1).resolve(response('stale'));await flush()
+ assert.equal(f.view.rows.value.length,0)
+ f.hooks.unload()
+})
+test('history distinguishes archived records from counted visits and never infers totals under a filter',async()=>{
+ const f=fixture()
+ f.hooks.show()
+ const r=visitPage(1,2,2)
+ r.items[1].status='CANCELLED'
+ r.summary.totalVisitCount=1;r.summary.effectiveVisitCount=1
+ f.calls[0].resolve(r);await flush()
+ assert.equal(f.view.visits.value,'1')
+ assert.match(f.view.summaryLine.value,/2\s*条/)
+ assert.match(f.view.summaryLine.value,/取消/)
+ assert.match(f.view.endLabel.value,/2\s*条/)
+ f.view.keyword.value='测试';f.actions.search()
+ f.calls.at(-1).resolve(r);await flush()
+ assert.doesNotMatch(f.view.summaryLine.value,/含.*取消/)
+ f.actions.selectFilter(f.view.filterCodes.indexOf('CANCELLED'))
+ f.calls.at(-1).resolve(response('one','CANCELLED'));await flush()
+ assert.match(f.view.summaryLine.value,/已取消/)
+ assert.doesNotMatch(f.view.summaryLine.value,/含.*取消/)
+ f.hooks.unload()
+})
+test('pending searches are superseded on a metric change and cannot be replayed under another account',async()=>{
+ const f=fixture()
+ f.hooks.show()
+ f.view.keyword.value='客户甲';f.actions.searchChanged()
+ f.actions.metric('effective')
+ await new Promise(resolve=>setTimeout(resolve,425))
+ assert.equal(f.calls.length,2)
+ f.view.keyword.value='客户乙';f.actions.searchChanged()
+ f.session.revision++;await nextTick()
+ assert.equal(f.view.keyword.value,'')
+ assert.equal(f.calls.at(-1).args[4],'')
+ const count=f.calls.length
+ await new Promise(resolve=>setTimeout(resolve,425))
+ assert.equal(f.calls.length,count)
+ f.view.keyword.value='门店乙';f.actions.searchChanged()
+ f.session.permissions=[];await nextTick()
+ assert.equal(f.view.keyword.value,'');assert.equal(f.calls.length,count)
+ f.hooks.unload()
+})
+test('a changing list never duplicates a row or silently truncates a page',async()=>{
+ for (const late of [visitPage(20,1,21),visitPage(21,1,22),visitPage(21,0,21)]) {
+   const f=fixture();f.hooks.show()
+   f.calls[0].resolve(visitPage(1,20,21));await flush()
+   f.actions.onScrollToLower();f.calls[1].resolve(late);await flush()
+   assert.equal(f.view.rows.value.length,20);assert.equal(f.view.staleList.value,true)
+   f.actions.reload();f.calls[2].resolve(visitPage(1,1,1));await flush()
+   assert.equal(f.view.staleList.value,false);assert.equal(f.view.rows.value.length,1)
+   f.hooks.unload()
+ }
 })
 test('historical capture summary survives a denied CRM customer-material request',async()=>{
  const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]

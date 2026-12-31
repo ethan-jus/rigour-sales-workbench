@@ -97,6 +97,10 @@ test('CRM pending review stays distinct from effective and explains server reaso
   assert.equal(f.crm.crmVisitStatus('EFFECTIVE'), '有效拜访')
   assert.equal(f.crm.crmVisitStatus('CANCELLED'), '已取消')
   assert.equal(f.crm.crmVisitStatus('CHECKED_OUT'), '已结束')
+  assert.equal(f.crm.crmVisitStatus('PENDING_REVIEW'), '异常结束 · 待核查')
+  assert.equal(f.crm.crmVisitStatus('PENDING_SUBMIT'), '已离店 · 待补充')
+  assert.equal(f.crm.crmVisitReason('PERMISSION_LOST'), '作业权限中断，拜访已异常结束')
+  assert.equal(f.crm.crmVisitReason('WORK_DAY_CUTOFF'), '作业日已截止，拜访未正常结束')
   assert.equal(f.crm.crmVisitStatus('future-status'), '核验状态待刷新')
 })
 function visitHandler(url) {

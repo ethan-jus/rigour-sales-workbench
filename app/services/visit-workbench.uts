@@ -32,7 +32,7 @@ function applyVisitReceipts(data: UTSJSONObject, status: string): void {
     const receipt = receipts.find((r: VisitReceipt): boolean => r.captureId == row.getString('captureId'))
     if (receipt != null) {
       const current = row.getString('status') ?? ''
-      const acknowledged = receipt!.status == 'CANCELLED' ? current == 'CANCELLED' : (receipt!.status == 'PENDING_SUBMIT' && current == 'PENDING_SUBMIT') || ['SUBMITTED','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','VISITED','COMMUNICATED','INVALID','VOID','CANCELLED'].includes(current)
+      const acknowledged = receipt!.status == 'CANCELLED' ? current == 'CANCELLED' : (receipt!.status == 'PENDING_SUBMIT' && current == 'PENDING_SUBMIT') || ['PENDING_REVIEW','SUBMITTED','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','VISITED','COMMUNICATED','INVALID','VOID','CANCELLED'].includes(current)
       if (acknowledged) receipts = receipts.filter((r: VisitReceipt): boolean => r.captureId != receipt!.captureId)
       else {
         row['status'] = receipt!.status; row['checkedOutAt'] = receipt!.checkedOutAt
@@ -85,7 +85,12 @@ export function parseVisitBoardRow(row: UTSJSONObject): VisitBoardRow {
   return { id: row.getString('id') ?? '', storeId: row.getString('storeId') ?? '', captureId: row.getString('captureId') ?? '', name: row.getString('name') ?? '未提供门店名称', address: row.getString('address') ?? '', state: state, label: row.getString('reviewReason') == 'OFFLINE_LOCATION_REVIEW' && (state == 'APPEALED' || state == 'PROCESSING') ? '系统审核中' : visitBoardLabel(state), time: visitBoardTime(row.getString('visitedAt') ?? '', row.getString('checkedOutAt') ?? ''), reason: row.getString('reviewReason') ?? '' } as VisitBoardRow
 }
 export function visitBoardQuery(from: string, to: string, kind: string, status: string, keyword: string, page: number): string {
-  return '/sales/me/visit-workbench?from=' + from + '&to=' + to + '&kind=' + kind + '&status=' + status + '&keyword=' + encodeURIComponent(keyword.trim()) + '&page=' + page.toString() + '&size=20'
+  if (!['all', 'effective', 'first'].includes(kind)
+    || !['ALL','IN_PROGRESS','PENDING_SUBMIT','PENDING_REVIEW','SUBMITTED','PROCESSING','INSUFFICIENT','ERROR','APPEALED','EFFECTIVE','VISITED','COMMUNICATED','INVALID','VOID','CANCELLED'].includes(status)
+    || !Number.isFinite(page) || Math.floor(page) != page || page < 1 || page > 100000 || keyword.trim().length > 100) {
+    throw new Error('拜访查询条件无效')
+  }
+  return '/sales/me/visit-workbench?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) + '&kind=' + kind + '&status=' + status + '&keyword=' + encodeURIComponent(keyword.trim()) + '&page=' + page.toString() + '&size=20'
 }
 export async function loadVisitBoard(from: string, to: string, kind: string, status: string, keyword: string, page: number): Promise<UTSJSONObject> {
   if (!workbenchHistoryRange(from, to, visitToday())) throw new Error(workbenchHistoryError)

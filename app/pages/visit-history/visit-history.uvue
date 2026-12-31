@@ -1,27 +1,294 @@
 <template>
-  <view class="sw-page">
-    <scroll-view class="v-history-page" direction="vertical" @scrolltolower="more">
-      <view class="v-content">
-        <view class="v-period-row">
-          <view class="v-periods"><button :class="period == 'today' ? 'v-period v-period-active' : 'v-period'" @click="selectPeriod('today')">今日</button><button :class="period == 'month' ? 'v-period v-period-active' : 'v-period'" @click="selectPeriod('month')">本月</button><button :class="period == 'lastMonth' ? 'v-period v-period-active' : 'v-period'" @click="selectPeriod('lastMonth')">上月</button></view>
-          <view class="v-date" @click="dateMenu = !dateMenu"><text class="v-small">{{ range.dateLabel }}</text><work-image class="v-arrow" src="/static/home/chevron-down.svg" /></view>
-        </view>
-        <view v-if="dateMenu" class="v-menu"><button class="v-menu-button" @click="selectPeriod('year')">本年</button><picker mode="date" fields="month" start="1970-01-01" :end="today" :value="range.from.substring(0,7)" @change="chooseMonth"><view class="v-menu-item"><text class="v-text">选择月份</text></view></picker><picker mode="date" start="1970-01-01" :end="today" :value="range.from" @change="chooseDay"><view class="v-menu-item"><text class="v-text">选择日期</text></view></picker></view>
-        <view class="v-stats"><view class="v-stat" @click="metric('all')"><text class="v-stat-label">拜访</text><text class="v-number">{{ visits }}</text></view><view class="v-stat-divider" /><view class="v-stat" @click="metric('effective')"><text class="v-stat-label">有效</text><text class="v-number">{{ effective }}</text></view><view class="v-stat-divider" /><view class="v-stat" @click="metric('first')"><text class="v-stat-label">新增</text><text class="v-number">{{ first }}</text></view></view>
-        <view class="v-search-row"><view class="v-search"><work-image class="v-icon" src="/static/customers/search.svg" /><input class="v-search-input" v-model="keyword" placeholder="搜索门店" confirm-type="search" @input="searchChanged" @confirm="search" /></view><view class="v-filter-control" @click="filterOpen = !filterOpen"><work-image class="v-icon" src="/static/customers/filter.svg" /></view></view>
-        <view class="v-filter-row"><view class="v-date" @click="filterOpen = !filterOpen"><text class="v-small">{{ filterLabel }}</text><work-image class="v-arrow" src="/static/home/chevron-down.svg" /></view><text class="v-small">{{ totalLabel }}</text></view>
-        <work-option-list v-if="filterOpen" :options="filterLabels" :selected="filterCodes.indexOf(state)" @pick="selectFilter" />
-        <view v-if="error.length > 0" class="v-error"><text class="v-error-text">{{ error }}</text><button class="sw-text-button" @click="reload">重试</button></view>
-        <view v-for="row in rows" :key="row.id" class="v-record" hover-class="sw-pressed" @click="openRecord(row)">
-          <view class="sw-row">
-            <text class="v-name sw-grow" :lines="1">{{ row.name }}</text>
-            <visit-status-badge class="v-record-status" :status="row.state" :label="row.label" />
-            <work-image class="v-arrow" src="/static/home/chevron-right.svg" />
+  <view class="sw-page vh-root">
+    <!-- ==================== 顶部固定紧凑筛选与统计区（白底，零大卡套娃） ==================== -->
+    <view class="vh-header">
+      <!-- 第 1 行：快捷日期分段 + 右侧自选日期/月份/本年入口 -->
+      <view class="vh-period-row">
+        <view class="vh-period-tabs">
+          <view
+            :class="period == 'today' && !invalidDate ? 'vh-period-tab vh-period-tab-active' : 'vh-period-tab'"
+            hover-class="sw-pressed"
+            aria-role="button"
+            @click="selectPeriod('today')"
+          >
+            <text :class="period == 'today' && !invalidDate ? 'vh-period-text vh-period-text-active' : 'vh-period-text'">今日</text>
           </view>
-          <text class="v-address" :lines="2">{{ row.address }}</text><text class="v-small">{{ row.time }}</text>
+          <view
+            :class="period == 'month' && !invalidDate ? 'vh-period-tab vh-period-tab-active' : 'vh-period-tab'"
+            hover-class="sw-pressed"
+            aria-role="button"
+            @click="selectPeriod('month')"
+          >
+            <text :class="period == 'month' && !invalidDate ? 'vh-period-text vh-period-text-active' : 'vh-period-text'">本月</text>
+          </view>
+          <view
+            :class="!hasPreviousMonth ? 'vh-period-tab vh-period-tab-disabled' : period == 'lastMonth' && !invalidDate ? 'vh-period-tab vh-period-tab-active' : 'vh-period-tab'"
+            :hover-class="hasPreviousMonth ? 'sw-pressed' : ''"
+            aria-role="button"
+            @click="selectPeriod('lastMonth')"
+          >
+            <text :class="!hasPreviousMonth ? 'vh-period-text vh-period-text-disabled' : period == 'lastMonth' && !invalidDate ? 'vh-period-text vh-period-text-active' : 'vh-period-text'">上月</text>
+          </view>
         </view>
-        <text v-if="loading" class="v-empty">加载中…</text><text v-if="loaded && !loading && rows.length == 0 && error.length == 0" class="v-empty">暂无拜访记录</text>
-        <button v-if="rows.length < total && !loading" class="sw-text-button" @click="more">加载更多</button>
+
+        <view
+          :class="isCustomDate && !invalidDate ? 'vh-date-trigger vh-date-trigger-active' : 'vh-date-trigger'"
+          hover-class="sw-pressed"
+          aria-role="button"
+          @click="toggleDateMenu"
+        >
+          <text :class="isCustomDate && !invalidDate ? 'vh-date-label vh-date-label-active' : 'vh-date-label'" :lines="1">{{ displayDateLabel }}</text>
+          <work-image class="vh-date-chevron" src="/static/home/chevron-down.svg" mode="aspectFit" />
+        </view>
+      </view>
+
+      <!-- 展开日期菜单：本年 / 选择月份（完整日期）/ 选择单日（2026-01-01 至今天） -->
+      <view v-if="dateMenu" class="vh-date-menu">
+        <view
+          :class="period == 'year' && !invalidDate ? 'vh-date-opt vh-date-opt-active' : 'vh-date-opt'"
+          hover-class="sw-pressed"
+          aria-role="button"
+          @click="selectPeriod('year')"
+        >
+          <text :class="period == 'year' && !invalidDate ? 'vh-date-opt-text vh-date-opt-text-active' : 'vh-date-opt-text'">本年</text>
+        </view>
+        <view class="vh-date-menu-sep" />
+        <picker
+          :key="'m:' + monthPickerValue"
+          class="vh-date-picker"
+          mode="date"
+          fields="month"
+          :start="workbenchHistoryStart"
+          :end="today"
+          :value="monthPickerValue"
+          @change="chooseMonth"
+        >
+          <view :class="period == 'custom' && !invalidDate ? 'vh-date-opt vh-date-opt-active' : 'vh-date-opt'">
+            <text :class="period == 'custom' && !invalidDate ? 'vh-date-opt-text vh-date-opt-text-active' : 'vh-date-opt-text'" :lines="1">选择月份</text>
+          </view>
+        </picker>
+        <view class="vh-date-menu-sep" />
+        <picker
+          :key="'d:' + dayPickerValue"
+          class="vh-date-picker"
+          mode="date"
+          :start="workbenchHistoryStart"
+          :end="today"
+          :value="dayPickerValue"
+          @change="chooseDay"
+        >
+          <view :class="period == 'day' && !invalidDate ? 'vh-date-opt vh-date-opt-active' : 'vh-date-opt'">
+            <text :class="period == 'day' && !invalidDate ? 'vh-date-opt-text vh-date-opt-text-active' : 'vh-date-opt-text'" :lines="1">选择单日</text>
+          </view>
+        </picker>
+      </view>
+
+      <text v-if="dateHint.length > 0" class="vh-date-hint">{{ dateHint }}</text>
+
+      <!-- 第 2 行：拜访 / 有效 / 新增 三项可点统计，清晰选中态 + 次/家区分 -->
+      <view class="vh-stats-grid">
+        <view
+          :class="isMetricSelected('all') ? 'vh-stat-cell vh-stat-cell-active' : 'vh-stat-cell'"
+          hover-class="sw-pressed"
+          aria-role="button"
+          @click="metric('all')"
+        >
+          <text :class="isMetricSelected('all') ? 'vh-stat-label vh-stat-label-active' : 'vh-stat-label'" :lines="1">拜访</text>
+          <view class="vh-stat-val-row">
+            <text :class="statNumClass(visits, isMetricSelected('all'))" :lines="1">{{ visits }}</text>
+            <text v-if="visits != '—'" :class="isMetricSelected('all') ? 'vh-stat-unit vh-stat-unit-active' : 'vh-stat-unit'">次</text>
+          </view>
+        </view>
+
+        <view class="vh-stat-sep" />
+
+        <view
+          :class="isMetricSelected('effective') ? 'vh-stat-cell vh-stat-cell-active' : 'vh-stat-cell'"
+          hover-class="sw-pressed"
+          aria-role="button"
+          @click="metric('effective')"
+        >
+          <text :class="isMetricSelected('effective') ? 'vh-stat-label vh-stat-label-active' : 'vh-stat-label'" :lines="1">有效</text>
+          <view class="vh-stat-val-row">
+            <text :class="statNumClass(effective, isMetricSelected('effective'))" :lines="1">{{ effective }}</text>
+            <text v-if="effective != '—'" :class="isMetricSelected('effective') ? 'vh-stat-unit vh-stat-unit-active' : 'vh-stat-unit'">次</text>
+          </view>
+        </view>
+
+        <view class="vh-stat-sep" />
+
+        <view
+          :class="isMetricSelected('first') ? 'vh-stat-cell vh-stat-cell-active' : 'vh-stat-cell'"
+          hover-class="sw-pressed"
+          aria-role="button"
+          @click="metric('first')"
+        >
+          <text :class="isMetricSelected('first') ? 'vh-stat-label vh-stat-label-active' : 'vh-stat-label'" :lines="1">新增</text>
+          <view class="vh-stat-val-row">
+            <text :class="statNumClass(first, isMetricSelected('first'))" :lines="1">{{ first }}</text>
+            <text v-if="first != '—'" :class="isMetricSelected('first') ? 'vh-stat-unit vh-stat-unit-active' : 'vh-stat-unit'">家</text>
+          </view>
+        </view>
+      </view>
+
+      <!-- 第 3 行：搜索框 + 唯一状态筛选入口（彻底合并原重复筛选按钮） -->
+      <view class="vh-search-row">
+        <view class="vh-search-box">
+          <work-image class="vh-search-icon" src="/static/customers/search.svg" mode="aspectFit" />
+          <input
+            v-model="keyword"
+            class="vh-search-input"
+            placeholder="搜索门店名称"
+            placeholder-class="vh-search-placeholder"
+            confirm-type="search"
+            :maxlength="64"
+            @input="searchChanged"
+            @confirm="search"
+          />
+          <view
+            v-if="keyword.length > 0"
+            class="vh-clear-hit"
+            hover-class="sw-pressed"
+            aria-role="button"
+            @click="clearKeyword"
+          >
+            <text class="vh-clear-text">清空</text>
+          </view>
+        </view>
+
+        <view
+          :class="state != 'ALL' && !invalidState ? 'vh-status-trigger vh-status-trigger-active' : 'vh-status-trigger'"
+          hover-class="sw-pressed"
+          aria-role="button"
+          @click="toggleFilter"
+        >
+          <text :class="state != 'ALL' && !invalidState ? 'vh-status-trigger-text vh-status-trigger-text-active' : 'vh-status-trigger-text'" :lines="1">{{ statusButtonLabel }}</text>
+          <work-image class="vh-date-chevron" src="/static/home/chevron-down.svg" mode="aspectFit" />
+        </view>
+      </view>
+
+      <!-- 展开状态面板：紧凑多列轻标签（含 PENDING_REVIEW，状态名统一来自 visitBoardLabel） -->
+      <view v-if="filterOpen" class="vh-status-panel">
+        <view
+          v-for="(code, idx) in filterCodes"
+          :key="code"
+          :class="state == code && !invalidState ? 'vh-status-chip vh-status-chip-active' : 'vh-status-chip'"
+          hover-class="sw-pressed"
+          aria-role="button"
+          @click="selectFilter(idx)"
+        >
+          <text :class="state == code && !invalidState ? 'vh-status-chip-text vh-status-chip-text-active' : 'vh-status-chip-text'" :lines="1">{{ filterLabels[idx] }}</text>
+        </view>
+      </view>
+
+      <!-- 结果摘要轻行：精准统计口径 + 重置/刷新 -->
+      <view class="vh-summary-bar">
+        <text :class="staleList ? 'vh-summary-text vh-summary-stale' : 'vh-summary-text'" :lines="1">{{ summaryLine }}</text>
+        <view class="vh-summary-actions">
+          <view
+            v-if="hasActiveFilter"
+            class="vh-summary-hit"
+            hover-class="sw-pressed"
+            aria-role="button"
+            @click="resetFilters"
+          >
+            <text class="vh-summary-link">重置</text>
+          </view>
+          <view v-if="hasActiveFilter && hasReadPermission && !invalidRoute" class="vh-summary-sep" />
+          <view
+            v-if="hasReadPermission && !invalidRoute"
+            class="vh-summary-hit vh-summary-hit-last"
+            hover-class="sw-pressed"
+            aria-role="button"
+            @click="reload"
+          >
+            <text :class="staleList ? 'vh-summary-muted vh-summary-refresh-hot' : 'vh-summary-muted'">{{ loading ? '刷新中' : staleList ? '立即刷新' : '刷新' }}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- ==================== 连续白底拜访清单（触底自动续页，无常驻加载更多） ==================== -->
+    <scroll-view
+      class="sw-grow vh-scroll"
+      direction="vertical"
+      :lower-threshold="160"
+      @scrolltolower="onScrollToLower"
+    >
+      <view class="vh-list-shell">
+        <!-- 非法路由或权限不足：拒绝加载，允许主动重选恢复 -->
+        <view v-if="blockedMessage.length > 0" class="vh-state-block">
+          <text class="vh-state-title">{{ invalidRoute ? '筛选参数无效' : '暂无查看权限' }}</text>
+          <text class="vh-state-desc">{{ blockedMessage }}</text>
+          <view
+            v-if="invalidRoute && hasReadPermission"
+            class="vh-state-action"
+            hover-class="sw-pressed"
+            aria-role="button"
+            @click="resetToDefault"
+          >
+            <text class="vh-state-action-text">查看今日拜访</text>
+          </view>
+        </view>
+
+        <!-- 首屏错误态：显式失败并支持重试 -->
+        <view v-else-if="error.length > 0 && rows.length == 0" class="vh-error-box">
+          <text class="vh-error-text">{{ error }}</text>
+          <view class="vh-retry-btn" hover-class="sw-pressed" aria-role="button" @click="reload">
+            <text class="vh-retry-text">{{ loading ? '加载中…' : '重新加载' }}</text>
+          </view>
+        </view>
+
+        <!-- 首屏加载态 -->
+        <view v-else-if="loading && rows.length == 0" class="vh-state-block">
+          <text class="vh-state-desc">正在加载拜访记录…</text>
+        </view>
+
+        <!-- 空态 -->
+        <view v-else-if="loaded && rows.length == 0" class="vh-state-block">
+          <text class="vh-state-title">{{ emptyTitle }}</text>
+          <text class="vh-state-desc">{{ emptyDesc }}</text>
+        </view>
+
+        <!-- 连续白底细线拜访清单 -->
+        <view v-if="rows.length > 0" class="vh-list">
+          <view v-for="(row, idx) in rows" :key="row.id" class="vh-row-wrap">
+            <view class="vh-row" hover-class="vh-row-pressed" aria-role="button" @click="openRecord(row)">
+              <view class="vh-row-top">
+                <text class="vh-store-name">{{ row.name }}</text>
+                <view class="vh-status-side">
+                  <visit-status-badge :status="row.state" :label="displayRowBadge(row)" />
+                  <work-image class="vh-chevron" src="/static/home/chevron-right.svg" mode="aspectFit" />
+                </view>
+              </view>
+
+              <text v-if="row.address.length > 0" class="vh-store-addr">{{ row.address }}</text>
+
+              <view class="vh-meta-row">
+                <text class="vh-time-text" :lines="1">{{ displayRowTime(row) }}</text>
+                <text v-if="shortDwellWarning(row)" class="vh-dwell-warn" :lines="1">停留不足1分钟</text>
+              </view>
+
+              <text v-if="displayRowReason(row).length > 0" :class="rowReasonClass(row)">{{ displayRowReason(row) }}</text>
+            </view>
+            <view v-if="idx < rows.length - 1" class="vh-divider" />
+          </view>
+        </view>
+
+        <!-- 续页失败或页间漂移：保留已加载内容，漂移提示刷新，普通错误允许重试 -->
+        <view v-if="loadMoreError.length > 0 && rows.length > 0" class="vh-more-error">
+          <text class="vh-more-error-text">{{ loadMoreError }}</text>
+          <view v-if="staleList" class="vh-more-retry-hit" hover-class="sw-pressed" aria-role="button" @click="reload">
+            <text class="vh-more-retry-text">{{ loading ? '刷新中' : '刷新' }}</text>
+          </view>
+          <view v-else class="vh-more-retry-hit" hover-class="sw-pressed" aria-role="button" @click="retryMore">
+            <text class="vh-more-retry-text">{{ loadingMore ? '加载中' : '重试' }}</text>
+          </view>
+        </view>
+
+        <text v-else-if="loadingMore" class="vh-loading-more">正在加载更多…</text>
+
+        <text v-else-if="loaded && rows.length > 0 && !hasMore && !staleList && error.length == 0 && loadMoreError.length == 0" class="vh-list-end">{{ endLabel }}</text>
       </view>
     </scroll-view>
   </view>
@@ -30,71 +297,965 @@
 import { hasPermission, requireSession } from '../../services/session.uts'
 import { crmMessage } from '../../services/crm.uts'
 import { visitToday, visitReadKey } from '../../services/visits.uts'
-import { workbenchPeriod, WorkbenchPeriod } from '../../services/workbench.uts'
-import { visitRefresh, VisitBoardRow, visitBoardLabel, parseVisitBoardRow, loadVisitBoard, openVisitBoardRow } from '../../services/visit-workbench.uts'
-const today = ref(visitToday()); const period = ref('today'); const month = ref(''); const selectedDay = ref(''); const selectedFrom = ref(''); const selectedTo = ref(''); const dateMenu = ref(false)
-const keyword = ref(''); const kind = ref('all'); const state = ref('ALL'); const rows = ref<VisitBoardRow[]>([])
-const visits = ref('—'); const effective = ref('—'); const first = ref('—'); const total = ref(0); const loading = ref(false); const loaded = ref(false); const error = ref('')
-let request = 0; let searchTimer = 0; let visible = false
+import {
+  workbenchHistoryStart,
+  workbenchHistoryMonth,
+  workbenchHistoryDay,
+  workbenchHistoryRange,
+  workbenchHistoryError,
+  workbenchHasPreviousMonth,
+  workbenchPeriod,
+  WorkbenchPeriod
+} from '../../services/workbench.uts'
+import {
+  visitRefresh,
+  VisitBoardRow,
+  visitBoardLabel,
+  parseVisitBoardRow,
+  loadVisitBoard,
+  openVisitBoardRow
+} from '../../services/visit-workbench.uts'
+
+const VALID_KINDS = ['all', 'effective', 'first']
+const READONLY_STATES = ['EFFECTIVE', 'VISITED', 'COMMUNICATED', 'CANCELLED', 'VOID']
+const DETAIL_RETURN_WINDOW_MS = 60 * 1000
+const filterCodes = [
+  'ALL',
+  'IN_PROGRESS',
+  'PENDING_SUBMIT',
+  'PENDING_REVIEW',
+  'PROCESSING',
+  'INSUFFICIENT',
+  'ERROR',
+  'APPEALED',
+  'VISITED',
+  'COMMUNICATED',
+  'EFFECTIVE',
+  'INVALID',
+  'VOID',
+  'CANCELLED'
+]
+const VALID_STATES = [
+  'ALL',
+  'IN_PROGRESS',
+  'PENDING_SUBMIT',
+  'PENDING_REVIEW',
+  'SUBMITTED',
+  'PROCESSING',
+  'INSUFFICIENT',
+  'ERROR',
+  'APPEALED',
+  'VISITED',
+  'COMMUNICATED',
+  'EFFECTIVE',
+  'INVALID',
+  'VOID',
+  'CANCELLED'
+]
+const filterLabels = filterCodes.map((code: string): string => code == 'ALL' ? '全部状态' : visitBoardLabel(code))
+
+function cleanText(value: string): string {
+  return value.trim()
+}
+function isValidCount(value: number | null): boolean {
+  return value != null && Number.isFinite(value!) && Math.floor(value!) == value! && value! >= 0
+}
+function hasDuplicateId(existing: VisitBoardRow[], incoming: VisitBoardRow[]): boolean {
+  const seen: string[] = []
+  for (const item of existing) seen.push(item.id)
+  for (const item of incoming) {
+    if (seen.includes(item.id)) return true
+    seen.push(item.id)
+  }
+  return false
+}
+function formatShortDate(date: string, yearText: string): string {
+  if (date.length < 10) return date
+  const year = date.substring(0, 4)
+  const monthText = parseInt(date.substring(5, 7)).toString()
+  const dayText = parseInt(date.substring(8, 10)).toString()
+  if (year != yearText) return year + '年' + monthText + '月' + dayText + '日'
+  return monthText + '月' + dayText + '日'
+}
+function formatRangeLabel(from: string, to: string, yearText: string): string {
+  if (from.length < 10 || to.length < 10) return '选择日期'
+  if (from == to) return formatShortDate(from, yearText)
+  const fromYear = from.substring(0, 4)
+  const toYear = to.substring(0, 4)
+  const fromEndDay = new Date(Date.UTC(parseInt(fromYear), parseInt(from.substring(5, 7)), 0)).getUTCDate().toString().padStart(2, '0')
+  if (from.substring(0, 7) == to.substring(0, 7) && from.substring(8, 10) == '01' && to.substring(8, 10) == fromEndDay) {
+    return fromYear + '年' + parseInt(from.substring(5, 7)).toString() + '月'
+  }
+  if (fromYear != yearText || toYear != yearText) {
+    return from.substring(0, 10) + ' 至 ' + to.substring(0, 10)
+  }
+  return parseInt(from.substring(5, 7)).toString() + '/' + parseInt(from.substring(8, 10)).toString() + '–' + parseInt(to.substring(5, 7)).toString() + '/' + parseInt(to.substring(8, 10)).toString()
+}
+function translateReasonCode(code: string): string {
+  const value = code.trim()
+  if (value.length == 0) return ''
+  if (value == 'PERMISSION_LOST') return '作业权限中断，拜访异常结束'
+  if (value == 'WORK_DAY_CUTOFF') return '作业日已截止，拜访未正常结束'
+  if (value == 'AUTO_CLOSED' || value == 'SYSTEM_CLOSED') return '系统自动结束，待核查'
+  if (value == 'DWELL_TOO_SHORT') return '停留时间不足'
+  if (value == 'RECORDING_TOO_SHORT') return '录音时长不足'
+  if (value == 'STOREFRONT_PHOTO_MISSING') return '现场照片不足'
+  if (value == 'VISIT_TIME_INVALID') return '到店或离店时间待核实'
+  if (value == 'SUBMISSION_AFTER_DEADLINE') return '已超过拜访提交期限'
+  if (value == 'RESULT_MISSING') return '拜访结果未提交'
+  if (value == 'NO_SPEECH_LIMIT_EXCEEDED') return '无人声占比超出规则上限'
+  if (value == 'RECORDING_UNVERIFIED') return '录音未通过技术校验'
+  if (value == 'AI_REVIEW_REQUIRED' || value == 'AI_LOW_CONFIDENCE') return '内容核验证据不足'
+  if (value == 'TRANSCRIPTION_ERROR') return '录音转写处理异常'
+  if (value == 'TRANSCRIPTION_MISSING') return '缺少可转写的录音'
+  if (value == 'CONTENT_UNAVAILABLE') return '暂未取得有效核验结果'
+  if (value == 'CONTACT_NOT_CONFIRMED') return '尚未确认与客户沟通'
+  if (value == 'OFFLINE_LOCATION_REVIEW') return '离线定位待核查'
+  if (value == 'AUTO_EVIDENCE_COMPLETE' || value == 'VOICE_ANALYSIS_PENDING' || value == 'RECORDING_PENDING' || value == 'AI_PENDING' || value == 'TRANSCRIPTION_PENDING') return ''
+  // 若后端直接给出中文直白说明则原样展示；未知英文枚举不直接裸露给销售
+  if (/^[A-Z0-9_]+$/.test(value)) return ''
+  return value
+}
+function translateReason(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length == 0) return ''
+  const parts: string[] = []
+  for (const seg of trimmed.split(',')) {
+    const text = translateReasonCode(seg)
+    if (text.length > 0 && !parts.includes(text)) parts.push(text)
+  }
+  return parts.join('；')
+}
+function isAbnormalState(statusCode: string): boolean {
+  return statusCode == 'PENDING_REVIEW' || statusCode == 'ERROR' || statusCode == 'CANCELLED' || statusCode == 'VOID'
+}
+function isReasonDisplayState(statusCode: string): boolean {
+  return statusCode == 'PENDING_REVIEW' || statusCode == 'INSUFFICIENT' || statusCode == 'ERROR' || statusCode == 'INVALID' || statusCode == 'VOID'
+}
+function isZeroDwellTime(rawTime: string): boolean {
+  return rawTime.includes('停留 0分钟') || rawTime.includes('停留0分钟')
+}
+function stripZeroDwell(rawTime: string): string {
+  const idx = rawTime.indexOf(' · 停留 0分钟')
+  if (idx >= 0) return rawTime.substring(0, idx)
+  const idx2 = rawTime.indexOf(' · 停留0分钟')
+  if (idx2 >= 0) return rawTime.substring(0, idx2)
+  return rawTime
+}
+function collapseIdenticalClock(span: string): string {
+  const dash = span.indexOf('–')
+  if (dash < 0) return span
+  const left = span.substring(0, dash).trim()
+  const right = span.substring(dash + 1).trim()
+  if (left.length >= 16 && right.length == 5 && left.substring(11, 16) == right) {
+    return left
+  }
+  if (left == right) return left
+  return span
+}
+function compactDatePrefix(text: string, yearText: string, singleDay: boolean, singleDate: string): string {
+  if (text.length < 16 || !/^\d{4}-\d{2}-\d{2} /.test(text)) return text
+  const year = text.substring(0, 4)
+  // 跨年日期或包含跨年结束点时完整保留年份
+  const dash = text.indexOf('–')
+  const tail = dash >= 0 ? text.substring(dash + 1) : ''
+  const tailCrossYear = /^\d{4}-\d{2}-\d{2}/.test(tail) && tail.substring(0, 4) != yearText
+  if (year != yearText || tailCrossYear) return text
+  if (singleDay && text.substring(0, 10) == singleDate && !/^\d{4}-\d{2}-\d{2}/.test(tail)) {
+    return text.substring(11)
+  }
+  const headShort = text.substring(5)
+  const nextDash = headShort.indexOf('–')
+  if (nextDash >= 0) {
+    const rest = headShort.substring(nextDash + 1)
+    const prefix = yearText + '-'
+    if (rest.startsWith(prefix)) {
+      return headShort.substring(0, nextDash + 1) + rest.substring(prefix.length)
+    }
+  }
+  return headShort
+}
+
+const today = ref(visitToday())
+const period = ref('today')
+const month = ref('')
+const selectedDay = ref('')
+const selectedFrom = ref('')
+const selectedTo = ref('')
+const dateMenu = ref(false)
+const dateHint = ref('')
+const filterOpen = ref(false)
+const keyword = ref('')
+const loadedKeyword = ref('')
+const kind = ref('all')
+const state = ref('ALL')
+
+const invalidDate = ref(false)
+const invalidKind = ref(false)
+const invalidState = ref(false)
+
+const rows = ref<VisitBoardRow[]>([])
+const visits = ref('—')
+const effective = ref('—')
+const first = ref('—')
+const total = ref(0)
+const loading = ref(false)
+const loadingMore = ref(false)
+const loaded = ref(false)
+const staleList = ref(false)
+const error = ref('')
+const loadMoreError = ref('')
+
+let request = 0
+let searchTimer = 0
+let hintTimer = 0
+let visible = false
+let lastOwner = ''
+let lastRefreshRevision = visitRefresh.revision
+let loadedDay = ''
+let nextPage = 1
+let lastScrollMoreAt = 0
+let pendingDetailState = ''
+let leftForDetailAt = 0
+let leftDetailReadonly = false
+
+const currentYear = computed((): string => today.value.length >= 4 ? today.value.substring(0, 4) : '')
+const hasPreviousMonth = computed((): boolean => workbenchHasPreviousMonth(today.value))
+const hasReadPermission = computed((): boolean => hasPermission('sales:visit:own:read') && hasPermission('crm:store:history-read'))
+const invalidRoute = computed((): boolean => invalidDate.value || invalidKind.value || invalidState.value)
+
 const range = computed((): WorkbenchPeriod => {
-  if (period.value == 'day') return { from: selectedDay.value, to: selectedDay.value, label: '日期', dateLabel: selectedDay.value.substring(5).replace('-', '月') + '日' } as WorkbenchPeriod
-  if (period.value == 'range') return { from: selectedFrom.value, to: selectedTo.value, label: '所选期间', dateLabel: selectedFrom.value == selectedTo.value ? selectedFrom.value.substring(5).replace('-', '月') + '日' : selectedFrom.value.substring(0,7) } as WorkbenchPeriod
+  if (period.value == 'day') {
+    return {
+      from: selectedDay.value,
+      to: selectedDay.value,
+      label: '单日',
+      dateLabel: formatShortDate(selectedDay.value, currentYear.value)
+    } as WorkbenchPeriod
+  }
+  if (period.value == 'range') {
+    return {
+      from: selectedFrom.value,
+      to: selectedTo.value,
+      label: '所选期间',
+      dateLabel: formatRangeLabel(selectedFrom.value, selectedTo.value, currentYear.value)
+    } as WorkbenchPeriod
+  }
   return workbenchPeriod(period.value, today.value, month.value)
 })
-const filterLabel = computed((): string => kind.value == 'first' ? '新增拜访' : kind.value == 'effective' ? '有效拜访' : state.value == 'ALL' ? '全部状态' : visitBoardLabel(state.value))
-const totalLabel = computed((): string => loaded.value ? total.value.toString() + (kind.value == 'first' ? '家' : '次') : '—')
-async function load(append: boolean = false, quiet: boolean = false): Promise<void> {
-  if (!requireSession() || (append && loading.value)) return
-  const version = ++request; const owner = visitReadKey(); loading.value = true; error.value = ''
-  if (!append && !quiet) { loaded.value = false; rows.value = []; total.value = 0; visits.value = '—'; effective.value = '—'; first.value = '—' }
-  try {
-    if (!hasPermission('sales:visit:own:read') || !hasPermission('crm:store:history-read')) throw new Error('当前账号没有拜访记录权限')
-    const data = await loadVisitBoard(range.value.from, range.value.to, kind.value, state.value, keyword.value, append ? Math.floor(rows.value.length / 20) + 1 : 1)
-    if (version != request || owner != visitReadKey()) return
-    const items = data.getArray<UTSJSONObject>('items'); const count = data.getNumber('total'); const summary = data.getJSON('summary')
-    if (items == null || count == null || summary == null) throw new Error('拜访数据格式异常')
-    const allCount = summary!.getNumber('totalVisitCount'); const effectiveCount = summary!.getNumber('effectiveVisitCount'); const firstCount = summary!.getNumber('firstVisitCount')
-    if (allCount == null || effectiveCount == null || firstCount == null) throw new Error('拜访统计格式异常')
-    const next = items!.map((row: UTSJSONObject): VisitBoardRow => { const item = parseVisitBoardRow(row); if (item.time.length >= 16) item.time = item.time.substring(range.value.from == range.value.to ? 11 : 5); return item })
-    rows.value = append ? rows.value.concat(next) : next; total.value = count!
-    visits.value = allCount!.toString(); effective.value = effectiveCount!.toString(); first.value = firstCount!.toString(); loaded.value = true
-  } catch (e) { if (version == request && owner == visitReadKey()) error.value = crmMessage(e) }
-  finally { if (version == request) loading.value = false }
-}
-function reload(): void { load(false) }
-function more(): void { if (loaded.value && rows.value.length < total.value) load(true) }
-function selectPeriod(value: string): void { period.value = value; dateMenu.value = false; reload() }
-function chooseMonth(e: UniPickerChangeEvent): void { month.value = e.detail.value as string; selectPeriod('custom') }
-function chooseDay(e: UniPickerChangeEvent): void { selectedDay.value = e.detail.value as string; selectPeriod('day') }
-function metric(value: string): void { kind.value = value; state.value = 'ALL'; reload() }
-const filterOpen = ref(false)
-const filterLabels = ['全部状态','进行中','待提交','核验中','证据不足','处理异常','申诉中','拜访','沟通','有效','未通过','已撤销','已取消']
-const filterCodes = ['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','VISITED','COMMUNICATED','EFFECTIVE','INVALID','VOID','CANCELLED']
-function selectFilter(index: number): void { filterOpen.value = false; state.value = filterCodes[index]; kind.value = 'all'; reload() }
-function search(): void { clearTimeout(searchTimer); reload() }
-function searchChanged(): void { clearTimeout(searchTimer); searchTimer = setTimeout(() => { reload() }, 350) }
-function openRecord(row: VisitBoardRow): void { openVisitBoardRow(row) }
-onLoad((query) => {
-  const from = query['from'] ?? ''; const to = query['to'] ?? ''; const selectedKind = query['kind'] ?? ''; const selectedState = query['status'] ?? ''
-  if (/^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && from <= to) {
-    selectedFrom.value = from; selectedTo.value = to; period.value = 'range'
-    const currentMonth = workbenchPeriod('month', today.value, ''); const previousMonth = workbenchPeriod('lastMonth', today.value, '')
-    if (from == today.value && to == today.value) period.value = 'today'
-    else if (from == currentMonth.from && to == currentMonth.to) period.value = 'month'
-    else if (from == previousMonth.from && to == previousMonth.to) period.value = 'lastMonth'
-  }
-  if (['all','effective','first'].includes(selectedKind)) kind.value = selectedKind
-  if (['ALL','IN_PROGRESS','PENDING_SUBMIT','PROCESSING','INSUFFICIENT','ERROR','APPEALED','VISITED','COMMUNICATED','EFFECTIVE','INVALID','VOID','CANCELLED'].includes(selectedState)) state.value = selectedState
+const displayDateLabel = computed((): string => {
+  if (invalidDate.value) return '重选日期'
+  return range.value.dateLabel
 })
-onShow(() => { visible = true; today.value = visitToday(); reload() })
-onHide(() => { visible = false; clearTimeout(searchTimer) })
-onUnload(() => { request++; clearTimeout(searchTimer) })
-watch((): string => visitReadKey(), () => { request++; loaded.value = false; total.value = 0; loading.value = false; rows.value = []; visits.value = '—'; effective.value = '—'; first.value = '—'; error.value = ''; if (visible) reload() })
-watch((): number => visitRefresh.revision, (_revision: number) => { if (visible) load(false, true) })
+const isCustomDate = computed((): boolean => period.value == 'year' || period.value == 'custom' || period.value == 'day' || period.value == 'range')
+const monthPickerValue = computed((): string => {
+  if (!invalidDate.value && (period.value == 'custom' || period.value == 'lastMonth') && workbenchHistoryDay(range.value.from, today.value)) {
+    return range.value.from
+  }
+  return today.value
+})
+const dayPickerValue = computed((): string => {
+  if (!invalidDate.value && period.value == 'day' && workbenchHistoryDay(selectedDay.value, today.value)) {
+    return selectedDay.value
+  }
+  if (!invalidDate.value && workbenchHistoryDay(range.value.from, today.value)) {
+    return range.value.from
+  }
+  return today.value
+})
+const statusButtonLabel = computed((): string => {
+  if (invalidState.value) return '重选状态'
+  if (state.value == 'ALL') return '全部状态'
+  const label = visitBoardLabel(state.value)
+  if (label.includes(' · ')) return label.split(' · ')[0]
+  return label
+})
+const hasActiveFilter = computed((): boolean => state.value != 'ALL' || keyword.value.trim().length > 0 || invalidState.value)
+const blockedMessage = computed((): string => {
+  if (!hasReadPermission.value) return '当前账号没有拜访记录查看权限，请联系管理员确认角色配置'
+  if (invalidDate.value) return workbenchHistoryError + '，可在上方重新选择日期'
+  if (invalidKind.value) return '拜访分类参数无效，请在上方重新选择拜访统计项'
+  if (invalidState.value) return '拜访状态参数无效，请在上方重新选择状态筛选'
+  return ''
+})
+const totalUnit = computed((): string => kind.value == 'first' ? '家' : kind.value == 'effective' ? '次' : '条')
+const summaryLine = computed((): string => {
+  if (blockedMessage.value.length > 0) return '—'
+  if (staleList.value) return '列表已变化，请刷新'
+  if (!loaded.value) return loading.value ? '正在加载…' : '—'
+  if (kind.value == 'all' && state.value == 'ALL' && loadedKeyword.value.length == 0) {
+    const activeVisits = parseInt(visits.value)
+    if (Number.isFinite(activeVisits) && activeVisits >= 0 && total.value > activeVisits) {
+      const cancelled = total.value - activeVisits
+      return '共 ' + total.value.toString() + ' 条记录 · 含 ' + cancelled.toString() + ' 条取消'
+    }
+    return '共 ' + total.value.toString() + ' 条记录'
+  }
+  if (state.value != 'ALL') return visitBoardLabel(state.value) + ' · 共 ' + total.value.toString() + ' 条'
+  if (kind.value == 'first') return '新增门店 · 共 ' + total.value.toString() + ' 家'
+  if (kind.value == 'effective') return '有效拜访 · 共 ' + total.value.toString() + ' 次'
+  return '共 ' + total.value.toString() + ' 条记录'
+})
+const hasMore = computed((): boolean => loaded.value && !staleList.value && rows.value.length < total.value)
+const endLabel = computed((): string => '已展示全部 ' + rows.value.length.toString() + ' ' + totalUnit.value)
+const emptyTitle = computed((): string => {
+  if (keyword.value.trim().length > 0) return '未找到匹配门店的拜访记录'
+  if (state.value != 'ALL') return '当前期间暂无「' + visitBoardLabel(state.value) + '」记录'
+  if (kind.value == 'effective') return '当前期间暂无有效拜访'
+  if (kind.value == 'first') return '当前期间暂无新增首访门店'
+  return '当前期间暂无拜访记录'
+})
+const emptyDesc = computed((): string => {
+  if (keyword.value.trim().length > 0 || state.value != 'ALL') return '可清除关键词或切换其他状态与日期范围'
+  return '可切换上方日期或统计维度查看历史记录'
+})
+
+function isMetricSelected(target: string): boolean {
+  return !invalidKind.value && state.value == 'ALL' && kind.value == target
+}
+function statNumClass(value: string, active: boolean): string {
+  if (value == '—' || value == '0') return active ? 'vh-stat-num vh-stat-num-active' : 'vh-stat-num vh-stat-num-zero'
+  return active ? 'vh-stat-num vh-stat-num-active' : 'vh-stat-num'
+}
+function showDateHint(message: string): void {
+  clearTimeout(hintTimer)
+  dateHint.value = message
+  hintTimer = setTimeout(() => { dateHint.value = '' }, 2800)
+}
+function displayRowBadge(row: VisitBoardRow): string {
+  if (row.state == 'PENDING_REVIEW') return '待核查'
+  return row.label
+}
+function displayRowTime(row: VisitBoardRow): string {
+  const raw = row.time.trim()
+  if (raw.length == 0) return '时间待确认'
+  const zeroDwell = isZeroDwellTime(raw)
+  let base = zeroDwell ? stripZeroDwell(raw) : raw
+  if (zeroDwell || isAbnormalState(row.state)) {
+    base = collapseIdenticalClock(base)
+  }
+  const singleDay = !invalidDate.value && range.value.from == range.value.to
+  return compactDatePrefix(base, currentYear.value, singleDay, range.value.from)
+}
+function shortDwellWarning(row: VisitBoardRow): boolean {
+  if (!isZeroDwellTime(row.time)) return false
+  if (isAbnormalState(row.state)) return false
+  if (row.reason.includes('DWELL_TOO_SHORT')) return false
+  return true
+}
+function displayRowReason(row: VisitBoardRow): string {
+  const text = translateReason(row.reason)
+  if (row.state == 'PENDING_REVIEW') {
+    return text.length > 0 ? text : '拜访异常结束，待核查详情'
+  }
+  if (isReasonDisplayState(row.state)) {
+    return text
+  }
+  return ''
+}
+function rowReasonClass(row: VisitBoardRow): string {
+  if (row.state == 'PENDING_REVIEW' || row.state == 'ERROR' || row.state == 'INVALID' || row.state == 'VOID') {
+    return 'vh-reason-text vh-reason-danger'
+  }
+  return 'vh-reason-text'
+}
+
+function resetData(): void {
+  request++
+  rows.value = [] as VisitBoardRow[]
+  total.value = 0
+  visits.value = '—'
+  effective.value = '—'
+  first.value = '—'
+  loadedKeyword.value = ''
+  loading.value = false
+  loadingMore.value = false
+  loaded.value = false
+  staleList.value = false
+  error.value = ''
+  loadMoreError.value = ''
+  nextPage = 1
+  lastScrollMoreAt = 0
+}
+function clearAccountState(): void {
+  clearTimeout(searchTimer)
+  searchTimer = 0
+  clearTimeout(hintTimer)
+  hintTimer = 0
+  dateMenu.value = false
+  filterOpen.value = false
+  dateHint.value = ''
+  keyword.value = ''
+  pendingDetailState = ''
+  leftForDetailAt = 0
+  leftDetailReadonly = false
+  resetData()
+}
+function markStale(): void {
+  staleList.value = true
+  loadMoreError.value = '列表已变化，请刷新'
+}
+
+async function load(append: boolean = false, quiet: boolean = false): Promise<void> {
+  if (!append) {
+    clearTimeout(searchTimer)
+    searchTimer = 0
+  }
+  if (!requireSession()) {
+    visible = false
+    clearAccountState()
+    return
+  }
+  if (invalidRoute.value) {
+    resetData()
+    return
+  }
+  if (!hasReadPermission.value) {
+    clearAccountState()
+    error.value = '当前账号没有拜访记录权限'
+    return
+  }
+  const reqFrom = range.value.from
+  const reqTo = range.value.to
+  if (!workbenchHistoryRange(reqFrom, reqTo, today.value)) {
+    invalidDate.value = true
+    resetData()
+    return
+  }
+  if (append && (!visible || loading.value || loadingMore.value || !loaded.value || staleList.value || rows.value.length >= total.value)) return
+
+  const version = ++request
+  const owner = visitReadKey()
+  const reqKind = kind.value
+  const reqState = state.value
+  const reqKeyword = keyword.value
+  const page = append ? nextPage : 1
+  const sameContext = (): boolean => version == request && owner == visitReadKey()
+    && reqFrom == range.value.from && reqTo == range.value.to
+    && reqKind == kind.value && reqState == state.value && reqKeyword == keyword.value
+
+  if (append) {
+    loadingMore.value = true
+    loadMoreError.value = ''
+    staleList.value = false
+  } else {
+    loading.value = true
+    loadingMore.value = false
+    error.value = ''
+    loadMoreError.value = ''
+    staleList.value = false
+    nextPage = 1
+    lastScrollMoreAt = 0
+    if (!quiet) {
+      loaded.value = false
+      rows.value = [] as VisitBoardRow[]
+      total.value = 0
+      visits.value = '—'
+      effective.value = '—'
+      first.value = '—'
+    }
+  }
+
+  try {
+    const data = await loadVisitBoard(reqFrom, reqTo, reqKind, reqState, reqKeyword, page)
+    if (!sameContext()) return
+    const items = data.getArray<UTSJSONObject>('items')
+    const count = data.getNumber('total')
+    const summary = data.getJSON('summary')
+    if (items == null || !isValidCount(count) || summary == null) throw new Error('拜访数据格式异常')
+    const allCount = summary!.getNumber('totalVisitCount')
+    const effectiveCount = summary!.getNumber('effectiveVisitCount')
+    const firstCount = summary!.getNumber('firstVisitCount')
+    if (!isValidCount(allCount) || !isValidCount(effectiveCount) || !isValidCount(firstCount) || effectiveCount! > allCount! || firstCount! > allCount!) {
+      throw new Error('拜访统计格式异常')
+    }
+    const next: VisitBoardRow[] = items!.map((rawRow: UTSJSONObject): VisitBoardRow => {
+      const parsed = parseVisitBoardRow(rawRow)
+      if (parsed.reason.length == 0) {
+        const endReason = (rawRow.getString('endReason') ?? '').trim()
+        if (endReason.length > 0) parsed.reason = endReason
+      }
+      return parsed
+    })
+
+    if (append) {
+      if (count! != total.value || hasDuplicateId(rows.value, next)) {
+        markStale()
+        return
+      }
+      const merged = rows.value.concat(next)
+      const isLastPage = next.length < 20
+      if (merged.length > total.value || (isLastPage && merged.length != total.value)) {
+        markStale()
+        return
+      }
+      rows.value = merged
+      nextPage = page + 1
+      visits.value = allCount!.toString()
+      effective.value = effectiveCount!.toString()
+      first.value = firstCount!.toString()
+    } else {
+      const unique: VisitBoardRow[] = []
+      const seen: string[] = []
+      for (const item of next) {
+        if (!seen.includes(item.id)) { seen.push(item.id); unique.push(item) }
+      }
+      const isLastPage = unique.length < 20
+      if (unique.length != next.length || unique.length > count! || (isLastPage && unique.length != count!)) {
+        throw new Error('拜访数据格式异常')
+      }
+      rows.value = unique
+      total.value = count!
+      nextPage = 2
+      visits.value = allCount!.toString()
+      effective.value = effectiveCount!.toString()
+      first.value = firstCount!.toString()
+      loadedKeyword.value = reqKeyword.trim()
+      loaded.value = true
+      loadedDay = today.value
+      lastRefreshRevision = visitRefresh.revision
+    }
+  } catch (e) {
+    if (!sameContext()) return
+    const msg = e == null ? '拜访记录加载失败，请重试' : crmMessage(e!)
+    if (append) {
+      loadMoreError.value = msg.length > 0 ? msg : '加载更多失败，请重试'
+    } else {
+      if (!quiet) {
+        loaded.value = false
+        rows.value = [] as VisitBoardRow[]
+        total.value = 0
+        visits.value = '—'
+        effective.value = '—'
+        first.value = '—'
+      }
+      error.value = msg.length > 0 ? msg : '拜访记录加载失败，请重试'
+    }
+  } finally {
+    if (version == request) {
+      if (append) loadingMore.value = false
+      else loading.value = false
+    }
+  }
+}
+
+function reload(): void {
+  load(false)
+}
+function more(): void {
+  if (!visible || !hasMore.value || loading.value || loadingMore.value || error.value.length > 0 || loadMoreError.value.length > 0) return
+  load(true)
+}
+function retryMore(): void {
+  if (!visible || !hasMore.value || loading.value || loadingMore.value) return
+  loadMoreError.value = ''
+  lastScrollMoreAt = Date.now()
+  load(true)
+}
+function onScrollToLower(): void {
+  if (!visible || !hasMore.value || loading.value || loadingMore.value || error.value.length > 0 || loadMoreError.value.length > 0) return
+  const now = Date.now()
+  if (now - lastScrollMoreAt < 250) return
+  lastScrollMoreAt = now
+  more()
+}
+
+function toggleDateMenu(): void {
+  filterOpen.value = false
+  dateMenu.value = !dateMenu.value
+}
+function toggleFilter(): void {
+  dateMenu.value = false
+  filterOpen.value = !filterOpen.value
+}
+function selectPeriod(value: string): void {
+  clearTimeout(searchTimer)
+  searchTimer = 0
+  dateMenu.value = false
+  dateHint.value = ''
+  if (value == 'lastMonth' && !hasPreviousMonth.value) {
+    showDateHint('暂无2026年1月之前的记录')
+    return
+  }
+  if (!['today', 'month', 'lastMonth', 'year', 'custom', 'day'].includes(value)) return
+  invalidDate.value = false
+  period.value = value
+  reload()
+}
+function chooseMonth(e: UniPickerChangeEvent): void {
+  const raw = typeof e.detail.value == 'string' ? (e.detail.value as string) : ''
+  const selected = workbenchHistoryMonth(raw, today.value)
+  if (selected.length == 0) {
+    showDateHint('请选择2026年1月至本月')
+    return
+  }
+  clearTimeout(searchTimer)
+  searchTimer = 0
+  dateMenu.value = false
+  dateHint.value = ''
+  if (!invalidDate.value && period.value == 'custom' && month.value == selected && loaded.value && error.value.length == 0 && !staleList.value) return
+  invalidDate.value = false
+  month.value = selected
+  period.value = 'custom'
+  reload()
+}
+function chooseDay(e: UniPickerChangeEvent): void {
+  const raw = typeof e.detail.value == 'string' ? (e.detail.value as string).trim() : ''
+  if (!workbenchHistoryDay(raw, today.value)) {
+    showDateHint(workbenchHistoryError)
+    return
+  }
+  clearTimeout(searchTimer)
+  searchTimer = 0
+  dateMenu.value = false
+  dateHint.value = ''
+  if (!invalidDate.value && period.value == 'day' && selectedDay.value == raw && loaded.value && error.value.length == 0 && !staleList.value) return
+  invalidDate.value = false
+  selectedDay.value = raw
+  period.value = 'day'
+  reload()
+}
+function metric(value: string): void {
+  if (!VALID_KINDS.includes(value)) return
+  clearTimeout(searchTimer)
+  searchTimer = 0
+  filterOpen.value = false
+  dateMenu.value = false
+  invalidKind.value = false
+  invalidState.value = false
+  kind.value = value
+  state.value = 'ALL'
+  reload()
+}
+function selectFilter(index: number): void {
+  if (index < 0 || index >= filterCodes.length) return
+  clearTimeout(searchTimer)
+  searchTimer = 0
+  filterOpen.value = false
+  invalidState.value = false
+  invalidKind.value = false
+  state.value = filterCodes[index]
+  kind.value = 'all'
+  reload()
+}
+function search(): void {
+  clearTimeout(searchTimer)
+  searchTimer = 0
+  reload()
+}
+function searchChanged(): void {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    searchTimer = 0
+    if (visible && !invalidRoute.value && hasReadPermission.value) reload()
+  }, 350)
+}
+function clearKeyword(): void {
+  clearTimeout(searchTimer)
+  searchTimer = 0
+  if (keyword.value.length == 0) return
+  keyword.value = ''
+  reload()
+}
+function resetFilters(): void {
+  clearTimeout(searchTimer)
+  searchTimer = 0
+  filterOpen.value = false
+  invalidState.value = false
+  state.value = 'ALL'
+  keyword.value = ''
+  reload()
+}
+function resetToDefault(): void {
+  clearTimeout(searchTimer)
+  searchTimer = 0
+  dateMenu.value = false
+  filterOpen.value = false
+  dateHint.value = ''
+  invalidDate.value = false
+  invalidKind.value = false
+  invalidState.value = false
+  period.value = 'today'
+  kind.value = 'all'
+  state.value = 'ALL'
+  keyword.value = ''
+  reload()
+}
+function openRecord(row: VisitBoardRow): void {
+  if (!visible || !requireSession() || !hasReadPermission.value) return
+  const current = rows.value.find((item: VisitBoardRow): boolean => item.id == row.id && item.captureId == row.captureId)
+  if (current == null) return
+  pendingDetailState = current!.state
+  openVisitBoardRow(current!)
+}
+
+onLoad((query) => {
+  today.value = visitToday()
+  const rawFrom = cleanText(query['from'] ?? '')
+  const rawTo = cleanText(query['to'] ?? '')
+  const selectedKind = cleanText(query['kind'] ?? '')
+  const selectedState = cleanText(query['status'] ?? '')
+
+  if (rawFrom.length > 0 || rawTo.length > 0) {
+    if (workbenchHistoryRange(rawFrom, rawTo, today.value)) {
+      invalidDate.value = false
+      selectedFrom.value = rawFrom
+      selectedTo.value = rawTo
+      period.value = 'range'
+      const currentMonth = workbenchPeriod('month', today.value, '')
+      const previousMonth = workbenchPeriod('lastMonth', today.value, '')
+      const currentYearRange = workbenchPeriod('year', today.value, '')
+      if (rawFrom == today.value && rawTo == today.value) period.value = 'today'
+      else if (rawFrom == currentMonth.from && rawTo == currentMonth.to) period.value = 'month'
+      else if (hasPreviousMonth.value && rawFrom == previousMonth.from && rawTo == previousMonth.to) period.value = 'lastMonth'
+      else if (rawFrom == currentYearRange.from && rawTo == currentYearRange.to) period.value = 'year'
+      else if (rawFrom == rawTo) { selectedDay.value = rawFrom; period.value = 'day' }
+    } else {
+      invalidDate.value = true
+      selectedFrom.value = rawFrom
+      selectedTo.value = rawTo
+      period.value = 'range'
+    }
+  }
+
+  if (selectedKind.length > 0) {
+    if (VALID_KINDS.includes(selectedKind)) {
+      kind.value = selectedKind
+      invalidKind.value = false
+    } else {
+      invalidKind.value = true
+    }
+  }
+
+  if (selectedState.length > 0) {
+    if (VALID_STATES.includes(selectedState)) {
+      state.value = selectedState
+      invalidState.value = false
+    } else {
+      invalidState.value = true
+    }
+  }
+})
+onShow(() => {
+  visible = true
+  const currentDay = visitToday()
+  const dayChanged = loadedDay.length > 0 && loadedDay != currentDay
+  today.value = currentDay
+  const returnAt = leftForDetailAt
+  const returnReadonly = leftDetailReadonly
+  leftForDetailAt = 0
+  leftDetailReadonly = false
+  pendingDetailState = ''
+  if (!requireSession()) {
+    visible = false
+    lastOwner = ''
+    clearAccountState()
+    return
+  }
+  const currentOwner = visitReadKey()
+  const ownerChanged = lastOwner.length > 0 && lastOwner != currentOwner
+  lastOwner = currentOwner
+  if (ownerChanged || !hasReadPermission.value) {
+    clearAccountState()
+    if (!invalidRoute.value && hasReadPermission.value) reload()
+    return
+  }
+  if (invalidRoute.value) return
+  if (visitRefresh.revision != lastRefreshRevision) {
+    lastRefreshRevision = visitRefresh.revision
+    load(false, loaded.value && error.value.length == 0 && !staleList.value)
+    return
+  }
+  if (dayChanged && (period.value == 'today' || period.value == 'month' || period.value == 'lastMonth' || period.value == 'year')) {
+    reload()
+    return
+  }
+  if (!loaded.value || error.value.length > 0 || staleList.value) {
+    reload()
+    return
+  }
+  // 从只读历史拜访详情短时返回且无数据变化时，保留当前筛选、已翻页内容与滚动位置；其余返回静默刷新最新状态
+  const elapsed = returnAt > 0 ? Date.now() - returnAt : -1
+  if (returnAt > 0 && returnReadonly && elapsed >= 0 && elapsed <= DETAIL_RETURN_WINDOW_MS) {
+    return
+  }
+  load(false, true)
+})
+onHide(() => {
+  visible = false
+  if (pendingDetailState.length > 0 && loaded.value && error.value.length == 0 && !staleList.value) {
+    leftForDetailAt = Date.now()
+    leftDetailReadonly = READONLY_STATES.includes(pendingDetailState)
+  } else {
+    leftForDetailAt = 0
+    leftDetailReadonly = false
+  }
+  pendingDetailState = ''
+  request++
+  loading.value = false
+  loadingMore.value = false
+  clearTimeout(searchTimer)
+  clearTimeout(hintTimer)
+})
+onUnload(() => {
+  visible = false
+  pendingDetailState = ''
+  leftForDetailAt = 0
+  leftDetailReadonly = false
+  request++
+  loading.value = false
+  loadingMore.value = false
+  clearTimeout(searchTimer)
+  clearTimeout(hintTimer)
+})
+watch((): string => visitReadKey(), (nextOwner: string) => {
+  lastOwner = nextOwner
+  clearAccountState()
+  if (visible && nextOwner.length > 0 && !invalidRoute.value && hasReadPermission.value) reload()
+})
+watch((): number => visitRefresh.revision, (rev: number) => {
+  if (visible && !invalidRoute.value && hasReadPermission.value) {
+    lastRefreshRevision = rev
+    load(false, loaded.value && error.value.length == 0 && !staleList.value)
+  }
+})
 </script>
 <style>
 @import "../../styles/workbench-ui.css";
-@import "../../styles/visits.css";
-.v-history-page { flex: 1; background-color: #f4f5f7; }
-.v-record-status { margin-left: 8px; }
+.vh-root { flex: 1; background-color: var(--sw-bg); }
+.vh-scroll { flex: 1; }
+
+/* 顶部固定紧凑区 */
+.vh-header { background-color: var(--sw-canvas); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eceef1; padding: 9px 14px 7px; flex-shrink: 0; }
+
+/* 第 1 行：日期分段与选择 */
+.vh-period-row { flex-direction: row; align-items: center; justify-content: space-between; }
+.vh-period-tabs { flex-direction: row; padding: 2px; border-radius: 9px; background-color: #ebeff3; flex-shrink: 0; }
+.vh-period-tab { height: 28px; padding: 0 11px; border-radius: 7px; justify-content: center; align-items: center; }
+.vh-period-tab-active { background-color: var(--sw-canvas); }
+.vh-period-tab-disabled { opacity: 0.45; }
+.vh-period-text { color: #5c6570; font-size: 13px; line-height: 18px; font-weight: 500; }
+.vh-period-text-active { color: var(--sw-ink); font-weight: bold; }
+.vh-period-text-disabled { color: var(--sw-placeholder); }
+
+.vh-date-trigger { flex-direction: row; align-items: center; height: 32px; padding: 0 9px; margin-left: 8px; border-radius: 9px; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #e6e9ee; flex-shrink: 1; min-width: 0; }
+.vh-date-trigger-active { background-color: var(--sw-accent-soft); border-color: var(--sw-accent-border); }
+.vh-date-label { color: var(--sw-ink-secondary); font-size: 12px; line-height: 17px; font-weight: 500; lines: 1; text-overflow: ellipsis; flex-shrink: 1; min-width: 0; }
+.vh-date-label-active { color: var(--sw-accent); font-weight: 600; }
+.vh-date-chevron { width: 11px; height: 11px; margin-left: 4px; opacity: 0.55; flex-shrink: 0; }
+
+.vh-date-menu { flex-direction: row; align-items: center; margin-top: 7px; padding: 3px; border-radius: 10px; background-color: #f6f7f9; border-width: 1px; border-style: solid; border-color: #eaedf0; }
+.vh-date-menu-sep { width: 1px; height: 18px; background-color: #e4e7ec; }
+.vh-date-picker { flex: 1; min-width: 0; }
+.vh-date-opt { flex: 1; min-width: 0; min-height: 36px; border-radius: 8px; justify-content: center; align-items: center; padding: 0 6px; }
+.vh-date-opt-active { background-color: var(--sw-accent-soft); }
+.vh-date-opt-text { color: var(--sw-ink); font-size: 13px; line-height: 18px; font-weight: 500; lines: 1; }
+.vh-date-opt-text-active { color: var(--sw-accent); font-weight: 600; }
+.vh-date-hint { color: var(--sw-warning); font-size: 12px; line-height: 17px; margin-top: 5px; }
+
+/* 第 2 行：拜访 / 有效 / 新增 三项可点统计 */
+.vh-stats-grid { flex-direction: row; align-items: stretch; margin-top: 8px; padding-top: 7px; border-top-width: 1px; border-top-style: solid; border-top-color: #f2f4f7; }
+.vh-stat-cell { flex: 1; min-width: 0; min-height: 46px; padding: 5px 8px; border-radius: 9px; justify-content: center; }
+.vh-stat-cell-active { background-color: var(--sw-accent-soft); }
+.vh-stat-sep { width: 1px; margin-top: 8px; margin-bottom: 8px; background-color: #f0f2f5; }
+.vh-stat-label { color: var(--sw-muted); font-size: 12px; line-height: 16px; font-weight: 500; }
+.vh-stat-label-active { color: var(--sw-accent); font-weight: 600; }
+.vh-stat-val-row { flex-direction: row; align-items: center; margin-top: 2px; }
+.vh-stat-num { color: var(--sw-ink); font-size: 18px; line-height: 22px; font-weight: bold; lines: 1; }
+.vh-stat-num-zero { color: var(--sw-placeholder); font-weight: 500; }
+.vh-stat-num-active { color: var(--sw-accent); font-weight: bold; }
+.vh-stat-unit { color: var(--sw-placeholder); font-size: 11px; line-height: 16px; margin-left: 2px; flex-shrink: 0; }
+.vh-stat-unit-active { color: var(--sw-accent); }
+
+/* 第 3 行：搜索 + 唯一状态筛选入口 */
+.vh-search-row { flex-direction: row; align-items: center; margin-top: 8px; }
+.vh-search-box { flex: 1; min-width: 0; flex-direction: row; align-items: center; height: 34px; padding-left: 9px; padding-right: 4px; border-radius: 9px; background-color: #f3f4f6; }
+.vh-search-icon { width: 14px; height: 14px; margin-right: 6px; opacity: 0.55; flex-shrink: 0; }
+.vh-search-input { flex: 1; min-width: 0; height: 32px; color: var(--sw-ink); font-size: 13px; }
+.vh-search-placeholder { color: var(--sw-placeholder); }
+.vh-clear-hit { height: 28px; padding: 0 7px; justify-content: center; align-items: center; flex-shrink: 0; }
+.vh-clear-text { color: var(--sw-muted); font-size: 12px; line-height: 16px; }
+
+.vh-status-trigger { flex-direction: row; align-items: center; height: 34px; padding: 0 10px; margin-left: 8px; border-radius: 9px; background-color: #f3f4f6; border-width: 1px; border-style: solid; border-color: #e6e9ee; flex-shrink: 0; }
+.vh-status-trigger-active { background-color: var(--sw-accent-soft); border-color: var(--sw-accent-border); }
+.vh-status-trigger-text { color: var(--sw-ink-secondary); font-size: 12px; line-height: 17px; font-weight: 500; lines: 1; }
+.vh-status-trigger-text-active { color: var(--sw-accent); font-weight: 600; }
+
+/* 状态展开多列轻标签面板 */
+.vh-status-panel { flex-direction: row; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top-width: 1px; border-top-style: solid; border-top-color: #f2f4f7; }
+.vh-status-chip { min-height: 30px; padding: 4px 9px; margin-right: 6px; margin-bottom: 6px; border-radius: 8px; background-color: #f4f5f7; border-width: 1px; border-style: solid; border-color: #eaedf0; justify-content: center; align-items: center; }
+.vh-status-chip-active { background-color: var(--sw-accent-soft); border-color: var(--sw-accent-border); }
+.vh-status-chip-text { color: var(--sw-ink-secondary); font-size: 12px; line-height: 16px; font-weight: 500; }
+.vh-status-chip-text-active { color: var(--sw-accent); font-weight: 600; }
+
+/* 结果摘要轻行 */
+.vh-summary-bar { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 6px; min-height: 22px; }
+.vh-summary-text { flex: 1; min-width: 0; color: var(--sw-placeholder); font-size: 12px; line-height: 17px; margin-right: 8px; lines: 1; text-overflow: ellipsis; }
+.vh-summary-stale { color: var(--sw-warning); font-weight: 600; }
+.vh-summary-actions { flex-direction: row; align-items: center; flex-shrink: 0; }
+.vh-summary-hit { min-height: 24px; padding: 0 4px; justify-content: center; align-items: center; }
+.vh-summary-hit-last { padding-right: 0; }
+.vh-summary-sep { width: 1px; height: 11px; background-color: #e4e7ec; margin-left: 5px; margin-right: 5px; }
+.vh-summary-link { color: var(--sw-accent); font-size: 12px; line-height: 17px; font-weight: 600; }
+.vh-summary-muted { color: var(--sw-muted); font-size: 12px; line-height: 17px; font-weight: 500; }
+.vh-summary-refresh-hot { color: var(--sw-accent); font-weight: 600; }
+
+/* 连续白底细线拜访清单 */
+.vh-list-shell { padding-bottom: 32px; }
+.vh-list { background-color: var(--sw-canvas); border-bottom-width: 1px; border-bottom-style: solid; border-bottom-color: #eceef1; }
+.vh-row-wrap { background-color: var(--sw-canvas); }
+.vh-row { padding: 11px 14px 10px; }
+.vh-row-pressed { opacity: 0.72; }
+.vh-divider { height: 1px; background-color: #f0f2f5; margin-left: 14px; margin-right: 14px; }
+
+.vh-row-top { flex-direction: row; align-items: flex-start; justify-content: space-between; }
+.vh-store-name { flex: 1; min-width: 0; color: var(--sw-ink); font-size: 15px; line-height: 21px; font-weight: bold; margin-right: 8px; }
+.vh-status-side { flex-direction: row; align-items: center; flex-shrink: 0; margin-top: 1px; }
+.vh-chevron { width: 13px; height: 15px; margin-left: 5px; opacity: 0.4; flex-shrink: 0; }
+
+.vh-store-addr { color: var(--sw-ink-secondary); font-size: 12px; line-height: 17px; margin-top: 4px; }
+.vh-meta-row { flex-direction: row; align-items: center; flex-wrap: wrap; margin-top: 5px; }
+.vh-time-text { color: var(--sw-placeholder); font-size: 12px; line-height: 17px; margin-right: 8px; }
+.vh-dwell-warn { color: var(--sw-warning); font-size: 11px; line-height: 16px; font-weight: 600; }
+.vh-reason-text { color: var(--sw-warning); font-size: 12px; line-height: 17px; margin-top: 4px; }
+.vh-reason-danger { color: var(--sw-error); }
+
+/* 空态、首屏错误与续页提示 */
+.vh-state-block { padding: 52px 24px; align-items: center; }
+.vh-state-title { color: var(--sw-ink); font-size: 15px; line-height: 21px; font-weight: 600; }
+.vh-state-desc { color: var(--sw-muted); font-size: 13px; line-height: 19px; text-align: center; margin-top: 6px; }
+.vh-state-action { margin-top: 14px; min-height: 38px; padding: 0 18px; border-radius: 10px; background-color: var(--sw-accent); justify-content: center; align-items: center; }
+.vh-state-action-text { color: var(--sw-canvas); font-size: 13px; line-height: 18px; font-weight: 600; }
+
+.vh-error-box { margin: 16px 14px 0; padding: 14px; border-radius: 12px; background-color: var(--sw-error-soft); border-width: 1px; border-style: solid; border-color: var(--sw-error-border); align-items: center; }
+.vh-error-text { color: var(--sw-error); font-size: 13px; line-height: 19px; text-align: center; }
+.vh-retry-btn { margin-top: 10px; min-height: 36px; padding: 0 16px; border-radius: 9px; background-color: var(--sw-canvas); border-width: 1px; border-style: solid; border-color: var(--sw-error-border); justify-content: center; align-items: center; }
+.vh-retry-text { color: var(--sw-error); font-size: 13px; line-height: 18px; font-weight: 600; }
+
+.vh-more-error { padding: 12px 14px; flex-direction: row; align-items: center; justify-content: center; }
+.vh-more-error-text { color: var(--sw-error); font-size: 12px; line-height: 17px; margin-right: 8px; }
+.vh-more-retry-hit { min-height: 28px; padding: 0 8px; justify-content: center; align-items: center; }
+.vh-more-retry-text { color: var(--sw-accent); font-size: 12px; line-height: 17px; font-weight: 600; }
+.vh-loading-more { margin-top: 14px; text-align: center; color: var(--sw-placeholder); font-size: 12px; line-height: 18px; }
+.vh-list-end { margin-top: 14px; text-align: center; color: var(--sw-placeholder); font-size: 12px; line-height: 18px; }
+
+/* #ifdef APP-ANDROID */
+.vh-period-text-active,
+.vh-date-label-active,
+.vh-date-opt-text-active,
+.vh-stat-label-active,
+.vh-stat-num,
+.vh-stat-num-active,
+.vh-status-trigger-text-active,
+.vh-status-chip-text-active,
+.vh-summary-stale,
+.vh-summary-link,
+.vh-summary-refresh-hot,
+.vh-store-name,
+.vh-dwell-warn,
+.vh-state-title,
+.vh-state-action-text,
+.vh-retry-text,
+.vh-more-retry-text { font-family: sans-serif; }
+/* #endif */
 </style>
