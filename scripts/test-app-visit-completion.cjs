@@ -29,7 +29,8 @@ function fixture(storage=new Map()) {
  const mediaModule = modules['../../services/crm-media.uts']
  mediaModule.crmStartRecording = id => events.push('start microphone ' + id)
  mediaModule.crmRefreshRecordingStatus = id => events.push('refresh microphone ' + id)
- const a=ctx.exports.api;a.audio={ ...ctx.exports.audio, recorder: mediaModule.crmRecorder };a.ready.value=true;a.status.value='CHECKED_IN';a.captureId.value='capture';a.photoCount.value=1;a.outcome.value='CONTACTED';a.fieldwork.value={businessStatus:'OPEN',nextAction:'PROPOSAL'}
+ const a=ctx.exports.api;a.audio={ ...ctx.exports.audio, recorder: mediaModule.crmRecorder };a.ready.value=true;a.status.value='CHECKED_IN';a.captureId.value='capture';a.photoCount.value=1;a.outcome.value='CONTACTED'
+ Object.assign(a.fieldwork.value,{businessStatus:'OPEN',nextAction:'PROPOSAL'})
  return{a,modals,mediaModule,fields:modules['../../services/visit-fieldwork.uts'],runtime:ctx,offline:modules["../../services/offline-visit.uts"],followup:ctx.exports.followup,calls,events,diagnostics,storage,hooks,evidenceWith:f=>modules['../../services/crm.uts'].crmLocationEvidence=f,validityWith:f=>modules['../../services/crm.uts'].crmRecentVisitLocation=f,locationWith:f=>modules['../../services/crm.uts'].crmLocationEvidence=async()=>({observedAt:Date.now(),location:await f()}),mediaWith:f=>modules['../../services/crm-media.uts'].crmMedia=f,revokeGps:()=>{const rules=modules['../../services/location.uts'];rules.workPermissionIssue=rules.workLocationIssue=()=>'定位未授权'},leave:()=>hooks.unload(),delayTakePhoto:f=>takePhoto=f,delayFinish:f=>finish=f,delayPhotos:f=>photos=f,switchOwner:()=>owner='other',invalid:()=>modules['../../services/visit-fieldwork.uts'].validateVisitFieldwork=()=>[{field:'contacts',message:'请选择接待人'}]}
 }
 test('missing-segment continuation always requests explicit confirmation from the same active visit page',async()=>{
@@ -171,9 +172,12 @@ test('required-field rejection leaves form editable and focuses the exact field'
  const f=fixture();f.invalid();await f.a.completeVisit();assert.equal(f.calls.length,0);assert.equal(f.a.fieldErrors.value[0].field,'contacts');assert.deepEqual(f.events,['请选择接待人'])
 })
 test('cancel ignores form requirements, stops recording, prevents duplicate requests and keeps the local draft',async()=>{
- const f=fixture();f.invalid();let finish;f.delayFinish(()=>new Promise(r=>finish=r));const p=f.a.cancelVisit();await f.a.cancelVisit();assert.deepEqual(f.events,['stop']);assert.equal(f.calls.length,0)
+ const f=fixture();f.invalid();f.a.note.value='取消前的本机草稿';let finish;f.delayFinish(()=>new Promise(r=>finish=r));const p=f.a.cancelVisit();await f.a.cancelVisit();assert.deepEqual(f.events,['stop']);assert.equal(f.calls.length,0)
  finish();await flush();assert.equal(f.calls[0].url,'/sales/me/visits/capture/cancel');f.calls[0].reject(Error('网络中断'));await p;assert.equal(f.a.submitted.value,false);assert.ok(!f.events.includes('back'))
  f.delayFinish(async()=>{});const retry=f.a.cancelVisit();await flush();f.calls[1].resolve({});await retry;assert.equal(f.a.status.value,'CANCELLED');assert.ok(f.events.includes('back'))
+ assert.equal(f.a.error.value,'')
+ assert.equal(JSON.parse(f.storage.get('rigour.crm.result.v1.tenant%3Auser.capture')).note,'取消前的本机草稿')
+ assert.equal(f.events.filter(e=>e==='stop-monitor').length,1)
 })
 test('changing accounts during preparation does not submit old visit or clear the new account',async()=>{
  const f=fixture();let finish;f.delayFinish(()=>new Promise(r=>finish=r));const p=f.a.completeVisit();await flush();f.switchOwner();finish();await p;assert.equal(f.calls.length,0);assert.ok(!f.events.includes('invalidate'))

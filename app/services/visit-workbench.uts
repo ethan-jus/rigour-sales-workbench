@@ -72,13 +72,18 @@ export function visitBoardLabel(status: string): string {
   return '状态待确认'
 }
 export function visitBoardTime(start: string, end: string): string {
-  if (start.length == 0) return '时间待确认'
+  const startMs = Date.parse(start)
+  if (start.length == 0 || !Number.isFinite(startMs)) return '时间待确认'
   const startText = apiVisitTime(start)
   if (end.length == 0) return startText
-  const milliseconds = Date.parse(end) - Date.parse(start)
+  const milliseconds = Date.parse(end) - startMs
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return startText + ' · 离店时间待确认'
+  if (milliseconds == 0) return startText
   const endText = apiVisitTime(end)
   const sameDay = startText.substring(0, 10) == endText.substring(0, 10)
-  return startText + '–' + (sameDay ? endText.substring(11) : endText) + (Number.isFinite(milliseconds) && milliseconds >= 0 ? ' · 停留 ' + Math.floor(milliseconds / 60000).toString() + '分钟' : '')
+  const span = startText == endText ? startText : startText + '–' + (sameDay ? endText.substring(11) : endText)
+  const dwell = milliseconds < 60000 ? '停留不足1分钟' : '停留 ' + Math.floor(milliseconds / 60000).toString() + '分钟'
+  return span + ' · ' + dwell
 }
 export function parseVisitBoardRow(row: UTSJSONObject): VisitBoardRow {
   const state = row.getString('status') ?? ''

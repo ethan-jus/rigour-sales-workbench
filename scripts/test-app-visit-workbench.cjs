@@ -103,6 +103,17 @@ test('history blocks invalid routes until explicitly reset and honours both pick
  }
  f.hooks.unload()
 })
+test('the same minute, a short visit over midnight and invalid timestamps keep an honest time span',()=>{
+ const time=fixture().service.visitBoardTime
+ const start='2026-12-31T10:18:01Z'
+ assert.equal(time(start,start),'2026-12-31 18:18')
+ assert.equal(time(start,''),'2026-12-31 18:18')
+ assert.equal(time(start,'2026-12-31T10:18:04Z'),'2026-12-31 18:18 · 停留不足1分钟')
+ assert.equal(time(start,'2026-12-31T10:19:01Z'),'2026-12-31 18:18–18:19 · 停留 1分钟')
+ assert.equal(time('2026-12-31T15:59:50Z','2026-12-31T16:00:10Z'),'2026-12-31 23:59–2027-01-01 00:00 · 停留不足1分钟')
+ assert.equal(time('invalid',start),'时间待确认')
+ for(const end of ['2026-12-30T23:59:00Z','invalid']) assert.equal(time(start,end),'2026-12-31 18:18 · 离店时间待确认')
+})
 test('pending review is acknowledged, labelled and navigated as a closed visit without starting work',async()=>{
  const f=fixture(), query=['2026-11-01','2026-11-12','all','PENDING_REVIEW','',1]
  const data=response('one','PENDING_REVIEW')
@@ -215,55 +226,186 @@ test('a changing list never duplicates a row or silently truncates a page',async
  }
 })
 test('historical capture summary survives a denied CRM customer-material request',async()=>{
- const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
- const ast=ts.createSourceFile('visit.ts',source,ts.ScriptTarget.Latest,true)
- const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='reload')
- const fields=['loading','error','recordingProblem','ready','baseLoaded','interrupted','captureId','storeId','storeAddress','arrivalMs','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','resultLabel','legacyIntention','note','rules','ending']
- const state=Object.fromEntries(fields.map(k=>[k,{value:''}]))
- state.captureId.value='capture';state.storeId.value='old-store'
- let materialRequests=0,title=''
- const ctx={...state,exports:{},generation:0,pendingDraft:{value:null},pendingLocalVisit:()=>null,localVisit:()=>null,visitKits:()=>[],checkRecordingEntry:()=>{},offlineMode:{value:false},distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=> 'owner',emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},visitId:{value:'visit'},
-   visitCaptureRules:async()=>({automaticRecording:false,automaticCheckout:false}),
-   crmCall:async()=>object({targetSnapshot:{storeName:'历史门店',storeAddress:'北京市朝阳区'},checkedInAt:'start',checkedOutAt:'end',status:'CHECKED_OUT',resultSubmittedAt:'submitted',resultNote:'真实历史摘要'}),
-   crmObject:r=>r,visitBoardTime:()=> '10:00–10:20 · 20分钟',crmEndingVisit:()=>false,
-   loadVisitFieldwork:async()=>{materialRequests++;throw new Error('forbidden')},
-   crmContacts:async()=>{throw new Error('must not request current contacts for submitted history')},
-   crmReception:async()=>[],crmVisitRecords:async()=>[],
-   crmMessage:e=>e.message,apiErrorMessage:()=> 'forbidden',uni:{setNavigationBarTitle:v=>title=v.title}}
- const timing=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='applyRecordingTime')
- vm.runInNewContext(compile(timing.getText(ast)+'\n'+node.getText(ast)+'\nexports.reload=reload;'),ctx)
- await ctx.exports.reload()
- assert.equal(materialRequests,1);assert.equal(title,'拜访详情')
+ const f=capturePageFixture(),pending=f.reload()
+ f.resolve('rules',{automaticRecording:false,automaticCheckout:false})
+ f.resolve('/sales/me/visits/capture',{targetSnapshot:{storeName:'历史门店',storeAddress:'北京市朝阳区'},checkedInAt:'start',checkedOutAt:'end',status:'CHECKED_OUT',resultSubmittedAt:'submitted',resultNote:'真实历史摘要'})
+ await flush()
+ assert.equal(f.calls.filter(c=>c.key==='fieldwork').length,1)
+ assert.ok(!f.calls.some(c=>['contacts','reception','visits'].includes(c.key)))
+ f.reject('fieldwork','forbidden')
+ for(const c of f.calls.filter(c=>!c.done)) f.resolve(c.key,{})
+ await pending
+ const state=f.state
+ assert.equal(f.title(),'拜访详情')
  assert.equal(state.storeName.value,'历史门店');assert.equal(state.note.value,'真实历史摘要')
  assert.equal(state.baseLoaded.value,true);assert.equal(state.ready.value,false);assert.equal(state.loading.value,false)
  assert.match(state.error.value,/无权查看/)
 })
 
+// Run the actual page script, including its read-only state and draft helpers.
+// Only service and platform boundaries are substituted.
+let compiledCapturePage
+const fieldworkRuntime={exports:{},require:()=>({})}
+vm.runInNewContext(compile(fs.readFileSync(root+'/services/visit-fieldwork.uts','utf8')),fieldworkRuntime)
 function capturePageFixture(startOnEntry=true){
- const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
- const ast=ts.createSourceFile('visit.ts',source,ts.ScriptTarget.Latest,true)
- const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='reload')
- const fields=['loading','error','recordingProblem','ready','baseLoaded','interrupted','captureId','storeId','visitId','storeAddress','arrivalMs','timeText','storeName','status','submitted','hasStructuredResult','historicalLabels','verificationState','resultLabel','legacyIntention','note','rules','ending','reviewStatus','reviewReason','contacts','selected','receptionText','outcome','intention','minimumClipSeconds','recordingText','draftSaved','fieldwork','dictionaries','syncStatus','remoteRecordingTimes','minimumRecordingSeconds','confirmedRecordingTotal','recordingEstimated']
- const state=Object.fromEntries(fields.map(k=>[k,{value:''}]))
- state.captureId.value='capture';state.storeId.value='store';state.visitId.value='visit'
- const calls=[],recordings=[],photoRecoveries=[];let owner='owner'
+ if(!compiledCapturePage){
+  const source=fs.readFileSync(root+'/pages/crm-visit/crm-visit.uvue','utf8').split('<script setup lang="uts">')[1].split('</script>')[0]
+  compiledCapturePage=compile(source+'\nowner=crmOwner(); pageVisible=true; startOnEntry=starting; captureId.value="capture"; storeId.value="store"; visitId.value="visit";'
+    +'\nexports.state={loading,error,ready,baseLoaded,interrupted,storeName,storeAddress,submitted,historicalLabels,selected,note,fieldwork,remoteRecordingTimes,confirmedRecordingTotal,photoCount,recordingProblem,resultLabel,receptionText,historyView,hasLocalDraft,histDraftNote,hasServerSubmittedData,histMaterialFailText,canOpenHistVerification};'
+    +'\nexports.state.histEmptySummary=histEmptySummary;exports.reload=reload;exports.editNote=editNote;exports.draftKey=draftKey;exports.invalidate=()=>{generation++};exports.hide=()=>{pageVisible=false}')
+ }
+ const calls=[],recordings=[],photoRecoveries=[],verification=[];let owner='owner',title=''
  const load=key=>new Promise((resolve,reject)=>calls.push({key,resolve,reject,done:false}))
- const stored = new Map()
- const ctx={...state,exports:{},startOnEntry,pageVisible:true,userPaused:{value:false},recordingHere:{value:false},recordingActive:{value:false},
-  readVisitVerification:async()=>({state:'PROCESSING',label:'材料已上传，等待系统审核',reason:'系统正在分析录音中的人声'}),visitFieldworkDraft:v=>v,crmContact:v=>v,
-  generation:0,pendingDraft:{value:null},pendingLocalVisit:()=>null,localVisit:()=>null,visitKits:()=>[],offlineMode:{value:false},offlineName:{value:''},editedNoteKey:'',owner,validationAttempted:{value:false},distanceTarget:null,clearVisitDistance:()=>{},refreshVisitDistance:()=>{},Error,crmOwner:()=>owner,emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},
-  emptyVisitFieldwork:()=>({storeRevision:0}),loadVisitFieldwork:()=>load('fieldwork'),visitCaptureRules:()=>load('rules'),crmCall:load,crmObject:r=>r,visitBoardTime:()=> '10:00',crmEndingVisit:()=>false,
+ const stored=new Map()
+ const service={
+  readVisitVerification:async(...args)=>{verification.push(args);return {state:'PROCESSING',label:'材料已上传，等待系统审核',reason:'系统正在分析录音中的人声'}},
+  ...fieldworkRuntime.exports,crmContact:v=>v,session:{authenticated:true},hasPermission:()=>true,
+  pendingLocalVisit:()=>null,localVisit:()=>null,visitKits:()=>[],crmOwner:()=>owner,crmMediaOwner:()=>owner,
+  emptyCaptureRules:()=>({}),appEnvironment:{environment:'test'},recordWorkDiagnostic:()=>{},
+  loadVisitFieldwork:()=>load('fieldwork'),visitCaptureRules:()=>load('rules'),crmCall:load,crmObject:r=>r,visitBoardTime:()=> '10:00',crmEndingVisit:()=>false,
+  crmMedia:()=>({photos:[],recordings:[]}),crmUserPaused:()=>false,crmRecorder:{mediaRevision:0,unresolvedCaptures:[]},crmRecording:()=>false,
   crmRecoverVisitPhotos:id=>photoRecoveries.push(id),crmEnsureAutomaticRecording:id=>recordings.push(id),ensureCrmDeparture:()=>load('departure'),
   crmContacts:()=>load('contacts'),crmReception:()=>load('reception'),crmVisitRecords:()=>load('visits'),
-  crmVisitStatus:s=>s,crmVisitReason:s=>s,applyPhotoStatus:()=>{},refreshMedia:()=>{},draftKey:()=> 'draft',
-  crmMessage:e=>e.message,apiErrorMessage:()=> 'forbidden',uni:{setNavigationBarTitle:()=>{},getStorageSync:k=>stored.get(k)??'',setStorageSync:(k,v)=>stored.set(k,v)},
+  crmVisitStatus:s=>s,crmVisitReason:s=>s,stopCrmDeparture:()=>{},crmMessage:e=>e.message,apiErrorMessage:()=> 'forbidden'
+ }
+ const hooks={},ctx={exports:{},require:()=>service,starting:startOnEntry,ref,computed,watch:()=>{},nextTick,Error,
+  onShow:f=>hooks.show=f,onHide:f=>hooks.hide=f,onUnload:f=>hooks.unload=f,onLoad:f=>hooks.load=f,onBackPress:()=>{},
+  uni:{setNavigationBarTitle:v=>title=v.title,getStorageSync:k=>stored.get(k)??'',setStorageSync:(k,v)=>stored.set(k,v)},
   JSON:{stringify:JSON.stringify,parse:s=>object(JSON.parse(s))}}
- const timing=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name.text==='applyRecordingTime')
- const edits=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['editNote','saveDraft','checkRecordingEntry'].includes(n.name.text))
- vm.runInNewContext(compile([timing,node,...edits].map(n=>n.getText(ast)).join('\n')+'\nexports.reload=reload;exports.editNote=editNote;'),ctx)
- return {state,calls,recordings,photoRecoveries,stored,editNote:ctx.exports.editNote,reload:ctx.exports.reload,switchOwner:()=>{owner='other'},invalidate:()=>{ctx.generation++},
+ vm.runInNewContext(compiledCapturePage,ctx)
+ return {...ctx.exports,calls,recordings,photoRecoveries,verification,stored,title:()=>title,switchOwner:()=>{owner='other'},
+  reject:(key,message)=>{const call=calls.find(c=>c.key===key&&!c.done);assert.ok(call,key);call.done=true;call.reject(new Error(message))},
   resolve:(key,value)=>{const call=calls.find(c=>c.key===key&&!c.done);assert.ok(call,key);call.done=true;call.resolve(object(value))}}
 }
+test('closed visits stay read only even when the device sent no checkout or submission',async()=>{
+ for (const detail of [
+   {status:'PENDING_REVIEW',endReason:'PERMISSION_LOST',checkedOutAt:'2026-12-31T10:18:04Z'},
+   {status:'PENDING_REVIEW',endReason:'WORK_DAY_CUTOFF'},
+   {status:'PENDING_REVIEW'},
+   {status:'CANCELLED'},
+   {status:'CHECKED_OUT',endReason:'WORK_DAY_CUTOFF'},
+   {status:'CHECKED_OUT',resultSubmittedAt:'2026-12-31T10:20:00Z'}
+ ]) {
+   const f=capturePageFixture(true)
+   const before=JSON.stringify({note:'测试本地未提交记录'})
+   f.stored.set(f.draftKey(),before)
+   const pending=f.reload()
+   f.resolve('rules',{automaticRecording:true,automaticCheckout:true})
+   f.resolve('/sales/me/visits/capture',{...detail,checkedInAt:'2026-12-31T10:18:01Z',targetSnapshot:{storeName:'历史店名'}})
+   await flush()
+   assert.equal(f.state.submitted.value,true,JSON.stringify(detail))
+   assert.equal(f.state.interrupted.value,detail.status!='CANCELLED'&&!detail.resultSubmittedAt)
+   assert.deepEqual(f.recordings,[]);assert.deepEqual(f.photoRecoveries,[])
+   const allowed={
+     'fieldwork':{storeRevision:2,businessStatus:'UNKNOWN',businessTypeCode:'',businesses:[],dictionaries:[],syncStatus:'NONE'},
+     '/sales/me/visits/capture/fieldwork':{},
+     '/sales/me/visits/capture/evidence':{storefrontPhotoCount:0},
+     '/sales/me/visits/capture/recordings':{status:'NOT_STARTED',clipCount:0,recordingEnabled:true,clips:[]}
+   }
+   for (const call of f.calls.filter(c=>!c.done)){
+     assert.ok(Object.hasOwn(allowed,call.key),'unexpected live command or customer read '+call.key)
+     f.resolve(call.key,allowed[call.key])
+   }
+   await pending
+   assert.equal(f.state.ready.value,true,f.state.error.value)
+   assert.equal(f.stored.get(f.draftKey()),before)
+   assert.equal(f.state.hasLocalDraft.value,!detail.resultSubmittedAt)
+   assert.equal(f.state.histDraftNote.value,detail.resultSubmittedAt?'':'测试本地未提交记录')
+   assert.equal(f.state.hasServerSubmittedData.value,!!detail.resultSubmittedAt)
+   assert.deepEqual(Object.keys(f.state.historicalLabels.value),[])
+   assert.equal(f.state.canOpenHistVerification.value,detail.status!=='CANCELLED')
+   assert.deepEqual(f.recordings,[])
+ }
+})
+test('expired visit is never editable when CRM material access is refused',async()=>{
+ const f=capturePageFixture(true),pending=f.reload()
+ f.resolve('rules',{automaticRecording:true,automaticCheckout:true})
+ f.resolve('/sales/me/visits/capture',{status:'PENDING_REVIEW',endReason:'WORK_DAY_CUTOFF',targetSnapshot:{storeName:'门店快照'}})
+ await flush()
+ assert.equal(f.state.submitted.value,true)
+ assert.equal(f.state.interrupted.value,true)
+ f.reject('fieldwork','forbidden')
+ for(const c of f.calls.filter(c=>!c.done)) f.resolve(c.key,{})
+ await pending
+ assert.match(f.state.error.value,/无权查看/)
+ assert.equal(f.state.storeName.value,'门店快照')
+ assert.equal(f.state.ready.value,false)
+ assert.equal(f.state.submitted.value,true)
+ assert.deepEqual(f.recordings,[])
+ assert.ok(!f.calls.some(c=>['contacts','visits','reception','departure'].includes(c.key)))
+})
+test('cancelled visits read existing materials only and never treat missing recording access as a successful write',async()=>{
+ for(const revoked of ['', 'recordings', 'evidence', 'both', 'switch', 'hidden', 'superseded']) {
+   const f=capturePageFixture(true),pending=f.reload()
+   f.resolve('rules',{automaticRecording:true,automaticCheckout:true})
+   f.resolve('/sales/me/visits/capture',{status:'CANCELLED',endReason:'CANCELLED',targetSnapshot:{storeName:'取消样例'}})
+   await flush()
+   const base='/sales/me/visits/capture/'
+   assert.deepEqual(f.calls.slice(2).map(c=>c.key).sort(),[base+'evidence',base+'recordings'])
+   if(revoked=='switch')f.switchOwner()
+   if(revoked=='hidden')f.hide()
+   if(revoked=='superseded')f.invalidate()
+   for(const k of ['recordings','evidence']){
+     if(revoked==k||revoked=='both')f.reject(base+k,'forbidden')
+     else f.resolve(base+k,k=='recordings'?{status:'COMPLETED',recordingEnabled:true,clipCount:1,clips:[{clientClipId:'test',durationMs:70000}],recordingDurationMs:70000}:{storefrontPhotoCount:1})
+   }
+   await pending
+   assert.equal(f.state.submitted.value,true)
+   assert.deepEqual(f.recordings,[])
+   assert.deepEqual(f.photoRecoveries,[])
+   assert.deepEqual(f.verification,[])
+   if(['switch','hidden','superseded'].includes(revoked)){
+     assert.equal(f.state.ready.value,false)
+     assert.notEqual(f.state.confirmedRecordingTotal.value,70000)
+     assert.equal(f.state.photoCount.value,0)
+   } else {
+     assert.equal(f.state.ready.value,true,revoked)
+     assert.equal(f.state.photoCount.value,['evidence','both'].includes(revoked)?0:1)
+     assert.equal(f.state.confirmedRecordingTotal.value===70000,!['recordings','both'].includes(revoked))
+     assert.equal(f.state.histMaterialFailText.value.includes('照片'),['evidence','both'].includes(revoked))
+     assert.equal(f.state.histMaterialFailText.value.includes('录音'),['recordings','both'].includes(revoked))
+   }
+ }
+})
+test('submitted history never claims the visit is missing when its structured fields are empty',async()=>{
+ for(const withAudio of [false,true]){
+   const f=capturePageFixture(), pending=f.reload()
+   f.resolve('rules',{})
+   f.resolve('/sales/me/visits/capture',{status:'CHECKED_OUT',resultSubmittedAt:'2026-12-31T07:00:00Z'})
+   await flush()
+   f.resolve('fieldwork',{storeRevision:2,businessStatus:'OPEN',businessTypeCode:'CLUB',businesses:[],dictionaries:[],syncStatus:'CONFLICT'})
+   f.resolve('/sales/me/visits/capture/fieldwork',{})
+   f.resolve('/sales/me/visits/capture/evidence',{storefrontPhotoCount:0})
+   f.resolve('/sales/me/visits/capture/recordings',{clipCount:withAudio?1:0,recordingDurationMs:withAudio?92000:0})
+   await pending
+   assert.equal(f.state.ready.value,true,f.state.error.value)
+   assert.equal(f.state.fieldwork.value.businessStatus,'')
+   assert.equal(f.state.hasServerSubmittedData.value,true)
+   assert.doesNotMatch(f.state.histEmptySummary.value,/暂无拜访记录|未提交/)
+   if(withAudio) assert.equal(f.state.histEmptySummary.value,'')
+ }
+})
+test('cancellation retry clears old evidence on access loss and recovers both summaries without a write',async()=>{
+ const f=capturePageFixture()
+ for(const mode of ['loaded','denied','retried']){
+   const pending=f.reload()
+   f.resolve('rules',{})
+   f.resolve('/sales/me/visits/capture',{status:'CANCELLED'})
+   await flush()
+   for(const path of ['/sales/me/visits/capture/evidence','/sales/me/visits/capture/recordings']){
+     if(mode==='denied') f.reject(path,'forbidden')
+     else f.resolve(path,path.endsWith('evidence')?{storefrontPhotoCount:1}:{clipCount:1,recordingDurationMs:120000})
+   }
+   await pending
+   assert.equal(f.state.ready.value,true)
+   assert.equal(f.state.photoCount.value,mode==='denied'?0:1)
+   assert.equal(f.state.confirmedRecordingTotal.value,mode==='denied'?0:120000)
+   assert.equal(f.state.histMaterialFailText.value.length>0,mode==='denied')
+   assert.doesNotMatch(f.state.histEmptySummary.value,/暂无现场材料|未采集/)
+   assert.ok(f.calls.every(c=>c.done))
+   assert.equal(f.stored.size,0)
+ }
+})
 test('visit page loads base and materials in parallel and does not hold the form behind departure setup',async()=>{
  const f=capturePageFixture(),pending=f.reload()
  assert.deepEqual(f.calls.map(c=>c.key),['rules','/sales/me/visits/capture'])
@@ -285,8 +427,8 @@ test('editing writes the latest visit note to its draft and a refresh cannot rep
   const f=capturePageFixture()
   f.state.ready.value=true;f.state.note.value='上一段文字';f.state.fieldwork.value={}
   f.editNote(text)
-  assert.equal(JSON.parse(f.stored.get('draft')).note,text)
-  f.stored.set('draft',JSON.stringify({note:'过期的草稿',outcome:'CONTACTED',selected:[]}))
+  assert.equal(JSON.parse(f.stored.get(f.draftKey())).note,text)
+  f.stored.set(f.draftKey(),JSON.stringify({note:'过期的草稿',outcome:'CONTACTED',selected:[]}))
   const loading=f.reload()
   f.resolve('rules',{});f.resolve('/sales/me/visits/capture',{status:'CHECKED_IN',resultNote:'服务器旧备注'});await flush()
   assert.equal(f.state.note.value,text)

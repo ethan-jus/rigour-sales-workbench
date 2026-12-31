@@ -629,7 +629,9 @@ test('no continuation on failed retention, changed owner or permission, retry ra
     await assert.rejects(f.media.crmRetainAndContinue('capture',()=>true))
     assert.equal(f.starts.length,1)
   }
-  for(const detail of [{status:'CHECKED_OUT'},{status:'CANCELLED'},{status:'CHECKED_IN',resultSubmittedAt:'now'},{status:'CHECKED_IN',endReason:'PERMISSION_LOST'}]) {
+  for(const detail of [{status:'CHECKED_OUT'},{status:'CANCELLED'},{status:'PENDING_REVIEW'},
+      {status:'CHECKED_IN',resultSubmittedAt:'now'},{status:'CHECKED_IN',endReason:'PERMISSION_LOST'},
+      {status:'CHECKED_IN',endReason:'WORK_DAY_CUTOFF'},{status:'CHECKED_IN',checkedOutAt:'now'}]) {
     const f=missingSegmentFixture(detail)
     await assert.rejects(f.media.crmRetainAndContinue('capture',()=>true))
     assert.equal(f.starts.length,1)

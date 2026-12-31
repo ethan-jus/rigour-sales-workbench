@@ -730,8 +730,11 @@ export async function crmRetainAndContinue(capture: string, stillHere: () => boo
         (attendance.day != null && (attendance.day!.id != local!.kit.day || attendance.day!.status != 'ACTIVE'))) throw new Error('本机拜访已结束或作业已过期')
   } else {
     const detail = crmObject(await crmCall('/sales/me/visits/' + encodeURIComponent(remoteCapture(capture))))
+    const endReason = detail.getString('endReason') ?? ''
     if (detail.getString('status') != 'CHECKED_IN' || (detail.getString('resultSubmittedAt') ?? '').length > 0 ||
-        (detail.getString('checkedOutAt') ?? '').length > 0 || detail.getString('endReason') == 'PERMISSION_LOST') throw new Error('拜访已结束，未启动新录音')
+        (detail.getString('checkedOutAt') ?? '').length > 0 || endReason == 'PERMISSION_LOST' || endReason == 'WORK_DAY_CUTOFF') {
+      throw new Error('拜访已结束，未启动新录音')
+    }
   }
   if (!current() || workPermissionIssue().length > 0) throw new Error('拜访或权限已变化，未启动新录音')
   if (!crmRecorder.unresolvedCaptures.includes(capture)) crmRecorder.unresolvedCaptures.push(capture)
